@@ -1,0 +1,10 @@
+apps.ini
+settings.ini
+quota-cache.ini
+context-cache.ini
+state.ini
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+.env
