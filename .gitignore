@@ -2,6 +2,7 @@ apps.ini
 settings.ini
 quota-cache.ini
 context-cache.ini
+memory-cache.ini
 state.ini
 *.tmp
 *.log

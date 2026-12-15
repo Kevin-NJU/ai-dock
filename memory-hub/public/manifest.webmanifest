@@ -1,0 +1,9 @@
+{
+  "name": "共享记忆侧边栏",
+  "short_name": "Memory Hub",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b0c10",
+  "theme_color": "#101217",
+  "icons": [{ "src": "/assets/icon-256.png", "sizes": "256x256", "type": "image/png" }]
+}

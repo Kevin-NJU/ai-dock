@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>共享记忆侧边栏</title>
+  <meta name="theme-color" content="#101217">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" type="image/png" sizes="256x256" href="/assets/icon-256.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+<main>
+  <section class="feed">
+    <header>
+      <div class="row">
+        <img class="brand-icon" src="/assets/icon-256.png" width="32" height="32" alt="">
+        <div class="grow"><h1>共享记忆侧边栏</h1><small id="sync">正在同步</small></div>
+        <button id="notify-btn" title="开启桌面完成提醒">提醒</button>
+        <button class="primary" id="new">+记录</button>
+      </div>
+      <input id="search" type="search" placeholder="搜索项目、摘要、作者或工作区" aria-label="搜索记忆">
+      <nav id="agents" aria-label="筛选Agent"></nav>
+      <div id="quotas"></div>
+    </header>
+    <div id="stats"></div>
+    <div id="pending"></div>
+    <nav id="tabs" aria-label="视图"></nav>
+    <div id="list"></div>
+  </section>
+  <aside id="detail" aria-label="详情">
+    <div class="row bar"><strong class="grow">详情预览</strong><button id="close">关闭</button></div>
+    <article id="preview"></article>
+  </aside>
+</main>
+<dialog id="editor" aria-labelledby="heading">
+  <div class="row"><h2 class="grow" id="heading">新建记录</h2><button id="cancel">取消</button></div>
+  <form id="record">
+    <input type="hidden" name="name">
+    <div class="pair">
+      <label>作用域<select name="scope"><option value="project">项目</option><option value="handoff">交接单</option></select></label>
+      <label>项目名<input required name="project" maxlength="100" placeholder="项目名称"></label>
+    </div>
+    <div id="fields"></div>
+    <label>摘要<input name="summary" placeholder="当前进展"></label>
+    <label>下一步<input name="next_step" placeholder="待办事项"></label>
+    <label>正文<textarea name="content" rows="6" required></textarea></label>
+    <button class="primary">保存记录</button>
+  </form>
+</dialog>
+<dialog id="prompt-dialog" aria-labelledby="prompt-title">
+  <h2 id="prompt-title">预览/微调Prompt</h2>
+  <label>可直接微调下方指令<textarea rows="12" spellcheck="false"></textarea></label>
+  <div class="actions"></div>
+</dialog>
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <h2 id="confirm-title">确认删除记录？</h2>
+  <p></p>
+  <div class="actions"></div>
+</dialog>
+<template id="dispatch-panel">
+  <section class="dispatch">
+    <h3>一键交接派发</h3>
+    <label>工作目录<input name="cwd" spellcheck="false" value="" placeholder="输入或自动识别工作目录"></label>
+    <label>补充要求<input name="extra_note" placeholder="补充给接棒AI的指令（可选）"></label>
+    <div class="actions targets"></div>
+    <div class="actions desktop">
+      <select aria-label="桌面客户端">
+        <option>Qoder CN</option><option>Codex</option><option>Antigravity</option><option>Claude</option><option>ChatGPT</option><option>Gemini</option><option>Doubao</option>
+      </select>
+    </div>
+  </section>
+</template>
+<dialog id="fallback">
+  <h2>请手动复制接续Prompt</h2>
+  <textarea readonly rows="12" aria-label="接续Prompt"></textarea>
+  <form method="dialog"><button>关闭</button></form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

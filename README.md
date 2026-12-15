@@ -1,38 +1,63 @@
 # AI Dock
 
-AI Dock是Windows多AI悬浮条。点击图标可切换到已有窗口，找不到匹配窗口时会执行应用的启动命令。悬浮条还可显示Codex、Antigravity和Qoder CN的剩余额度与上下文占用。
+AI Dock是Windows多AI悬浮条。点击图标可切换窗口或启动应用，悬浮条显示Codex、Antigravity和Qoder CN的额度与上下文占用。
+
+## v1.1.0新增功能
+
+- 独立的Memory Island副岛可打开Memory Hub。黑曜石液态玻璃侧边栏将跨Agent会话、项目进展和交接单汇入同一条时间线。
+- 从会话生成交接单，核对工作目录后即可一键派发给Codex或Qoder。内置的`agent-bridge`可通过MCP共享记忆。
+- 优化主副窗的展开与收起顺序，支持调整玻璃深度、边框辉光和流光强度。
 
 ## 运行环境
 
-- Windows 10/11
-- AutoHotkey v2
-- Node.js，需能在PowerShell中运行`node --version`
-
-两个采集器只使用Node.js内置模块。额度查询依赖对应应用的命令行工具和登录状态，上下文统计读取当前用户的本地会话记录。
+要求Windows 10/11、AutoHotkey v2与Node.js 22.5+。Memory Hub使用内置的`node:sqlite`，外部npm依赖为零。请将`node.exe`加入PATH。使用早期Node.js 22版本时可能需要`--experimental-sqlite`。
 
 ## 快速上手
 
-1. 在项目目录打开PowerShell。首次使用时运行以下命令，保留已有配置。
-
-   ```powershell
-   if (!(Test-Path .\apps.ini)) { Copy-Item .\apps.example.ini .\apps.ini }
-   if (!(Test-Path .\settings.ini)) { Copy-Item .\settings.example.ini .\settings.ini }
-   ```
-
-2. 用UTF-8编码编辑`apps.ini`。将含`<YourUsername>`的路径换成本机实际路径。启动时不会展开`%LOCALAPPDATA%`等环境变量。含空格的可执行文件路径请保留双引号。
-3. 在`[Apps]`的`order`中按显示顺序列出要使用的应用，用英文逗号分隔。每个名称对应一个同名配置节。`match_exes`指定进程名，`title_contains`可进一步限定窗口标题，`launch`指定启动命令。
-4. 双击`ai-dock.ahk`运行。点击图标验证窗口切换。可在设置中调整停靠位置、放大效果和刷新间隔。
-
-## 采集器自测
-
-在项目目录运行以下命令。
+在项目根目录打开PowerShell，复制缺少的配置文件。
 
 ```powershell
-node .\quota-collector.cjs --selftest
-node .\context-collector.cjs --selftest
+if (!(Test-Path .\apps.ini)) { Copy-Item .\apps.example.ini .\apps.ini }
+if (!(Test-Path .\settings.ini)) { Copy-Item .\settings.example.ini .\settings.ini }
 ```
 
-成功时分别输出`PASS quota collector selftest`和`PASS context collector selftest`。自测使用模拟数据，实际额度和上下文显示还取决于本机客户端配置。
+用UTF-8编辑`apps.ini`，将`<YourUsername>`替换为本机用户名。用`[Apps]`下的`order`排列应用，核对各应用的`match_exes`、`title_contains`和`launch`。含空格的启动路径需保留双引号。
+
+双击`ai-dock.ahk`运行。点击Memory Island或按`Ctrl+Alt+M`打开[Memory Hub](http://127.0.0.1:47891)。也可单独运行`memory-hub\open-memory-hub.vbs`。派发前请安装并登录对应CLI，核对任务范围和工作目录。
+
+## 可选MCP配置
+
+在支持stdio的MCP客户端中添加以下配置。将`<ai-dock目录>`替换为项目绝对路径，JSON中的反斜杠需写成`\\`。
+
+```json
+{
+  "mcpServers": {
+    "agent-bridge": {
+      "command": "node",
+      "args": ["<ai-dock目录>\\memory-hub\\bridge\\mcp-server.mjs"]
+    }
+  }
+}
+```
+
+可按需设置环境变量。
+
+- `AMH_DEFAULT_CWD`指定默认派发目录，默认为用户主目录。
+- `AMH_NPM_MODULES`指定全局npm模块目录，默认为`%APPDATA%\npm\node_modules`。
+- `AGENT_BRIDGE_MEMORY_DIR`指定共享记忆目录，默认为`%USERPROFILE%\.agents\memory`。请让Memory Hub和MCP客户端使用同一目录。
+
+## 自测
+
+在项目根目录执行。首条命令使用PATH中的AutoHotkey v2解释器。
+
+```powershell
+AutoHotkey64.exe .\ai-dock.ahk --selftest
+node .\quota-collector.cjs --selftest
+node .\context-collector.cjs --selftest
+node .\memory-hub\test.mjs
+node .\memory-hub\server.mjs --selftest
+node .\memory-hub\bridge\test.mjs
+```
 
 ## 隐私
 

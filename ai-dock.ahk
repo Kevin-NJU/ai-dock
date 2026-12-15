@@ -2,9 +2,13 @@
 #SingleInstance Off
 ; UI copy rule: English-only for all user-facing strings.
 #NoTrayIcon
+#Warn VarUnset, StdOut
+#Warn Unreachable, StdOut
 #Include settings-ui.ahk
 
 MAG_SPREAD_PX := 52.0
+OnError(HandleDockError)
+EnablePerMonitorDpi()
 
 if A_Args.Length >= 1 && A_Args[1] == "--selftest" {
     try {
@@ -23,8 +27,16 @@ if !dockMutex
 try {
     dock := AIDock(LoadApps(A_ScriptDir "\apps.ini"))
 } catch as err {
-    MsgBox("AI Dock could not start.", "AI Dock", "Iconx")
+    LogDockError(err, "Startup")
     ExitApp(1)
+}
+
+EnablePerMonitorDpi() {
+    prev := 0
+    try prev := DllCall("user32\SetThreadDpiAwarenessContext", "Ptr", -4, "Ptr")
+    if !prev
+        try prev := DllCall("user32\SetThreadDpiAwarenessContext", "Ptr", -3, "Ptr")
+    return prev
 }
 
 AcquireDesktopMutex() {
@@ -36,6 +48,35 @@ AcquireDesktopMutex() {
         return 0
     }
     return handle
+}
+
+LogDockError(err, mode := "", logPath := "") {
+    try {
+        path := logPath != "" ? logPath : A_ScriptDir "\ai-dock-error.log"
+        if FileExist(path) && FileGetSize(path) > 65536
+            FileDelete(path)
+
+        msg := IsObject(err) && err.HasOwnProp("Message") ? err.Message : (IsObject(err) ? Type(err) : String(err))
+        what := IsObject(err) && err.HasOwnProp("What") ? err.What : ""
+        file := IsObject(err) && err.HasOwnProp("File") ? err.File : ""
+        line := IsObject(err) && err.HasOwnProp("Line") ? err.Line : ""
+        stamp := FormatTime(, "yyyy-MM-dd HH:mm:ss")
+        entry := stamp " [" mode "] " msg " | " what " | " file ":" line
+        FileAppend(RegExReplace(entry, "\R", " ") "`n", path, "UTF-8")
+    }
+}
+
+HandleDockError(err, mode, logPath := "") {
+    if logPath != "" {
+        LogDockError(err, mode, logPath)
+        return 1
+    }
+    if A_Args.Length >= 1 && A_Args[1] == "--selftest" {
+        try FileAppend("FAIL Uncaught [" mode "] " (IsObject(err) && err.HasOwnProp("Message") ? err.Message : String(err)) (IsObject(err) && err.HasOwnProp("Line") ? " (line " err.Line ")" : "") "`n", "*")
+        return 1
+    }
+    LogDockError(err, mode)
+    return 1
 }
 
 ReloadDesktop(*) {
@@ -185,6 +226,55 @@ LoadContextCache(path) {
     return contexts
 }
 
+EmptyMemoryCache() {
+    return {ok: false, updatedAt: "", pending: 0, running: 0, failed: 0, handoffs: 0, projects: 0,
+        latestTitle: "", latestAuthor: "", latestStatus: "", latestNext: "",
+        latestJobTitle: "", latestJobTarget: "", latestJobStatus: ""}
+}
+
+MemoryCacheText(value, fallback := "", maxChars := 46) {
+    value := Trim(RegExReplace(value, "[\p{Cc}\p{Z}]+", " "))
+    if value = ""
+        value := fallback
+    ; PCRE counts Unicode code points, including supplementary characters.
+    return RegExMatch(value, "^(.{" Max(0, maxChars) "})(?=.)", &part) ? part[1] "..." : value
+}
+
+LoadMemoryCache(path) {
+    mem := EmptyMemoryCache()
+    try meta := ParseIniUtf8(path)["Meta"]
+    catch
+        return mem
+    mem.ok := meta.Get("ok", "") = "1"
+    for key in ["pending", "running", "failed", "handoffs", "projects"] {
+        value := meta.Get(key, "")
+        if RegExMatch(value, "^[0-9]{1,18}$")
+            mem.%key% := Integer(value)
+    }
+    for prop, key in {updatedAt: "updated_at", latestTitle: "latest_title", latestAuthor: "latest_author",
+        latestStatus: "latest_status", latestNext: "latest_next", latestJobTitle: "latest_job_title",
+        latestJobTarget: "latest_job_target", latestJobStatus: "latest_job_status"}.OwnProps()
+        mem.%prop% := MemoryCacheText(meta.Get(key, ""))
+    return mem
+}
+
+MemoryStatusState(mem) {
+    if mem.running > 0
+        key := "running", label := "Running " mem.running, color := 0xFF34D399
+    else if mem.failed > 0
+        key := "failed", label := "Failed " mem.failed, color := 0xFFF87171
+    else if mem.pending > 0
+        key := "pending", label := "Pending " mem.pending, color := 0xFFFBBF24
+    else if !mem.ok
+        key := "offline", label := "Offline", color := 0xFF94A3B8
+    else
+        key := "idle", label := "Online", color := 0xFF38BDF8
+    return {key: key, label: label, color: color, badgeText: mem.HasOwnProp(key) ? String(mem.%key%) : "",
+        pillFill: (color & 0xFFFFFF) | 0x58000000, pillEdge: (color & 0xFFFFFF) | 0xAB000000}
+}
+
+MemoryHasDispatch(mem) => mem.latestJobTitle != "" && (mem.running || mem.failed || mem.latestJobStatus != "")
+
 IsTelemetryApp(name) => name = "Codex" || name = "Antigravity" || name = "Qoder CN"
 
 HasTelemetryForApp(appName, quotas, contexts) {
@@ -243,9 +333,11 @@ ComputePopoverRect(edge, dockRect, cardRect, wa, scale, lineCount, popW := 316, 
 }
 
 ComputePopoverAnimatedRect(edge, fullRect, scale, t) {
-    s := 0.90 + 0.10 * t
-    w := Max(2, Round(fullRect.w * s)), h := Max(2, Round(fullRect.h * s))
-    offset := Round(10 * scale * (1 - t))
+    horizontal := edge = "top" || edge = "bottom"
+    sW := horizontal ? 0.28 + 0.72 * t : 0.40 + 0.60 * t
+    sH := horizontal ? 0.60 + 0.40 * t : 0.34 + 0.66 * t
+    w := Max(2, Round(fullRect.w * sW)), h := Max(2, Round(fullRect.h * sH))
+    offset := Round(14 * scale * (1 - t))
     x := fullRect.x + (fullRect.w - w) // 2
     y := fullRect.y + (fullRect.h - h) // 2
     switch edge {
@@ -266,18 +358,66 @@ StepPopoverMotion(motion, now, openMs := 220, closeMs := 140, bounce := 40, clos
     return {t: motion.from + (motion.to - motion.from) * eased, done: false}
 }
 
-QuotaMeter(g, x, y, w, h, pct, track, fill, timePct := -1) {
-    GlassShape(g, x, y, w, h, h / 2, track)
+QuotaMeter(g, x, y, w, h, pct, track, fill, timePct := -1, depth := 0) {
+    sc := SurfaceDepthMode(depth)
+    PaintRecessedGroove(g, x, y, w, h, h / 2, track, Max(1.0, h / 4.0), sc)
     fillW := Round(w * Min(1, Max(0, pct / 100)))
-    if fillW > 0
-        GlassShape(g, x, y, fillW, h, Min(h, fillW) / 2, fill)
+    if fillW > 0 {
+        r := Min(h, fillW) / 2
+        GlassShape(g, x, y, fillW, h, r, fill)
+        if h >= 2.5 && fillW >= 3 {
+            sheenA := sc ? 0x58 : 0x38
+            GlassShape(g, x + 0.5, y + 0.35, Max(1.0, fillW - 1.0), Max(1.0, h * 0.44),
+                Min(r, Max(1.0, h * 0.44) / 2), (sheenA << 24) | 0xFFFFFF)
+        }
+    }
     if timePct >= 0 {
         tx := x + Round(w * Min(1, Max(0, timePct / 100)))
         casingW := Max(4, Round(h * 1.35)), casingH := Round(h * 2.5)
         coreW := Max(2.2, Round(h * 0.75)), coreH := Round(h * 1.9)
         GlassShape(g, tx - casingW / 2, y + (h - casingH) / 2, casingW, casingH, casingW / 2, 0xE00E1015)
-        GlassShape(g, tx - coreW / 2, y + (h - coreH) / 2, coreW, coreH, coreW / 2, 0xFFFFFFFF)
+        GlassShape(g, tx - coreW / 2, y + (h - coreH) / 2, coreW, coreH, coreW / 2, 0xFFFFFFFF,
+            sc ? 0x48FFFFFF : 0x24FFFFFF, 0.75)
     }
+}
+
+SurfaceGlowPalette(kind, arg := 0) {
+    switch kind {
+        case "dock":
+            return arg = "low" ? {primary: 0xFB7185, secondary: 0xF87171, tint: 0.42}
+                : {primary: 0x38BDF8, secondary: 0x818CF8, tint: 0.34}
+        case "memory":
+            switch arg {
+                case "running": return {primary: 0x34D399, secondary: 0x2DD4BF, tint: 0.45}
+                case "failed": return {primary: 0xF87171, secondary: 0xFB7185, tint: 0.45}
+                case "pending": return {primary: 0xFBBF24, secondary: 0xFB923C, tint: 0.44}
+                default: return {primary: 0x818CF8, secondary: 0x38BDF8, tint: 0.42}
+            }
+        case "context":
+            if arg = 2
+                return {primary: 0xF87171, secondary: 0xFB7185, tint: 0.45}
+            return arg = 1 ? {primary: 0xFBBF24, secondary: 0xFB923C, tint: 0.45}
+                : {primary: 0x34D399, secondary: 0x2DD4BF, tint: 0.45}
+        case "quota":
+            if arg = "low"
+                return {primary: 0xF87171, secondary: 0xFB7185, tint: 0.44}
+            return arg = "active" ? {primary: 0x34D399, secondary: 0x2DD4BF, tint: 0.42}
+                : {primary: 0x38BDF8, secondary: 0x60A5FA, tint: 0.42}
+        case "panel":
+            return {primary: 0x818CF8, secondary: 0xC084FC, tint: 0.38}
+    }
+}
+
+LowGlowQuota(q) => q && q.ok && q.lines.Length && q.lines[1].pct < 15
+
+PopoverPalette(frame) {
+    if frame.HasOwnProp("memoryDetail") && frame.memoryDetail
+        return SurfaceGlowPalette("memory", MemoryStatusState(frame.memoryDetail).key)
+    if frame.HasOwnProp("contextDetail") && frame.contextDetail
+        return SurfaceGlowPalette("context", frame.contextDetail.tier)
+    if frame.HasOwnProp("quota") && LowGlowQuota(frame.quota)
+        return SurfaceGlowPalette("quota", "low")
+    return SurfaceGlowPalette("quota", frame.HasOwnProp("activeStatus") ? frame.activeStatus : "normal")
 }
 
 PaintQuotaPopover(frame, g) {
@@ -285,11 +425,20 @@ PaintQuotaPopover(frame, g) {
     full := frame.HasOwnProp("full") ? frame.full : frame.rect
     r := frame.rect, q := frame.HasOwnProp("quota") ? frame.quota : 0
     contextDetail := frame.HasOwnProp("contextDetail") && frame.contextDetail
-    radius := S(q || contextDetail ? 14 : 12)
+    memoryDetail := frame.HasOwnProp("memoryDetail") && frame.memoryDetail
+    depth := SurfaceDepthMode(frame)
+    radius := S(q || contextDetail || memoryDetail ? 14 : 12)
     if r.w != full.w || r.h != full.h
         Gp("ScaleWorldTransform", "Ptr", g, "Float", r.w / full.w, "Float", r.h / full.h, "Int", 0)
     GlassShape(g, 0.75, 0.75, full.w - 1.5, full.h - 1.5, radius, 0xFA17191F, 0x90000000, 1, 0xFC101217)
-    GlassShape(g, 1.75, 1.75, full.w - 3.5, full.h - 3.5, radius - 1, 0, 0x36FFFFFF)
+    GlassShape(g, 1.75, 1.75, full.w - 3.5, full.h - 3.5, radius - 1, 0, depth ? 0x22FFFFFF : 0x36FFFFFF)
+    PaintGlassRectDepth(g, 0.75, 0.75, full.w - 1.5, full.h - 1.5, radius, frame.scale, depth)
+    if frame.HasOwnProp("glowMs")
+        PaintPanelGlow(g, frame, full.w, full.h, frame.scale, q || contextDetail || memoryDetail ? 13 : 11, PopoverPalette(frame))
+    if memoryDetail {
+        PaintMemoryPopover(frame, g)
+        return
+    }
     if contextDetail {
         PaintContextPopover(frame, g)
         return
@@ -300,26 +449,26 @@ PaintQuotaPopover(frame, g) {
         label := status = "active" ? "Active" : status = "running" ? "Running" : "Closed"
         color := status = "active" ? 0xFF34D399 : status = "running" ? 0xE0FFFFFF : 0x64FFFFFF
         GlassText(g, frame.name, S(14), 0, S(78), full.h, S(12.5), 1, 0xFFFFFFFF)
-        GlassShape(g, S(96), (full.h - dot) / 2, dot, dot, dot / 2, color)
+        PaintSculptedDot(g, S(96) + dot / 2, full.h / 2, dot / 2, color, frame.scale, depth)
         GlassText(g, label, S(106), 0, S(46), full.h, S(11.5), 0, 0xE8E2E8F0, 2)
         return
     }
     GlassText(g, TelemetryUiText(q.header, "Quota"), S(14), S(7), S(q.stale ? 228 : 288), S(24), S(13), 1, 0xFFFFFFFF)
     if q.stale
         GlassText(g, "Cached", S(246), S(7), S(56), S(24), S(11), 1, 0xFFFBBF24, 2)
-    GlassShape(g, S(14), S(34), S(288), Max(1, S(1)), 0, 0x1AFFFFFF)
+    PaintEtchedDivider(g, S(14), S(34), S(288), frame.scale, depth)
     for idx, row in q.lines {
         y := S(41 + (idx - 1) * 50)
         color := RingColor(Min(idx, 2), row.pct)
         if idx <= 2 {
             dot := S(6.5)
-            GlassShape(g, S(14), y + (S(20) - dot) / 2, dot, dot, dot / 2, color)
+            PaintSculptedDot(g, S(14) + dot / 2, y + S(10), dot / 2, color, frame.scale, depth)
         }
         labelX := idx <= 2 ? S(26) : S(14)
         labelW := idx <= 2 ? S(186) : S(198)
         GlassText(g, TelemetryUiText(row.label), labelX, y, labelW, S(20), S(12), 1, 0xFFF1F5F9)
         GlassText(g, TelemetryUiText(row.value), S(214), y, S(88), S(20), S(12.5), 1, 0xFFFFFFFF, 2)
-        QuotaMeter(g, S(14), y + S(23), S(288), S(4), row.pct, 0x28FFFFFF, color, ShowPaceTicks(frame) ? row.timePct : -1)
+        QuotaMeter(g, S(14), y + S(23), S(288), S(4), row.pct, 0x28FFFFFF, color, ShowPaceTicks(frame) ? row.timePct : -1, depth)
         if row.timePct >= 0 {
             pace := PaceInfo(row.pct, row.timePct)
             meta := (TelemetryUiText(row.reset) != "" ? TelemetryUiText(row.reset) " · " : "") "Time " Round(row.timePct) "%"
@@ -331,7 +480,7 @@ PaintQuotaPopover(frame, g) {
         }
     }
     y := full.h - S(24)
-    GlassShape(g, S(14), full.h - S(26), S(288), Max(1, S(1)), 0, 0x1AFFFFFF)
+    PaintEtchedDivider(g, S(14), full.h - S(26), S(288), frame.scale, depth)
     GlassText(g, (q.stale ? "Cached · " : "Updated ") TelemetryUiText(q.updatedAt), S(14), y, S(170), S(20), S(10), 0, 0xFFA8B3C5)
     if !ShowPaceTicks(frame)
         return
@@ -554,6 +703,12 @@ PickBestWindowCandidate(appCfg, candidates, trackedHwnd := 0, trackedAppId := ""
 }
 
 GetWindowCandidates(wantedExes) {
+    if wantedExes is Array {
+        names := wantedExes, wantedExes := Map()
+        wantedExes.CaseSense := "Off"
+        for name in names
+            wantedExes[name] := true
+    }
 
     candidates := []
     for hwnd in WinGetList() {
@@ -841,6 +996,48 @@ ComputeIslandRect(edge, dockFullRect, wa, scale) {
     return {x: x, y: y, w: w, h: h, vertical: vertical, flipped: flipped}
 }
 
+ComputeMemoryIslandRect(edge, dockFullRect, wa, scale, contextRect := 0) {
+    S(px) => Round(px * scale)
+    d := dockFullRect, gap := margin := S(10)
+    vertical := edge = "left" || edge = "right"
+    w := vertical ? d.w : S(96), h := vertical ? S(84) : d.h
+    x := d.x, y := d.y, flipped := true
+    if vertical {
+        y -= gap + h
+        if y < wa.t + margin {
+            y := Max(d.y + d.h, contextRect ? contextRect.y + contextRect.h : d.y + d.h) + gap
+            flipped := false
+        }
+    } else {
+        x -= gap + w
+        if x < wa.l + margin {
+            x := Max(d.x + d.w, contextRect ? contextRect.x + contextRect.w : d.x + d.w) + gap
+            flipped := false
+        }
+    }
+    ; Stack beyond a flipped context island, or use the shorter free end on compact displays.
+    if contextRect && flipped && (vertical ? contextRect.y < d.y : contextRect.x < d.x) {
+        if vertical {
+            y := contextRect.y - gap - h
+            if y < wa.t + margin {
+                y := d.y + d.h + gap
+                flipped := false
+            }
+        } else {
+            x := contextRect.x - gap - w
+            if x < wa.l + margin {
+                x := d.x + d.w + gap
+                flipped := false
+            }
+        }
+    }
+    w := Min(w, Max(2, wa.r - wa.l - 2 * margin))
+    h := Min(h, Max(2, wa.b - wa.t - 2 * margin))
+    x := Max(wa.l + margin, Min(x, wa.r - margin - w))
+    y := Max(wa.t + margin, Min(y, wa.b - margin - h))
+    return {x: x, y: y, w: w, h: h, vertical: vertical, flipped: flipped}
+}
+
 ComputeIslandAnimatedRect(dockFullRect, islandFullRect, t) {
     r := islandFullRect
     s := 0.84 + 0.16 * t
@@ -873,6 +1070,76 @@ DockMonitorArea(monitor) {
     return {l: l, t: t, r: r, b: b, sl: sl, st: st, sr: sr, sb: sb}
 }
 
+ClampDockScale(scale) => Max(0.75, Min(4.0, Round(scale, 4)))
+
+DisplayAreasEqual(a, b) {
+    if !IsObject(a) || !IsObject(b)
+        return false
+    for key in ["l", "t", "r", "b", "sl", "st", "sr", "sb"] {
+        if !a.HasOwnProp(key) || !b.HasOwnProp(key) || Integer(a.%key%) != Integer(b.%key%)
+            return false
+    }
+    return true
+}
+
+DockMonitorAreaFromHandle(hMon) {
+    mi := Buffer(40, 0)
+    NumPut("UInt", 40, mi)
+    if !DllCall("user32\GetMonitorInfoW", "Ptr", hMon, "Ptr", mi, "Int")
+        return 0
+    return {l: NumGet(mi, 20, "Int"), t: NumGet(mi, 24, "Int"), r: NumGet(mi, 28, "Int"), b: NumGet(mi, 32, "Int"),
+        sl: NumGet(mi, 4, "Int"), st: NumGet(mi, 8, "Int"), sr: NumGet(mi, 12, "Int"), sb: NumGet(mi, 16, "Int")}
+}
+
+QueryMonitorScale(hMon, hwnd := 0) {
+    if hMon {
+        try {
+            dpiX := dpiY := 0
+            hr := DllCall("shcore\GetDpiForMonitor", "Ptr", hMon, "Int", 0, "UInt*", &dpiX, "UInt*", &dpiY, "Int")
+            if hr = 0 && dpiX >= 48 && dpiX <= 960
+                return ClampDockScale(dpiX / 96.0)
+        }
+    }
+    if hwnd {
+        try {
+            dpi := DllCall("user32\GetDpiForWindow", "Ptr", hwnd, "UInt")
+            if dpi >= 48 && dpi <= 960
+                return ClampDockScale(dpi / 96.0)
+        }
+    }
+    return ClampDockScale(A_ScreenDPI / 96.0)
+}
+
+QueryDisplayMetrics(hwnd := 0, refWa := 0) {
+    if IsObject(refWa) && refWa.HasOwnProp("sl") && refWa.HasOwnProp("st")
+        && refWa.HasOwnProp("sr") && refWa.HasOwnProp("sb") {
+        rc := Buffer(16)
+        NumPut("Int", refWa.sl, "Int", refWa.st, "Int", refWa.sr, "Int", refWa.sb, rc)
+        hMon := DllCall("user32\MonitorFromRect", "Ptr", rc, "UInt", 2, "Ptr")
+    } else if hwnd
+        hMon := DllCall("user32\MonitorFromWindow", "Ptr", hwnd, "UInt", 2, "Ptr")
+    else
+        hMon := DllCall("user32\MonitorFromPoint", "Int64", 0, "UInt", 1, "Ptr")
+    wa := hMon ? DockMonitorAreaFromHandle(hMon) : 0
+    if !wa
+        wa := DockMonitorArea(MonitorGetPrimary())
+    return {wa: wa, scale: QueryMonitorScale(hMon, hwnd), hMon: hMon}
+}
+
+ComputeFitScale(rawScale, wa, edge, appCount) {
+    s := ClampDockScale(rawScale)
+    if !IsObject(wa)
+        return s
+    n := Max(1, appCount)
+    vertical := edge = "left" || edge = "right"
+    logicalSpan := (vertical ? 24 : 22) + n * 68 + Max(0, n - 1) * 6 + 10 + 20
+    logicalCross := 92 + 20
+    availW := Max(120, wa.r - wa.l), availH := Max(120, wa.b - wa.t)
+    fit := vertical ? Min(availH / logicalSpan, availW / logicalCross)
+        : Min(availW / logicalSpan, availH / logicalCross)
+    return Max(0.5, Round(Min(s, fit), 4))
+}
+
 DockAreaAt(x, y, fallback) {
     Loop MonitorGetCount() {
         MonitorGet(A_Index, &l, &t, &r, &b)
@@ -901,8 +1168,13 @@ DockCardRect(vertical, pos, scale) {
         : {x: S(22 + (pos - 1) * 74), y: S(8), w: S(68), h: S(76)}
 }
 
-DockCardCenter(vertical, pos, scale) {
+DockCardCenter(vertical, pos, scale, edge := "") {
     card := DockCardRect(vertical, pos, scale)
+    if edge != "" {
+        cross := Round((edge = "top" || edge = "left" ? 32.5 : 43.5) * scale)
+        along := Round(34 * scale)
+        return {x: card.x + (vertical ? cross : along), y: card.y + (vertical ? along : cross)}
+    }
     return {x: card.x + Round((vertical ? 41 : 34) * scale),
         y: card.y + Round((vertical ? 34 : 33) * scale)}
 }
@@ -955,12 +1227,78 @@ StepMagState(mag, targets, dtMs, bounce := 40) {
     return mag.active
 }
 
+NewIndicatorState(appCount) {
+    ind := {vis: [], visVel: [], focus: [], focusVel: [], active: false, initialized: false}
+    Loop appCount
+        ind.vis.Push(0.0), ind.visVel.Push(0.0), ind.focus.Push(0.0), ind.focusVel.Push(0.0)
+    return ind
+}
+
+SyncIndicatorState(ind, activeIdx, windows) {
+    Loop ind.vis.Length {
+        isActive := (A_Index = activeIdx)
+        isOpen := isActive || (IsObject(windows) && windows.Length >= A_Index && !!windows[A_Index])
+        ind.vis[A_Index] := isOpen ? 1.0 : 0.0
+        ind.focus[A_Index] := isActive ? 1.0 : 0.0
+        ind.visVel[A_Index] := 0.0
+        ind.focusVel[A_Index] := 0.0
+    }
+    ind.active := false
+    ind.initialized := true
+}
+
+StepIndicatorState(ind, activeIdx, windows, dtMs, bounce := 40) {
+    if !ind.initialized {
+        SyncIndicatorState(ind, activeIdx, windows)
+        return false
+    }
+    dt := Min(0.025, Max(0.001, dtMs / 1000.0))
+    steps := dt > 0.012 ? 2 : 1
+    stepDt := dt / steps
+    b := Min(1.0, Max(0.0, bounce / 100.0))
+    stiffness := 380.0 + 90.0 * b
+    zeta := 0.56 - 0.24 * (b ** 0.85)
+    damping := 2.0 * Sqrt(stiffness) * zeta
+    ind.active := false
+    hasWin := IsObject(windows)
+    Loop ind.vis.Length {
+        i := A_Index
+        isActive := (i = activeIdx)
+        isOpen := isActive || (hasWin && windows.Length >= i && !!windows[i])
+        tVis := isOpen ? 1.0 : 0.0
+        tFocus := isActive ? 1.0 : 0.0
+        v := ind.vis[i], vv := ind.visVel[i]
+        f := ind.focus[i], fv := ind.focusVel[i]
+        Loop steps {
+            vv += (stiffness * (tVis - v) - damping * vv) * stepDt
+            v := Min(1.35, Max(0.0, v + vv * stepDt))
+            fv += (stiffness * (tFocus - f) - damping * fv) * stepDt
+            f := Min(1.45, Max(-0.45, f + fv * stepDt))
+        }
+        if Abs(v - tVis) < 0.002 && Abs(vv) < 0.015
+            v := tVis, vv := 0.0
+        else
+            ind.active := true
+        if Abs(f - tFocus) < 0.002 && Abs(fv) < 0.015
+            f := tFocus, fv := 0.0
+        else
+            ind.active := true
+        ind.vis[i] := v, ind.visVel[i] := vv
+        ind.focus[i] := f, ind.focusVel[i] := fv
+    }
+    return ind.active
+}
+
 ComputeDockCanvasMetrics(edge, capsuleRect, scale, maxScale := 1.44, liftPx := 13.0) {
     S(px) => Round(px * scale)
-    padEnds := S(40), padIn := S(46), padOut := S(6)
+    padEnds := S(40), padIn := S(54)
+    ; Low lift leaves the largest breathing halo and shadow near the outer edge.
+    peakZoom := maxScale + 0.08
+    outerExtent := S(27) * peakZoom * 1.032 + Max(S(5.5) * peakZoom * 1.032, S(7) + S(3.5))
+    padOut := Max(S(6), Ceil(outerExtent - (39 + liftPx) * scale) + 2)
     if maxScale > 1.44 || liftPx > 13 {
         extraZoom := Max(0.0, maxScale - 1.44)
-        padIn := S(Max(46, Ceil(46 + (liftPx - 13.0) + extraZoom * 40)))
+        padIn := S(Max(54, Ceil(54 + (liftPx - 13.0) + extraZoom * 40)))
         padEnds := S(Max(40, Ceil(40 + extraZoom * 110)))
     }
     padL := edge = "left" ? padOut : edge = "right" ? padIn : padEnds
@@ -976,7 +1314,7 @@ ComputeMagLayout(edge, fullRect, appCount, scale, magScales := 0, maxScale := 1.
     vertical := edge = "left" || edge = "right"
     layout := {edge: edge, items: [], order: [], capsule: {}, grip: {}}
     Loop appCount {
-        layout.items.Push({base: DockCardCenter(vertical, A_Index, scale), cardRect: {}})
+        layout.items.Push({base: DockCardCenter(vertical, A_Index, scale, edge), cardRect: {}})
         layout.order.Push(A_Index)
     }
     return UpdateMagLayout(layout, fullRect, scale, magScales, maxScale, liftPx)
@@ -994,6 +1332,8 @@ UpdateMagLayout(layout, fullRect, scale, magScales, maxScale := 1.44, liftPx := 
         totalExtra += item.extra
     }
     startOffset := -totalExtra / 2.0
+    span := vertical ? fullRect.w : fullRect.h
+    near := edge = "left" || edge = "top"
     for i, item in items {
         zoom := item.scale
         shift := cumBefore + item.extra / 2.0 + startOffset
@@ -1010,15 +1350,9 @@ UpdateMagLayout(layout, fullRect, scale, magScales, maxScale := 1.44, liftPx := 
         extent := rOuter + S(4) * (1.0 + 0.35 * (zoom - 1.0)) / 2
         ; Measure the indicator from the screen-facing edge, including stroke clearance.
         axis := vertical ? cx : cy
-        span := vertical ? fullRect.w : fullRect.h
-        near := edge = "left" || edge = "top"
         depth := near ? axis : span - axis
         item.bulge := Max(0.0, depth + extent - span)
         maxBulge := Max(maxBulge, item.bulge)
-        inset := Max(S(5), Min(S(11), depth - extent - S(4.5)))
-        dotAxis := near ? inset : span - inset
-        item.dotX := vertical ? dotAxis : cx
-        item.dotY := vertical ? cy : dotAxis
         ; Stable insertion sort, largest icon last.
         j := i
         while j > 1 && items[order[j - 1]].scale > zoom {
@@ -1034,6 +1368,18 @@ UpdateMagLayout(layout, fullRect, scale, magScales, maxScale := 1.44, liftPx := 
     cap.h := fullRect.h + (vertical ? Round(totalExtra) : 0)
     grip.w := vertical ? fullRect.w : S(22)
     grip.h := vertical ? S(24) : fullRect.h
+    ; Sample the outer path only after all neighboring centers have moved.
+    longStart := (vertical ? cap.y : cap.x) + 0.75
+    items.rimBounds := LiquidRimBounds(longStart, longStart + (vertical ? cap.h : cap.w) - 1.5, S(26))
+    inset := 5.8 * scale
+    for item in items {
+        u := vertical ? item.cy : item.cx
+        rimBulge := item.rimBulge := totalExtra ? EvalLiquidBulgeAt(u, items, vertical, scale, 15.0 * scale) : 0.0
+        innerRim := near ? span + rimBulge : -rimBulge
+        barAxis := item.barAxis := near ? innerRim - inset : innerRim + inset
+        item.dotX := vertical ? barAxis : item.cx
+        item.dotY := vertical ? item.cy : barAxis
+    }
     layout.totalExtra := totalExtra, layout.maxBulge := maxBulge
     return layout
 }
@@ -1065,17 +1411,27 @@ StartDockGdi() {
     token := 0
     input := Buffer(A_PtrSize = 8 ? 24 : 16, 0)
     NumPut("UInt", 1, input)
-    try Gp("Startup", "Ptr*", &token, "Ptr", input, "Ptr", 0)
-    catch as err {
+    ; Keep AlphaBlend loaded across animation frames.
+    blendModule := DllCall("LoadLibraryW", "Str", "msimg32.dll", "Ptr")
+    try {
+        if !blendModule
+            throw OSError()
+        Gp("Startup", "Ptr*", &token, "Ptr", input, "Ptr", 0)
+    } catch as err {
+        if blendModule
+            DllCall("FreeLibrary", "Ptr", blendModule)
         DllCall("FreeLibrary", "Ptr", module)
         throw err
     }
-    OnExit(StopDockGdi.Bind(token, module))
+    OnExit(StopDockGdi.Bind(token, module, blendModule))
 }
 
-StopDockGdi(token, module, *) {
+StopDockGdi(token, module, blendModule, *) {
     try DllCall("gdiplus\GdiplusShutdown", "Ptr", token)
-    finally DllCall("FreeLibrary", "Ptr", module)
+    finally {
+        DllCall("FreeLibrary", "Ptr", blendModule)
+        DllCall("FreeLibrary", "Ptr", module)
+    }
 }
 
 Gp(name, args*) {
@@ -1181,6 +1537,7 @@ DisposeCachedBitmap(&bmp) {
 }
 
 class LayeredSurface {
+    painting := false
     dc := 0
     dib := 0
     oldBitmap := 0
@@ -1195,6 +1552,10 @@ class LayeredSurface {
     size := Buffer(8, 0)
     source := Buffer(8, 0)
     blend := Buffer(4)
+
+    Preallocate(maxW, maxH) {
+        this.Ensure(Ceil(maxW * 1.12), Ceil(maxH * 1.12))
+    }
 
     Ensure(reqW, reqH) {
         if reqW <= this.w && reqH <= this.h && this.dc
@@ -1230,37 +1591,203 @@ class LayeredSurface {
         }
     }
 
-    PresentPainted(rect, painter, hwnd, windowAlpha := 1.0) {
-        this.Ensure(rect.w, rect.h)
+    ClearRect(w, h) {
         g := this.graphics
-        this.lastBmp := 0
-        Gp("SetClipRectI", "Ptr", g, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h, "Int", 0)
+        Gp("SetClipRectI", "Ptr", g, "Int", 0, "Int", 0, "Int", w, "Int", h, "Int", 0)
         try Gp("GraphicsClear", "Ptr", g, "UInt", 0)
         finally Gp("ResetClip", "Ptr", g)
-        Gp("SetSmoothingMode", "Ptr", g, "Int", 4)
-        Gp("SetTextRenderingHint", "Ptr", g, "Int", 3)
-        Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
-        try {
-            painter.Call(g)
-            Gp("Flush", "Ptr", g, "Int", 1)
-        } finally {
-            Gp("ResetWorldTransform", "Ptr", g)
-        }
-        this.lastW := rect.w, this.lastH := rect.h
-        return this.SetAlpha(rect, hwnd, windowAlpha)
     }
 
-    PresentBitmap(bmp, rect, hwnd, windowAlpha := 1.0) {
-        this.Ensure(rect.w, rect.h)
-        g := this.graphics
-        Gp("SetClipRectI", "Ptr", g, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h, "Int", 0)
-        try Gp("GraphicsClear", "Ptr", g, "UInt", 0)
-        finally Gp("ResetClip", "Ptr", g)
-        Gp("SetInterpolationMode", "Ptr", g, "Int", 3)
-        Gp("DrawImageRectI", "Ptr", g, "Ptr", bmp, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h)
-        Gp("Flush", "Ptr", g, "Int", 1)
-        this.lastW := rect.w, this.lastH := rect.h, this.lastBmp := bmp
-        this.SetAlpha(rect, hwnd, windowAlpha)
+    RenderToSelf(w, h, painter) {
+        if this.painting
+            return this.image
+        this.painting := true
+        try {
+            this.Ensure(w, h)
+            g := this.graphics
+            Gp("ResetWorldTransform", "Ptr", g)
+            Gp("ResetClip", "Ptr", g)
+            this.lastBmp := 0
+            this.ClearRect(w, h)
+            Gp("SetSmoothingMode", "Ptr", g, "Int", 4)
+            Gp("SetTextRenderingHint", "Ptr", g, "Int", 3)
+            Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
+            painter.Call(g)
+            Gp("Flush", "Ptr", g, "Int", 1)
+            this.lastW := w, this.lastH := h
+            this.lastBmp := this.image
+            return this.image
+        } finally {
+            if this.graphics {
+                try Gp("ResetClip", "Ptr", this.graphics)
+                try Gp("ResetWorldTransform", "Ptr", this.graphics)
+            }
+            this.painting := false
+        }
+    }
+
+    PresentCachedGlow(srcSurface, rect, scale, nowMs, glowPct, neonPct, pointer, radius, pal, inset, hwnd, windowAlpha := 1.0) {
+        if !srcSurface || !srcSurface.dc || !srcSurface.image
+            return false
+        if this.painting || srcSurface.painting
+            return false
+        this.painting := true
+        try {
+            this.Ensure(rect.w, rect.h)
+            this.lastBmp := 0
+            g := this.graphics
+            Gp("ResetWorldTransform", "Ptr", g)
+            Gp("ResetClip", "Ptr", g)
+            if rect.w = srcSurface.lastW && rect.h = srcSurface.lastH {
+                if !DllCall("gdi32\BitBlt", "Ptr", this.dc, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h,
+                    "Ptr", srcSurface.dc, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+                    throw OSError()
+                DllCall("gdi32\GdiFlush")
+            } else {
+                this.ClearRect(rect.w, rect.h)
+                Gp("SetCompositingQuality", "Ptr", g, "Int", 1)
+                Gp("SetInterpolationMode", "Ptr", g, "Int", 3)
+                Gp("DrawImageRectI", "Ptr", g, "Ptr", srcSurface.image, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h)
+            }
+            if glowPct > 0
+                PaintPanelGlow(g, {glowMs: nowMs, glowStrength: glowPct / 100.0, neonPct: neonPct, pointerLocal: pointer},
+                    rect.w, rect.h, scale, radius, pal, inset)
+            Gp("Flush", "Ptr", g, "Int", 1)
+            this.lastW := rect.w, this.lastH := rect.h
+            return this.SetAlpha(rect, hwnd, windowAlpha)
+        } finally {
+            if this.graphics {
+                try Gp("ResetClip", "Ptr", this.graphics)
+                try Gp("ResetWorldTransform", "Ptr", this.graphics)
+            }
+            this.painting := false
+        }
+    }
+
+    PresentUnfolding(srcSurface, curRect, fullRect, scale, t, nowMs, glowPct, neonPct, pointer, radius,
+        fillTop, fillBot, rimColor, pal, inset, hwnd, windowAlpha := 1.0, depth := -1) {
+        if !srcSurface || !srcSurface.dc || !srcSurface.image
+            return false
+        if t >= 0.995 && curRect.w = fullRect.w && curRect.h = fullRect.h
+            return this.PresentCachedGlow(srcSurface, curRect, scale, nowMs, glowPct, neonPct, pointer, radius,
+                pal, inset, hwnd, windowAlpha)
+        if this.painting || srcSurface.painting
+            return false
+        this.painting := true
+        try {
+            this.Ensure(curRect.w, curRect.h)
+            this.lastBmp := 0
+            g := this.graphics
+            Gp("ResetWorldTransform", "Ptr", g)
+            Gp("ResetClip", "Ptr", g)
+            this.ClearRect(curRect.w, curRect.h)
+            Gp("SetCompositingQuality", "Ptr", g, "Int", 1)
+            Gp("SetSmoothingMode", "Ptr", g, "Int", 4)
+            Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
+            p := inset * scale
+            w := Max(1, curRect.w - 2 * p), h := Max(1, curRect.h - 2 * p)
+            r := Max(1, Min(radius * scale, w / 2, h / 2))
+            shellPath := CreateRoundedRectPath(p, p, w, h, r)
+            try {
+                PaintGlassPath(g, shellPath, p, p, w, h, fillTop, 0x5A000000, 1, fillBot, true)
+                Gp("Flush", "Ptr", g, "Int", 1)
+                contentA := Min(1.0, Max(0.0, (t - 0.14) / 0.55))
+                if contentA > 0.01 {
+                    m := Max(2, Round((inset + 1) * scale))
+                    clipW := Max(1, curRect.w - 2 * m), clipH := Max(1, curRect.h - 2 * m)
+                    copyW := Min(fullRect.w, clipW), copyH := Min(fullRect.h, clipH)
+                    srcX := (fullRect.w - copyW) // 2, srcY := (fullRect.h - copyH) // 2
+                    dstX := (curRect.w - copyW) // 2, dstY := (curRect.h - copyH) // 2
+                    r2 := Max(2, Round(2 * Max(1, r - 1)))
+                    rgn := DllCall("gdi32\CreateRoundRectRgn", "Int", m, "Int", m, "Int", curRect.w - m + 1,
+                        "Int", curRect.h - m + 1, "Int", r2, "Int", r2, "Ptr")
+                    if !rgn
+                        throw OSError()
+                    try {
+                        if !DllCall("gdi32\SelectClipRgn", "Ptr", this.dc, "Ptr", rgn)
+                            throw OSError()
+                        blend := 0x01000000 | (Round(255 * contentA) << 16)
+                        if !DllCall("msimg32\AlphaBlend", "Ptr", this.dc, "Int", dstX, "Int", dstY,
+                            "Int", copyW, "Int", copyH, "Ptr", srcSurface.dc, "Int", srcX, "Int", srcY,
+                            "Int", copyW, "Int", copyH, "UInt", blend)
+                            throw OSError()
+                        DllCall("gdi32\GdiFlush")
+                    } finally {
+                        DllCall("gdi32\SelectClipRgn", "Ptr", this.dc, "Ptr", 0)
+                        DllCall("gdi32\DeleteObject", "Ptr", rgn)
+                    }
+                }
+                GlassShape(g, p + 1, p + 1, w - 2, h - 2, Max(1, r - 1), 0, rimColor)
+                if depth >= 0
+                    PaintUnfoldingBevel(g, shellPath, {x: p, y: p, w: w, h: h}, scale, depth, Min(1.0, Max(0.15, t * 1.15)))
+                if glowPct > 0 && t > 0.05
+                    PaintGlassBorderEffects(g, shellPath, {x: p, y: p, w: w, h: h}, nowMs, scale,
+                        glowPct / 100.0 * Min(1.0, t * 1.3), pointer, pal.primary, pal.tint, neonPct / 100.0, pal.secondary)
+                Gp("Flush", "Ptr", g, "Int", 1)
+            } finally Gp("DeletePath", "Ptr", shellPath)
+            this.lastW := curRect.w, this.lastH := curRect.h
+            return this.SetAlpha(curRect, hwnd, windowAlpha)
+        } finally {
+            if this.graphics {
+                try Gp("ResetClip", "Ptr", this.graphics)
+                try Gp("ResetWorldTransform", "Ptr", this.graphics)
+            }
+            this.painting := false
+        }
+    }
+
+    PresentPainted(rect, painter, hwnd, windowAlpha := 1.0, fastMode := false) {
+        if this.painting
+            return false
+        this.painting := true
+        try {
+            this.Ensure(rect.w, rect.h)
+            g := this.graphics
+            Gp("ResetWorldTransform", "Ptr", g)
+            Gp("ResetClip", "Ptr", g)
+            Gp("SetCompositingQuality", "Ptr", g, "Int", fastMode ? 1 : 0)
+            Gp("SetInterpolationMode", "Ptr", g, "Int", fastMode ? 3 : 7)
+            this.lastBmp := 0
+            this.ClearRect(rect.w, rect.h)
+            Gp("SetSmoothingMode", "Ptr", g, "Int", 4)
+            Gp("SetTextRenderingHint", "Ptr", g, "Int", 3)
+            Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
+            painter.Call(g)
+            Gp("Flush", "Ptr", g, "Int", 1)
+            this.lastW := rect.w, this.lastH := rect.h
+            return this.SetAlpha(rect, hwnd, windowAlpha)
+        } finally {
+            if this.graphics {
+                try Gp("ResetClip", "Ptr", this.graphics)
+                try Gp("ResetWorldTransform", "Ptr", this.graphics)
+            }
+            this.painting := false
+        }
+    }
+
+    PresentBitmap(bmp, rect, hwnd, windowAlpha := 1.0, fastMode := false) {
+        if this.painting
+            return false
+        this.painting := true
+        try {
+            this.Ensure(rect.w, rect.h)
+            g := this.graphics
+            Gp("ResetWorldTransform", "Ptr", g)
+            Gp("ResetClip", "Ptr", g)
+            Gp("SetCompositingQuality", "Ptr", g, "Int", fastMode ? 1 : 0)
+            Gp("SetInterpolationMode", "Ptr", g, "Int", fastMode ? 3 : 7)
+            this.ClearRect(rect.w, rect.h)
+            Gp("DrawImageRectI", "Ptr", g, "Ptr", bmp, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h)
+            Gp("Flush", "Ptr", g, "Int", 1)
+            this.lastW := rect.w, this.lastH := rect.h, this.lastBmp := bmp
+            this.SetAlpha(rect, hwnd, windowAlpha)
+        } finally {
+            if this.graphics {
+                try Gp("ResetClip", "Ptr", this.graphics)
+                try Gp("ResetWorldTransform", "Ptr", this.graphics)
+            }
+            this.painting := false
+        }
     }
 
     SetAlpha(rect, hwnd, windowAlpha) {
@@ -1308,10 +1835,62 @@ GlassEdgeTab(graphics, x, y, w, h, edge, innerRadius, outerRadius, fill, rim := 
     GlassShape(graphics, x, y, w, h, radii, fill, rim, width, bottom?)
 }
 
-GlassShape(graphics, x, y, w, h, radius, fill, rim := 0, width := 1.0, bottom := unset) {
-    if w <= 0 || h <= 0
-        return
-    path := brush := pen := 0
+LiquidRimBounds(longStart, longEnd, r) =>
+    {lo: longStart + r, hi: longEnd - r, taper: Max(1.0, r * 0.95)}
+
+EvalLiquidBulgeAt(u, items, vertical, scale, maxBulgeCap, bounds := 0) {
+    if !items
+        return 0.0
+    if !bounds && items.HasOwnProp("rimBounds")
+        bounds := items.rimBounds
+    if bounds && (u <= bounds.lo || u >= bounds.hi)
+        return 0.0
+    sum := 0.0, sigma := 58.0 * scale
+    for item in items {
+        if item.factor <= 0.001
+            continue
+        center := vertical ? item.cy : item.cx
+        peak := Min(maxBulgeCap, item.bulge * 0.46 + item.factor * 4.2 * scale)
+        d := (u - center) / sigma
+        sum += peak * Exp(-d * d)
+    }
+    if !sum || !bounds
+        return sum
+    d0 := Min(1.0, (u - bounds.lo) / bounds.taper)
+    d1 := Min(1.0, (bounds.hi - u) / bounds.taper)
+    return sum * d0 * d0 * (3 - 2 * d0) * d1 * d1 * (3 - 2 * d1)
+}
+
+CreateLiquidCapsulePath(x, y, w, h, radius, edge, items := 0, scale := 1.0) {
+    if items {
+        for item in items {
+            if item.factor <= 0.001
+                continue
+            vertical := edge = "left" || edge = "right"
+            r := Min(radius, w / 2, h / 2)
+            bounds := vertical ? LiquidRimBounds(y, y + h, r) : LiquidRimBounds(x, x + w, r)
+            if r <= 0 || bounds.hi <= bounds.lo
+                break
+            near := edge = "left" || edge = "top"
+            axis := vertical ? (near ? x + w : x) : (near ? y + h : y)
+            reverse := edge = "top" || edge = "right"
+            ; GdipAddPathLine2 submits all 60 segments in a single call.
+            points := Buffer(61 * 8)
+            Loop 61 {
+                t := (A_Index - 1) / 60.0
+                u := bounds.lo + (bounds.hi - bounds.lo) * (reverse ? 1 - t : t)
+                b := EvalLiquidBulgeAt(u, items, vertical, scale, 15.0 * scale, bounds)
+                cross := near ? axis + b : axis - b
+                NumPut("Float", vertical ? cross : u, "Float", vertical ? u : cross, points, (A_Index - 1) * 8)
+            }
+            return CreateRoundedRectPath(x, y, w, h, r, edge, points)
+        }
+    }
+    return CreateRoundedRectPath(x, y, w, h, radius)
+}
+
+CreateRoundedRectPath(x, y, w, h, radius, edge := "", points := 0) {
+    path := 0
     diameter := radius is Array ? 0 : Min(2 * radius, w, h)
     try {
         Gp("CreatePath", "Int", 0, "Ptr*", &path)
@@ -1331,16 +1910,38 @@ GlassShape(graphics, x, y, w, h, radius, fill, rim := 0, width := 1.0, bottom :=
         } else if diameter <= 0 {
             Gp("AddPathRectangle", "Ptr", path, "Float", x, "Float", y, "Float", w, "Float", h)
         } else {
-            Gp("AddPathArc", "Ptr", path, "Float", x, "Float", y,
-                "Float", diameter, "Float", diameter, "Float", 180, "Float", 90)
-            Gp("AddPathArc", "Ptr", path, "Float", x + w - diameter, "Float", y,
-                "Float", diameter, "Float", diameter, "Float", 270, "Float", 90)
-            Gp("AddPathArc", "Ptr", path, "Float", x + w - diameter, "Float", y + h - diameter,
-                "Float", diameter, "Float", diameter, "Float", 0, "Float", 90)
-            Gp("AddPathArc", "Ptr", path, "Float", x, "Float", y + h - diameter,
-                "Float", diameter, "Float", diameter, "Float", 90, "Float", 90)
+            ; Clockwise arcs connect with straight tangents except at the liquid rim.
+            static innerEdges := ["bottom", "left", "top", "right"]
+            Loop 4 {
+                i := A_Index
+                ax := i = 2 || i = 3 ? x + w - diameter : x
+                ay := i >= 3 ? y + h - diameter : y
+                Gp("AddPathArc", "Ptr", path, "Float", ax, "Float", ay,
+                    "Float", diameter, "Float", diameter, "Float", Mod(i + 1, 4) * 90, "Float", 90)
+                if points && edge = innerEdges[i]
+                    Gp("AddPathLine2", "Ptr", path, "Ptr", points, "Int", points.Size // 8)
+            }
             Gp("ClosePathFigure", "Ptr", path)
         }
+        return path
+    } catch {
+        if path
+            Gp("DeletePath", "Ptr", path)
+        throw
+    }
+}
+
+GlassShape(graphics, x, y, w, h, radius, fill, rim := 0, width := 1.0, bottom := unset) {
+    if w <= 0 || h <= 0
+        return
+    path := CreateRoundedRectPath(x, y, w, h, radius)
+    try PaintGlassPath(graphics, path, x, y, w, h, fill, rim, width, bottom?)
+    finally Gp("DeletePath", "Ptr", path)
+}
+
+PaintGlassPath(graphics, path, x, y, w, h, fill, rim, width, bottom := unset, cleared := false) {
+    brush := pen := 0
+    try {
         if IsSet(bottom) {
             box := Buffer(16)
             NumPut("Float", x, "Float", y, "Float", w, "Float", h, box)
@@ -1349,7 +1950,12 @@ GlassShape(graphics, x, y, w, h, radius, fill, rim := 0, width := 1.0, bottom :=
         } else if fill {
             Gp("CreateSolidFill", "UInt", fill, "Ptr*", &brush)
         }
-        if brush
+        if brush && cleared {
+            ; SourceCopy is equivalent on transparent pixels. Restore SourceOver for the rim.
+            Gp("SetCompositingMode", "Ptr", graphics, "Int", 1)
+            try Gp("FillPath", "Ptr", graphics, "Ptr", brush, "Ptr", path)
+            finally Gp("SetCompositingMode", "Ptr", graphics, "Int", 0)
+        } else if brush
             Gp("FillPath", "Ptr", graphics, "Ptr", brush, "Ptr", path)
         if rim {
             Gp("CreatePen1", "UInt", rim, "Float", width, "Int", 2, "Ptr*", &pen)
@@ -1361,11 +1967,157 @@ GlassShape(graphics, x, y, w, h, radius, fill, rim := 0, width := 1.0, bottom :=
             releaseStatus |= DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
         if brush
             releaseStatus |= DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
-        if path
-            releaseStatus |= DllCall("gdiplus\GdipDeletePath", "Ptr", path)
         if releaseStatus
             throw Error("GDI+ shape cleanup failed",, releaseStatus)
     }
+}
+
+StrokeGlassPath(g, path, width, color) {
+    pen := 0
+    Gp("CreatePen1", "UInt", color, "Float", width, "Int", 2, "Ptr*", &pen)
+    try Gp("DrawPath", "Ptr", g, "Ptr", pen, "Ptr", path)
+    finally Gp("DeletePen", "Ptr", pen)
+}
+
+PaintRadialBorderStroke(g, borderPath, cx, cy, spotR, strokeW, peakArgb) {
+    spotPath := pBrush := pen := 0
+    try {
+        Gp("CreatePath", "Int", 0, "Ptr*", &spotPath)
+        Gp("AddPathEllipse", "Ptr", spotPath, "Float", cx - spotR, "Float", cy - spotR,
+            "Float", 2 * spotR, "Float", 2 * spotR)
+        Gp("CreatePathGradientFromPath", "Ptr", spotPath, "Ptr*", &pBrush)
+        Gp("SetPathGradientCenterColor", "Ptr", pBrush, "UInt", peakArgb)
+        zeroBuf := Buffer(4, 0), cnt := 1
+        NumPut("UInt", peakArgb & 0xFFFFFF, zeroBuf)
+        Gp("SetPathGradientSurroundColorsWithCount", "Ptr", pBrush, "Ptr", zeroBuf, "Int*", &cnt)
+        Gp("CreatePen2", "Ptr", pBrush, "Float", strokeW, "Int", 2, "Ptr*", &pen)
+        Gp("DrawPath", "Ptr", g, "Ptr", pen, "Ptr", borderPath)
+    } finally {
+        status := 0
+        if pen
+            status |= DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
+        if pBrush
+            status |= DllCall("gdiplus\GdipDeleteBrush", "Ptr", pBrush)
+        if spotPath
+            status |= DllCall("gdiplus\GdipDeletePath", "Ptr", spotPath)
+        if status
+            throw Error("GDI+ spotlight cleanup failed",, status)
+    }
+}
+
+PaintLinearSweepStroke(g, borderPath, bounds, angleDeg, strokeW, colors, positions) {
+    box := Buffer(16), stops := Buffer(colors.Length * 4), offsets := Buffer(positions.Length * 4)
+    NumPut("Float", bounds.x, "Float", bounds.y, "Float", bounds.w, "Float", bounds.h, box)
+    for i, color in colors {
+        NumPut("UInt", color, stops, (i - 1) * 4)
+        NumPut("Float", positions[i], offsets, (i - 1) * 4)
+    }
+    brush := pen := 0
+    try {
+        Gp("CreateLineBrushFromRectWithAngle", "Ptr", box, "UInt", colors[1], "UInt", colors[-1],
+            "Float", angleDeg, "Int", 0, "Int", 3, "Ptr*", &brush)
+        Gp("SetLinePresetBlend", "Ptr", brush, "Ptr", stops, "Ptr", offsets, "Int", colors.Length)
+        Gp("CreatePen2", "Ptr", brush, "Float", strokeW, "Int", 2, "Ptr*", &pen)
+        Gp("DrawPath", "Ptr", g, "Ptr", pen, "Ptr", borderPath)
+    } finally {
+        status := 0
+        if pen
+            status |= DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
+        if brush
+            status |= DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
+        if status
+            throw Error("GDI+ sweep cleanup failed",, status)
+    }
+}
+
+PaintGlassBorderEffects(g, borderPath, bounds, nowMs, scale, intensity01, pointerLocal := 0, accentRgb := 0x38BDF8, tintStrength := 0.0, neon01 := 0.65, secondaryRgb := 0) {
+    if !borderPath || intensity01 <= 0.005 || nowMs < 0
+        return
+    strength := Min(1.0, Max(0.0, intensity01)), tint := Min(1.0, Max(0.0, tintStrength))
+    neon := Min(1.0, Max(0.0, neon01))
+    c1 := accentRgb & 0xFFFFFF, c2 := (secondaryRgb ? secondaryRgb : c1) & 0xFFFFFF
+    blendedRgb := LerpArgb(0x00FFFFFF, c1, Min(1.0, tint + 0.48 * neon))
+    core := LerpArgb(0x00FFFFFF, c1, 0.35 * neon)
+    tau := 6.283185307179586
+    breath := 0.5 - 0.5 * Cos(tau * Mod(nowMs, 5200.0) / 5200.0)
+    StrokeGlassPath(g, borderPath, Max(1.8, (3 + neon) * scale), (Round(strength * (8 + 14 * breath + 7 * neon)) << 24) | blendedRgb)
+    StrokeGlassPath(g, borderPath, Max(0.9, scale), (Round(strength * (18 + 26 * breath)) << 24) | blendedRgb)
+
+    angleDeg := Mod(nowMs, 6400.0) / 6400.0 * 360.0
+    PaintLinearSweepStroke(g, borderPath, bounds, angleDeg, (2.2 + neon) * scale,
+        [(Round(strength * 86 * neon) << 24) | c2, c2, c1, (Round(strength * (28 + 48 * neon)) << 24) | c1],
+        [0.0, 0.34, 0.66, 1.0])
+    PaintLinearSweepStroke(g, borderPath, bounds, angleDeg, 1.1 * scale,
+        [core, core, (Round(strength * 96) << 24) | core], [0.0, 0.64, 1.0])
+
+    if IsObject(pointerLocal) && pointerLocal.HasOwnProp("x") && pointerLocal.HasOwnProp("y") {
+        px := pointerLocal.x, py := pointerLocal.y
+        dx := Max(0.0, bounds.x - px, px - bounds.x - bounds.w)
+        dy := Max(0.0, bounds.y - py, py - bounds.y - bounds.h)
+        dist := Sqrt(dx * dx + dy * dy), reach := 120.0 * scale
+        if dist < reach {
+            prox := (1.0 - dist / reach) ** 1.4
+            PaintRadialBorderStroke(g, borderPath, px, py, 85 * scale, (2.4 + 1.6 * neon) * scale,
+                (Round(strength * prox * (42 + 64 * neon)) << 24) | c1)
+            PaintRadialBorderStroke(g, borderPath, px, py, 62 * scale, 1.25 * scale, (Round(strength * prox * 145) << 24) | 0xFFFFFF)
+        }
+    }
+}
+
+PointerInRect(rect) {
+    CoordMode("Mouse", "Screen")
+    MouseGetPos(&mx, &my)
+    return {x: mx - rect.x, y: my - rect.y}
+}
+
+PaintPanelGlow(g, frame, w, h, scale, radius, pal, inset := 1.5) {
+    if !frame.HasOwnProp("glowMs") || frame.glowMs < 0
+        return
+    strength := frame.HasOwnProp("glowStrength") ? frame.glowStrength : 1.0
+    pointer := frame.HasOwnProp("pointerLocal") ? frame.pointerLocal : 0
+    p := inset * scale
+    bounds := {x: p, y: p, w: w - 2 * p, h: h - 2 * p}
+    path := CreateRoundedRectPath(p, p, bounds.w, bounds.h, radius * scale)
+    neon := frame.HasOwnProp("neonPct") ? frame.neonPct / 100.0 : 0.65
+    try PaintGlassBorderEffects(g, path, bounds, frame.glowMs, scale, strength, pointer, pal.primary, pal.tint, neon, pal.secondary)
+    finally Gp("DeletePath", "Ptr", path)
+}
+
+PaintCachedGlass(bmp, rect, scale, now, percent, neonPct, pointer, radius, pal, inset, g) {
+    Gp("DrawImageRectI", "Ptr", g, "Ptr", bmp, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h)
+    if percent > 0 {
+        frame := {glowMs: now, glowStrength: percent / 100.0, neonPct: neonPct, pointerLocal: pointer}
+        PaintPanelGlow(g, frame, rect.w, rect.h, scale, radius, pal, inset)
+    }
+}
+
+UnfoldContentScale(t) => 0.88 + 0.12 * Min(1.06, Max(0.0, t))
+
+PaintUnfoldingGlass(bmp, curRect, fullRect, scale, t, nowMs, glowPct, neonPct, pointer,
+    radius, fillTop, fillBot, rimColor, pal, inset, g) {
+    if t >= 0.995 && curRect.w = fullRect.w && curRect.h = fullRect.h
+        return PaintCachedGlass(bmp, curRect, scale, nowMs, glowPct, neonPct, pointer, radius, pal, inset, g)
+
+    p := inset * scale
+    w := Max(1, curRect.w - 2 * p), h := Max(1, curRect.h - 2 * p)
+    r := Max(1, Min(radius * scale, w / 2, h / 2))
+    shellPath := CreateRoundedRectPath(p, p, w, h, r)
+    try {
+        PaintGlassPath(g, shellPath, p, p, w, h, fillTop, 0x5A000000, 1, fillBot)
+        GlassShape(g, p + 1, p + 1, w - 2, h - 2, Max(1, r - 1), 0, rimColor)
+        contentA := Min(1.0, Max(0.0, (t - 0.14) / 0.55))
+        if contentA > 0.01 {
+            cs := UnfoldContentScale(t)
+            drawW := fullRect.w * cs, drawH := fullRect.h * cs
+            dx := (curRect.w - drawW) / 2, dy := (curRect.h - drawH) / 2
+            Gp("SetClipPath", "Ptr", g, "Ptr", shellPath, "Int", 0)
+            try GlassImage(g, bmp, dx, dy, drawW, drawH, contentA, true)
+            finally Gp("ResetClip", "Ptr", g)
+        }
+        if glowPct > 0 && t > 0.05
+            PaintGlassBorderEffects(g, shellPath, {x: p, y: p, w: w, h: h}, nowMs, scale,
+                glowPct / 100.0 * Min(1.0, t * 1.3), pointer, pal.primary, pal.tint, neonPct / 100.0, pal.secondary)
+    } finally Gp("DeletePath", "Ptr", shellPath)
 }
 
 GlassText(graphics, label, x, y, w, h, px, style, color, align := 0) {
@@ -1471,12 +2223,12 @@ DisposeDockIcons(icons, *) {
     }
 }
 
-GlassImage(g, bitmap, x, y, w, h, alpha := 1.0) {
+GlassImage(g, bitmap, x, y, w, h, alpha := 1.0, fastMode := false) {
     srcW := srcH := attr := 0
     Gp("GetImageWidth", "Ptr", bitmap, "UInt*", &srcW)
     Gp("GetImageHeight", "Ptr", bitmap, "UInt*", &srcH)
     exact := Abs(w - srcW) < 0.01 && Abs(h - srcH) < 0.01
-    Gp("SetInterpolationMode", "Ptr", g, "Int", exact ? 3 : 7)
+    Gp("SetInterpolationMode", "Ptr", g, "Int", exact || fastMode ? 3 : 7)
     Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
     if alpha >= 0.995 {
         Gp("DrawImageRect", "Ptr", g, "Ptr", bitmap, "Float", x, "Float", y, "Float", w, "Float", h)
@@ -1712,6 +2464,7 @@ PaintCollapsedPill(frame, g) {
     S(px) => Max(1, Round(px * frame.scale))
     r := frame.rect
     edge := frame.HasOwnProp("edge") ? frame.edge : (r.vertical ? "left" : "top")
+    depth := SurfaceDepthMode(frame)
     luma := frame.HasOwnProp("backdropLuma") ? frame.backdropLuma : 0.2
     detached := frame.HasOwnProp("detached") ? frame.detached : false
     hasTelemetry := frame.HasOwnProp("hasTelemetry") && frame.hasTelemetry
@@ -1724,6 +2477,7 @@ PaintCollapsedPill(frame, g) {
         hasTelemetry ? theme.telOuterRim : theme.outerRim, Max(1.0, frame.scale * 0.7), bottom)
     GlassEdgeTab(g, 1.5, 1.5, r.w - 3, r.h - 3, edge, Max(0, innerR - 1), Max(0, outerR - 1),
         0, hasTelemetry ? theme.telInnerRim : theme.innerRim, Max(0.9, frame.scale * 0.55))
+    PaintEdgeTabDepth(g, 0.5, 0.5, r.w - 1, r.h - 1, edge, innerR, outerR, frame.scale, depth)
     if !hasTelemetry {
         thin := Max(1.0, 1.5 * frame.scale)
         bw := r.vertical ? thin : r.w * 0.42, bh := r.vertical ? r.h * 0.42 : thin
@@ -1741,44 +2495,114 @@ PaintCollapsedPill(frame, g) {
     span := Max(2, long - 2 * pad - gap)
     first := Round(span * 0.48)
     PaintPillMeter(g, r.vertical, pad, crossStart, first, thickness,
-        ctx.ok ? Max(8, ctx.pct) : 0, ContextColor(ctx.tier))
+        ctx.ok ? Max(8, ctx.pct) : 0, ContextColor(ctx.tier), -1, depth)
     PaintPillMeter(g, r.vertical, pad + first + gap, crossStart, span - first, thickness,
-        q && q.ok ? Max(8, q.pct) : 0, RingColor(1, q && q.ok ? q.pct : 0), ShowPaceTicks(frame) ? QuotaTimePct(q) : -1)
+        q && q.ok ? Max(8, q.pct) : 0, RingColor(1, q && q.ok ? q.pct : 0), ShowPaceTicks(frame) ? QuotaTimePct(q) : -1, depth)
 }
 
-PaintPillMeter(g, vertical, start, cross, length, thickness, pct, color, timePct := -1) {
+PaintPillMeter(g, vertical, start, cross, length, thickness, pct, color, timePct := -1, depth := 0) {
     Bar(offset, span, fill) => GlassShape(g, vertical ? cross : start + offset, vertical ? start + offset : cross,
         vertical ? thickness : span, vertical ? span : thickness, Min(thickness, span) / 2, fill)
-    Bar(0, length, 0x28FFFFFF)
-    if pct > 0
-        Bar(0, length * Min(100, pct) / 100, color)
+    sc := SurfaceDepthMode(depth)
+    tx := vertical ? cross : start, ty := vertical ? start : cross
+    tw := vertical ? thickness : length, th := vertical ? length : thickness
+    PaintRecessedGroove(g, tx, ty, tw, th, Min(thickness, length) / 2, 0x28FFFFFF, Max(1.0, thickness / 4.0), sc)
+    if pct > 0 {
+        span := length * Min(100, pct) / 100
+        Bar(0, span, color)
+        if span >= 3 && thickness >= 3 {
+            sheenA := sc ? 0x52 : 0x34
+            if vertical
+                GlassShape(g, cross + 0.4, start + 0.5, Max(1.0, thickness * 0.4), Max(1.0, span - 1.0),
+                    Min(thickness * 0.2, (span - 1.0) / 2), (sheenA << 24) | 0xFFFFFF)
+            else
+                GlassShape(g, start + 0.5, cross + 0.4, Max(1.0, span - 1.0), Max(1.0, thickness * 0.4),
+                    Min(span - 1.0, thickness * 0.4) / 2, (sheenA << 24) | 0xFFFFFF)
+        }
+    }
     if timePct >= 0 {
         pip := Min(thickness / 2, length)
         Bar((length - pip) * Min(100, timePct) / 100, pip, 0xC0FFFFFF)
     }
 }
 
+PaintIslandShell(frame, g, palette) {
+    S(px) => Round(px * frame.scale)
+    r := frame.rect, depth := SurfaceDepthMode(frame)
+    radius := S(24)
+    GlassShape(g, 0.75, 0.75, r.w - 1.5, r.h - 1.5, radius, 0xDF16171B, 0x5A000000, 1, 0xEA101114)
+    GlassShape(g, 1.75, 1.75, r.w - 3.5, r.h - 3.5, radius - 1, 0, frame.HasOwnProp("hover") && frame.hover ? (depth ? 0x34FFFFFF : 0x46FFFFFF) : (depth ? 0x1CFFFFFF : 0x28FFFFFF))
+    PaintGlassRectDepth(g, 0.75, 0.75, r.w - 1.5, r.h - 1.5, radius, frame.scale, depth)
+    PaintPanelGlow(g, frame, r.w, r.h, frame.scale, 23, palette)
+}
+
+PaintMemoryIsland(frame, g) {
+    S(px) => Round(px * frame.scale)
+    r := frame.rect, depth := SurfaceDepthMode(frame), state := MemoryStatusState(frame.memory)
+    PaintIslandShell(frame, g, SurfaceGlowPalette("memory", state.key))
+    size := S(42), x := (r.w - size) // 2, y := (r.h - size - S(16)) // 2
+    if frame.HasOwnProp("icon") && frame.icon
+        GlassImage(g, frame.icon, x, y, size, size)
+    else
+        GlassShape(g, x + S(5), y + S(5), S(32), S(32), S(9), 0x524F46E5, 0xDFB4C6FF, S(2))
+    PaintSculptedDot(g, r.w / 2 - S(17), r.h - S(17), S(3), state.color, frame.scale, depth)
+    GlassText(g, "MEM", r.w / 2 - S(11), r.h - S(25), S(34), S(16), S(10), 1, 0xFFE2E8F0, 1)
+    if state.badgeText != "" {
+        w := S(Min(48, 13 + 7 * StrLen(state.badgeText))), x := r.w - w - S(8)
+        PaintRaisedPill(g, x, S(8), w, S(18), S(9), state.pillFill, 0xF5191C26, state.pillEdge, frame.scale, depth)
+        GlassText(g, state.badgeText, x, S(8), w, S(18), S(10), 1, 0xFFFFFFFF, 1)
+    }
+}
+
+PaintMemoryPopover(frame, g) {
+    S(px) => Round(px * frame.scale)
+    mem := frame.memoryDetail, state := MemoryStatusState(mem), depth := SurfaceDepthMode(frame)
+    muted := 0xFF94A3B8, light := 0xFFCBD5E1
+    GlassText(g, "Memory Hub", S(14), S(5), S(130), S(24), S(13), 1, 0xFFFFFFFF)
+    GlassText(g, state.label, S(144), S(5), S(144), S(24), S(11), 1, state.color, 2)
+    PaintSculptedDot(g, S(297), S(17), S(3), state.color, frame.scale, depth)
+    PaintEtchedDivider(g, S(14), S(33), S(288), frame.scale, depth)
+    for i, label in ["Pending", "Running", "Handoffs", "Projects"] {
+        x := S(14 + (i - 1) * 72)
+        GlassText(g, String(mem.%label%), x, S(36), S(72), S(22), S(16), 1, 0xFFF1F5F9, 1)
+        GlassText(g, label, x, S(57), S(72), S(15), S(10), 0, muted, 1)
+    }
+    PaintEtchedDivider(g, S(14), S(77), S(288), frame.scale, depth)
+    GlassText(g, "Latest Handoff", S(14), S(81), S(140), S(18), S(10.5), 1, light)
+    GlassText(g, TelemetryUiText(mem.latestAuthor), S(154), S(81), S(148), S(18), S(10), 0, muted, 2)
+    GlassText(g, MemoryCacheText(mem.latestTitle, "No pending handoffs"), S(14), S(100), S(288), S(20), S(12), 1, 0xFFFFFFFF)
+    if mem.latestNext != ""
+        GlassText(g, "Next: " mem.latestNext, S(14), S(121), S(288), S(18), S(10.5), 0, light)
+    if MemoryHasDispatch(mem) {
+        dispatch := "Dispatch · " TelemetryUiText(mem.latestJobTarget, "--") " · " TelemetryUiText(mem.latestJobStatus, "--") " — " mem.latestJobTitle
+        GlassText(g, dispatch, S(14), S(142), S(288), S(18), S(10), 0, state.color)
+    }
+    footer := frame.HasOwnProp("full") ? frame.full.h : frame.rect.h
+    PaintEtchedDivider(g, S(14), footer - S(28), S(288), frame.scale, depth)
+    GlassText(g, "Updated " TelemetryUiText(mem.updatedAt, "--"), S(14), footer - S(24), S(173), S(18), S(10), 0, muted)
+    GlassText(g, "Click to open", S(187), footer - S(24), S(115), S(18), S(10), 1, light, 2)
+}
+
 PaintContextIsland(frame, g) {
     S(px) => Round(px * frame.scale)
     r := frame.rect, ctx := frame.context, q := frame.quota
+    depth := SurfaceDepthMode(frame)
     tier := ctx.ok ? ctx.tier : 0
     color := ContextColor(tier)
     pct := ctx.ok ? ctx.pct "%" : "--"
     model := ctx.ok ? (ctx.hasTokens ? TelemetryUiText(ctx.short) (r.vertical ? " / " : "/") TelemetryUiText(ctx.windowShort) : TelemetryUiText(ctx.model, "Active Session")) : "No session"
     quota := q && q.ok ? TelemetryUiText(q.short) : "--"
-    radius := S(24)
-    GlassShape(g, 0.75, 0.75, r.w - 1.5, r.h - 1.5, radius, 0xDF16171B, 0x5A000000, 1, 0xEA101114)
-    GlassShape(g, 1.75, 1.75, r.w - 3.5, r.h - 3.5, radius - 1, 0, frame.hover ? 0x46FFFFFF : 0x28FFFFFF)
+    PaintIslandShell(frame, g, SurfaceGlowPalette("context", tier))
     if r.vertical {
-        GlassShape(g, S(12), S(15), S(6), S(6), S(3), color)
+        PaintSculptedDot(g, S(15), S(18), S(3), color, frame.scale, depth)
         GlassText(g, "CTX", S(22), S(10), S(31), S(16), S(9.5), 1, 0xFF94A3B8)
         GlassText(g, frame.badge, S(54), S(10), S(26), S(16), S(9.5), 1, 0xFFCBD5E1, 2)
         GlassText(g, pct, S(8), S(26), S(76), S(24), S(18.5), 1, tier >= 1 ? color : 0xFFFFFFFF, 1)
         GlassText(g, model, S(7), S(50), S(78), S(15), S(9.5), 0, 0xFFCBD5E1, 1)
-        GlassShape(g, S(14), S(81), S(64), Max(1, S(1)), 0, 0x1AFFFFFF)
+        PaintEtchedDivider(g, S(14), S(81), S(64), frame.scale, depth)
         meterW := S(68), ctxY := S(68), ctxH := S(5), quotaY := S(105), rowY := S(87)
     } else {
-        GlassShape(g, S(12), S(13), S(6), S(6), S(3), color)
+        PaintSculptedDot(g, S(15), S(16), S(3), color, frame.scale, depth)
         GlassText(g, "CTX " Chr(183) " " frame.badge, S(22), S(8), S(53), S(16), S(9.5), 1, 0xFF94A3B8)
         GlassText(g, model, S(75), S(8), S(53), S(16), S(9.5), 0, 0xFFCBD5E1, 2)
         GlassText(g, pct, S(12), S(27), S(55), S(21), S(17), 1, tier >= 1 ? color : 0xFFFFFFFF)
@@ -1787,26 +2611,27 @@ PaintContextIsland(frame, g) {
     }
     GlassText(g, "Quota", S(12), rowY, meterW / 2, S(15), S(9.5), 0, 0xFF94A3B8)
     GlassText(g, quota, S(12) + meterW / 2, rowY, meterW / 2, S(15), S(9.5), 1, 0xFFFFFFFF, 2)
-    QuotaMeter(g, S(12), ctxY, meterW, ctxH, ctx.ok ? ctx.pct : 0, 0x28FFFFFF, color)
+    QuotaMeter(g, S(12), ctxY, meterW, ctxH, ctx.ok ? ctx.pct : 0, 0x28FFFFFF, color, -1, depth)
     quotaPct := q && q.ok ? q.pct : 0
     linePct := q && q.ok && q.lines.Length ? q.lines[1].pct : quotaPct
     QuotaMeter(g, S(12), quotaY, meterW, S(r.vertical ? 4 : 3.5), linePct,
-        0x28FFFFFF, RingColor(1, quotaPct), ShowPaceTicks(frame) ? QuotaTimePct(q) : -1)
+        0x28FFFFFF, RingColor(1, quotaPct), ShowPaceTicks(frame) ? QuotaTimePct(q) : -1, depth)
 }
 
 PaintContextPopover(frame, g) {
     S(px) => Round(px * frame.scale)
     ctx := frame.contextDetail, q := frame.quota, full := frame.full
+    depth := SurfaceDepthMode(frame)
     color := ContextColor(ctx.tier)
     tier := ctx.ok ? (ctx.tier >= 2 ? "Run /compact" : ContextTierLabel(ctx.tier)) : "--"
     GlassText(g, frame.name " " Chr(183) " Context", S(14), S(7), S(178), S(24), S(13), 1, 0xFFFFFFFF)
     GlassText(g, tier, S(193), S(7), S(109), S(24), S(11), 1, color, 2)
-    GlassShape(g, S(14), S(34), S(288), Max(1, S(1)), 0, 0x1AFFFFFF)
+    PaintEtchedDivider(g, S(14), S(34), S(288), frame.scale, depth)
     model := ctx.ok ? (TelemetryUiText(ctx.model, "Active Session")) : "No session"
     value := ctx.ok ? (ctx.hasTokens ? TelemetryUiText(ctx.short) " / " TelemetryUiText(ctx.windowShort) " " Chr(183) " " : "") ctx.pct "%" : "--"
     GlassText(g, model, S(14), S(41), S(144), S(20), S(11.5), 0, 0xFFCBD5E1)
     GlassText(g, value, S(158), S(41), S(144), S(20), S(12), 1, 0xFFFFFFFF, 2)
-    QuotaMeter(g, S(14), S(67), S(288), S(5), ctx.ok ? ctx.pct : 0, 0x28FFFFFF, color)
+    QuotaMeter(g, S(14), S(67), S(288), S(5), ctx.ok ? ctx.pct : 0, 0x28FFFFFF, color, -1, depth)
     for threshold in frame.HasOwnProp("warnPct") ? [frame.warnPct / 100, frame.critPct / 100] : [0.5, 0.75]
         GlassShape(g, S(14 + 288 * threshold), S(65), Max(1, S(1)), S(9), 0, 0x60FFFFFF)
     alert := ctx.ok && ctx.tier >= 1
@@ -1814,7 +2639,7 @@ PaintContextPopover(frame, g) {
         S(27), S(10.5), 0, 0xFFCBD5E1)
     if alert
         GlassText(g, "Run /compact", S(206), S(80), S(96), S(27), S(10.5), 1, color, 2)
-    GlassShape(g, S(14), S(114), S(288), Max(1, S(1)), 0, 0x1AFFFFFF)
+    PaintEtchedDivider(g, S(14), S(114), S(288), frame.scale, depth)
     hasTime := false
     if q && q.ok {
         for idx, row in q.lines {
@@ -1823,7 +2648,7 @@ PaintContextPopover(frame, g) {
             y := S(119 + (idx - 1) * 50)
             GlassText(g, TelemetryUiText(row.label), S(14), y, S(186), S(18), S(11.5), 1, 0xFFF1F5F9)
             GlassText(g, TelemetryUiText(row.value), S(202), y, S(100), S(18), S(11.5), 1, 0xFFFFFFFF, 2)
-            QuotaMeter(g, S(14), y + S(20), S(288), S(4), row.pct, 0x28FFFFFF, RingColor(idx, row.pct), ShowPaceTicks(frame) ? row.timePct : -1)
+            QuotaMeter(g, S(14), y + S(20), S(288), S(4), row.pct, 0x28FFFFFF, RingColor(idx, row.pct), ShowPaceTicks(frame) ? row.timePct : -1, depth)
             meta := TelemetryUiText(row.reset) != "" ? TelemetryUiText(row.reset) : "No reset cycle"
             if row.timePct >= 0 {
                 hasTime := true
@@ -1836,7 +2661,7 @@ PaintContextPopover(frame, g) {
     }
     y := full.h - S(24)
     if q && q.ok && q.lines.Length
-        GlassShape(g, S(14), y - S(2), S(288), Max(1, S(1)), 0, 0x1AFFFFFF)
+        PaintEtchedDivider(g, S(14), y - S(2), S(288), frame.scale, depth)
     updated := TelemetryUiText(ctx.updatedAt) != "" ? TelemetryUiText(ctx.updatedAt) : q && q.ok ? TelemetryUiText(q.updatedAt) : ""
     if updated != ""
         GlassText(g, "Updated " updated, S(14), y, S(143), S(20), S(10), 0, 0xFFA8B3C5)
@@ -1854,11 +2679,245 @@ GlassDisc(g, cx, cy, radius, color) {
     finally Gp("DeleteBrush", "Ptr", brush)
 }
 
+SurfaceDepthMode(frameOrDepth) => IsObject(frameOrDepth)
+    ? (frameOrDepth.HasOwnProp("surfaceDepth") && frameOrDepth.surfaceDepth ? 1 : 0)
+    : (frameOrDepth ? 1 : 0)
+
+ScaleArgbAlpha(color, factor) {
+    a := Min(255, Max(0, Round(((color >> 24) & 255) * factor)))
+    return (a << 24) | (color & 0xFFFFFF)
+}
+
+PaintPresetGradientStroke(g, path, bounds, strokeW, colors, positions) {
+    if !path || bounds.w <= 0 || bounds.h <= 0
+        return
+    box := Buffer(16), stops := Buffer(colors.Length * 4), offsets := Buffer(positions.Length * 4)
+    NumPut("Float", bounds.x, "Float", bounds.y, "Float", bounds.w, "Float", bounds.h, box)
+    for i, color in colors {
+        NumPut("UInt", color, stops, (i - 1) * 4)
+        NumPut("Float", positions[i], offsets, (i - 1) * 4)
+    }
+    brush := pen := 0
+    try {
+        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", colors[1], "UInt", colors[-1],
+            "Int", 1, "Int", 3, "Ptr*", &brush)
+        Gp("SetLinePresetBlend", "Ptr", brush, "Ptr", stops, "Ptr", offsets, "Int", colors.Length)
+        Gp("CreatePen2", "Ptr", brush, "Float", strokeW, "Int", 2, "Ptr*", &pen)
+        Gp("DrawPath", "Ptr", g, "Ptr", pen, "Ptr", path)
+    } finally {
+        status := 0
+        if pen
+            status |= DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
+        if brush
+            status |= DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
+        if status
+            throw Error("GDI+ bevel cleanup failed",, status)
+    }
+}
+
+PaintUnfoldingBevel(g, path, bounds, scale, depth := 0, opacity := 1.0) {
+    sc := SurfaceDepthMode(depth), op := Min(1.0, Max(0.0, opacity))
+    if op <= 0.01
+        return
+    PaintPresetGradientStroke(g, path, bounds, Max(1.0, (sc ? 1.85 : 1.15) * scale),
+        [ScaleArgbAlpha(sc ? 0xCEFFFFFF : 0x86FFFFFF, op),
+         ScaleArgbAlpha(sc ? 0x42DCEBFF : 0x24DCEBFF, op),
+         ScaleArgbAlpha(sc ? 0x5803060C : 0x2403060C, op),
+         ScaleArgbAlpha(sc ? 0x5688C8FF : 0x3288C8FF, op)],
+        [0.0, 0.25, 0.78, 1.0])
+}
+
+PaintGlassDepthOverlay(g, path, bounds, scale, depth := 0, radius := 16, opacity := 1.0) {
+    if !path || bounds.w <= 2 || bounds.h <= 2 || opacity <= 0.01
+        return
+    sc := SurfaceDepthMode(depth), op := Min(1.0, Max(0.0, opacity))
+    domeH := Max(4.0, bounds.h * (sc ? 0.48 : 0.36))
+    lipH := Max(4.0 * scale, bounds.h * (sc ? 0.24 : 0.14))
+    Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 0)
+    try {
+        box := Buffer(16), brush := 0
+        NumPut("Float", bounds.x, "Float", bounds.y, "Float", bounds.w, "Float", domeH, box)
+        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", ScaleArgbAlpha(sc ? 0x46F4F9FF : 0x26F4F9FF, op),
+            "UInt", 0x00F4F9FF, "Int", 1, "Int", 3, "Ptr*", &brush)
+        try Gp("FillPath", "Ptr", g, "Ptr", brush, "Ptr", path)
+        finally Gp("DeleteBrush", "Ptr", brush)
+        if sc {
+            sheenH := Max(3.0, bounds.h * 0.14)
+            NumPut("Float", bounds.x, "Float", bounds.y, "Float", bounds.w, "Float", sheenH, box)
+            brush2 := 0
+            Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", ScaleArgbAlpha(0x28FFFFFF, op),
+                "UInt", 0x00FFFFFF, "Int", 1, "Int", 3, "Ptr*", &brush2)
+            try Gp("FillPath", "Ptr", g, "Ptr", brush2, "Ptr", path)
+            finally Gp("DeleteBrush", "Ptr", brush2)
+        }
+        NumPut("Float", bounds.x, "Float", bounds.y + bounds.h - lipH, "Float", bounds.w, "Float", lipH, box)
+        lipBrush := 0
+        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", 0x0004060B,
+            "UInt", ScaleArgbAlpha(sc ? 0x7604060B : 0x3C04060B, op), "Int", 1, "Int", 3, "Ptr*", &lipBrush)
+        try Gp("FillPath", "Ptr", g, "Ptr", lipBrush, "Ptr", path)
+        finally Gp("DeleteBrush", "Ptr", lipBrush)
+        if sc && bounds.w > 16 * scale && bounds.h > 14 * scale {
+            insetX := Min(bounds.w * 0.22, Max(6.0 * scale, radius * 0.65))
+            spanW := bounds.w - 2 * insetX
+            if spanW > 4 * scale {
+                GlassShape(g, bounds.x + insetX, bounds.y + 1.4 * scale, spanW, Max(1.0, 1.3 * scale),
+                    Max(0.5, 0.65 * scale), ScaleArgbAlpha(0x38FFFFFF, op))
+                GlassShape(g, bounds.x + insetX, bounds.y + bounds.h - 2.3 * scale, spanW, Max(1.0, 1.1 * scale),
+                    Max(0.5, 0.55 * scale), ScaleArgbAlpha(0x44020408, op))
+            }
+        }
+    } finally Gp("ResetClip", "Ptr", g)
+    PaintUnfoldingBevel(g, path, bounds, scale, sc, op)
+}
+
+PaintGlassRectDepth(g, x, y, w, h, radius, scale, depth := 0, opacity := 1.0) {
+    if w <= 2 || h <= 2 || opacity <= 0.01
+        return
+    path := CreateRoundedRectPath(x, y, w, h, radius)
+    try PaintGlassDepthOverlay(g, path, {x: x, y: y, w: w, h: h}, scale, depth, radius, opacity)
+    finally Gp("DeletePath", "Ptr", path)
+}
+
+PaintEdgeTabDepth(g, x, y, w, h, edge, innerRadius, outerRadius, scale, depth := 0) {
+    if w <= 2 || h <= 2
+        return
+    iR := Min(innerRadius, w / 2, h / 2), outerR := Min(outerRadius, w / 2, h / 2)
+    switch edge {
+        case "top": radii := [outerR, outerR, iR, iR]
+        case "bottom": radii := [iR, iR, outerR, outerR]
+        case "left": radii := [outerR, iR, iR, outerR]
+        case "right": radii := [iR, outerR, outerR, iR]
+        default: radii := [iR, iR, iR, iR]
+    }
+    path := CreateRoundedRectPath(x, y, w, h, radii)
+    try PaintGlassDepthOverlay(g, path, {x: x, y: y, w: w, h: h}, scale, depth, iR, 0.92)
+    finally Gp("DeletePath", "Ptr", path)
+}
+
+PaintCapsuleDropShadow(g, path, scale, depth := 0, opacity := 1.0, edge := "top") {
+    if !path || opacity <= 0.01
+        return
+    sc := SurfaceDepthMode(depth), op := Min(1.0, Max(0.0, opacity))
+    sx := edge = "left" ? 1.2 : edge = "right" ? -1.2 : 0.0
+    sy := edge = "bottom" ? -1.5 : 1.6
+    layers := sc
+        ? [[sx * 1.4 * scale, sy * 2.2 * scale, 0x16], [sx * 0.9 * scale, sy * 1.4 * scale, 0x26], [sx * 0.4 * scale, sy * 0.7 * scale, 0x36]]
+        : [[sx * 1.0 * scale, sy * 1.5 * scale, 0x14], [sx * 0.5 * scale, sy * 0.8 * scale, 0x22]]
+    curX := 0.0, curY := 0.0
+    try {
+        for layer in layers {
+            dx := layer[1] - curX, dy := layer[2] - curY
+            Gp("TranslateWorldTransform", "Ptr", g, "Float", dx, "Float", dy, "Int", 0)
+            curX := layer[1], curY := layer[2]
+            brush := 0
+            Gp("CreateSolidFill", "UInt", (Round(layer[3] * op) << 24), "Ptr*", &brush)
+            try Gp("FillPath", "Ptr", g, "Ptr", brush, "Ptr", path)
+            finally Gp("DeleteBrush", "Ptr", brush)
+        }
+    } finally {
+        if curX != 0 || curY != 0
+            Gp("TranslateWorldTransform", "Ptr", g, "Float", -curX, "Float", -curY, "Int", 0)
+    }
+}
+
+PaintEtchedDivider(g, x, y, w, scale, depth := 0) {
+    sc := SurfaceDepthMode(depth), h := Max(1, Round(scale * 0.6))
+    GlassShape(g, x, y, w, h, 0, sc ? 0x6A000000 : 0x3C000000)
+    GlassShape(g, x, y + h, w, h, 0, sc ? 0x2CFFFFFF : 0x18FFFFFF)
+}
+
+PaintRecessedGroove(g, x, y, w, h, radius, baseFill, scale, depth := 0) {
+    if w <= 0 || h <= 0
+        return
+    sc := SurfaceDepthMode(depth)
+    r := Min(radius, w / 2, h / 2)
+    if baseFill
+        GlassShape(g, x, y, w, h, r, baseFill)
+    topColor := sc ? 0x42000000 : 0x24000000
+    botColor := sc ? 0x10000000 : 0x06000000
+    rimColor := sc ? 0x26FFFFFF : 0x16FFFFFF
+    if w >= 4 && h >= 4 {
+        GlassShape(g, x, y, w, h, r, topColor, sc ? 0x44000000 : 0x26000000, Max(0.8, 0.85 * scale), botColor)
+        if w > 2 * scale
+            GlassShape(g, x + Max(1.0, r * 0.4), y + h - Max(1.0, 0.8 * scale), Max(1.0, w - 2 * Max(1.0, r * 0.4)),
+                Max(1.0, 0.9 * scale), 0, rimColor)
+    } else {
+        GlassShape(g, x, y, w, h, r, topColor)
+    }
+}
+
+PaintRaisedPill(g, x, y, w, h, radius, topFill, botFill, rimColor, scale, depth := 0, pressed := false) {
+    if w <= 0 || h <= 0
+        return
+    sc := SurfaceDepthMode(depth), r := Min(radius, w / 2, h / 2)
+    if !pressed {
+        if sc
+            GlassShape(g, x, y + 1.8 * scale, w, h, r, 0x32000000)
+        GlassShape(g, x, y + 0.9 * scale, w, h, r, sc ? 0x3C000000 : 0x22000000)
+    } else {
+        GlassShape(g, x, y + 0.4 * scale, w, h, r, 0x1E000000)
+    }
+    GlassShape(g, x, y, w, h, r, topFill, rimColor ? rimColor : (sc ? 0x52FFFFFF : 0x34FFFFFF),
+        Max(0.85, (sc ? 1.15 : 0.9) * scale), botFill)
+    if h >= 6 && w >= 6 {
+        sheenH := Max(2.0, h * (pressed ? 0.28 : 0.44))
+        sheenA := pressed ? (sc ? 0x1E : 0x12) : (sc ? 0x3C : 0x24)
+        path := CreateRoundedRectPath(x + 1, y + 1, w - 2, h - 2, Max(1.0, r - 1))
+        try {
+            Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 0)
+            try {
+                box := Buffer(16), brush := 0
+                NumPut("Float", x + 1, "Float", y + 1, "Float", w - 2, "Float", sheenH, box)
+                Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", (sheenA << 24) | 0xFFFFFF,
+                    "UInt", 0x00FFFFFF, "Int", 1, "Int", 3, "Ptr*", &brush)
+                try Gp("FillPath", "Ptr", g, "Ptr", brush, "Ptr", path)
+                finally Gp("DeleteBrush", "Ptr", brush)
+            } finally Gp("ResetClip", "Ptr", g)
+        } finally Gp("DeletePath", "Ptr", path)
+    }
+}
+
+PaintSculptedDot(g, cx, cy, radius, color, scale, depth := 0) {
+    sc := SurfaceDepthMode(depth)
+    GlassDisc(g, cx, cy, radius + (sc ? 1.8 : 1.0) * scale, (Round(((color >> 24) & 255) * (sc ? 0.28 : 0.16)) << 24) | (color & 0xFFFFFF))
+    GlassDisc(g, cx, cy + 0.5 * scale, radius, 0x48000000)
+    GlassDisc(g, cx, cy, radius, color)
+    if radius >= 2.2
+        GlassDisc(g, cx - radius * 0.22, cy - radius * 0.28, radius * 0.42, (sc ? 0x76FFFFFF : 0x4CFFFFFF))
+}
+
+PaintSculptedKnob(g, cx, cy, radius, color, scale, depth := 0, haloColor := 0, haloR := 0) {
+    sc := SurfaceDepthMode(depth)
+    if haloColor && haloR > 0
+        GlassDisc(g, cx, cy, haloR, haloColor)
+    if sc
+        GlassDisc(g, cx, cy + 1.6 * scale, radius + 0.8 * scale, 0x2C000000)
+    GlassDisc(g, cx, cy + 0.9 * scale, radius + 0.3 * scale, sc ? 0x52000000 : 0x38000000)
+    x := cx - radius, y := cy - radius, d := radius * 2
+    box := Buffer(16), brush := pen := 0
+    NumPut("Float", x, "Float", y, "Float", d, "Float", d, box)
+    topC := color, botC := LerpArgb(color, 0xFF94A3B8, sc ? 0.34 : 0.20)
+    try {
+        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", topC, "UInt", botC, "Int", 1, "Int", 3, "Ptr*", &brush)
+        Gp("FillEllipse", "Ptr", g, "Ptr", brush, "Float", x, "Float", y, "Float", d, "Float", d)
+        Gp("CreatePen1", "UInt", sc ? 0x90FFFFFF : 0x58FFFFFF, "Float", Max(0.75, 0.85 * scale), "Int", 2, "Ptr*", &pen)
+        Gp("DrawEllipse", "Ptr", g, "Ptr", pen, "Float", x + 0.4, "Float", y + 0.4, "Float", d - 0.8, "Float", d - 0.8)
+    } finally {
+        if pen
+            DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
+        if brush
+            DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
+    }
+    if radius >= 3
+        GlassDisc(g, cx, cy - radius * 0.34, radius * 0.48, sc ? 0x66FFFFFF : 0x3EFFFFFF)
+}
+
 PaintDockGlass(frame, g) {
     S(px) => Round(px * frame.scale)
     opacity := Min(1, Max(0, frame.expandT))
     Fade(color) => (Round((color >> 24) * opacity) << 24) | (color & 0xFFFFFF)
     r := frame.rect
+    depth := SurfaceDepthMode(frame)
     if frame.expandT <= 0.04 {
         PaintCollapsedPill(frame, g)
         return
@@ -1870,6 +2929,7 @@ PaintDockGlass(frame, g) {
     edge := frame.HasOwnProp("edge") ? frame.edge : r.vertical ? "left" : "top"
     layout := frame.HasOwnProp("magLayout") && frame.magLayout ? frame.magLayout
         : ComputeMagLayout(edge, frame.full, frame.apps.Length, frame.scale)
+    edge := layout.edge
     items := layout.items, cap := layout.capsule, grip := layout.grip
     if capX || capY
         Gp("TranslateWorldTransform", "Ptr", g, "Float", capX, "Float", capY, "Int", 0)
@@ -1879,21 +2939,65 @@ PaintDockGlass(frame, g) {
     glass := frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88
     topA := Min(255, Max(64, Round(0xDF * glass / 88)))
     botA := Min(255, Max(72, Round(0xEA * glass / 88)))
-    GlassShape(g, cap.x + 0.75, cap.y + 0.75, cap.w - 1.5, cap.h - 1.5, radius,
-        Fade((topA << 24) | 0x16171B), 0x5A000000, 1, Fade((botA << 24) | 0x101114))
-    GlassShape(g, cap.x + 1.75, cap.y + 1.75, cap.w - 3.5, cap.h - 3.5, radius - 1, 0, 0x26FFFFFF)
+    bounds := {x: cap.x + 0.75, y: cap.y + 0.75, w: cap.w - 1.5, h: cap.h - 1.5}
+    capPath := rimPath := 0
+    try {
+        capPath := CreateLiquidCapsulePath(bounds.x, bounds.y, bounds.w, bounds.h, radius, edge, items, frame.scale)
+        rimPath := CreateLiquidCapsulePath(cap.x + 1.75, cap.y + 1.75, cap.w - 3.5, cap.h - 3.5,
+            radius - 1, edge, items, frame.scale)
+        if hasCanvas
+            PaintCapsuleDropShadow(g, capPath, frame.scale, depth, opacity, edge)
+        ; Extend the vertical brush beyond the curved edge to avoid wrapping its colors.
+        extra := !r.vertical && layout.totalExtra ? S(20) : 0
+        PaintGlassPath(g, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0), bounds.w, bounds.h + extra,
+            Fade((topA << 24) | 0x16171B), 0x5A000000, 1, Fade((botA << 24) | 0x101114))
+        StrokeGlassPath(g, rimPath, 1, depth ? 0x1CFFFFFF : 0x26FFFFFF)
+        PaintGlassDepthOverlay(g, capPath, bounds, frame.scale, depth, radius, opacity)
+        if layout.totalExtra {
+            Gp("SetClipPath", "Ptr", g, "Ptr", capPath, "Int", 0)
+            try {
+                for item in items {
+                    if item.factor <= 0.02
+                        continue
+                    shift := (edge = "top" || edge = "left" ? 1 : -1) * S(14) * item.factor
+                    cx := item.cx + (r.vertical ? shift : 0), cy := item.cy + (r.vertical ? 0 : shift)
+                    strength := opacity * item.factor
+                    GlassDisc(g, cx, cy, item.rOuter + S(10), Argb(Round(12 * strength), "BAE6FD"))
+                    GlassDisc(g, cx, cy, item.rOuter + S(3), Argb(Round(19 * strength), "F0F9FF"))
+                }
+            } finally Gp("ResetClip", "Ptr", g)
+        }
+        glowMs := frame.HasOwnProp("glowMs") ? frame.glowMs : -1
+        glowStrength := frame.HasOwnProp("glowStrength") ? frame.glowStrength : 0.0
+        ptrLocal := frame.HasOwnProp("pointerLocal") ? frame.pointerLocal : 0
+        idx := frame.hover > 0 ? frame.hover : frame.active
+        name := idx > 0 ? frame.apps[idx].name : ""
+        q := frame.HasOwnProp("quotas") ? frame.quotas.Get(name, 0) : 0
+        pal := SurfaceGlowPalette("dock", LowGlowQuota(q) ? "low" : "normal")
+        neon := frame.HasOwnProp("neonPct") ? frame.neonPct / 100.0 : 0.65
+        PaintGlassBorderEffects(g, capPath, bounds, glowMs, frame.scale, glowStrength * opacity,
+            ptrLocal, pal.primary, pal.tint, neon, pal.secondary)
+    } finally {
+        try {
+            if rimPath
+                Gp("DeletePath", "Ptr", rimPath)
+        } finally {
+            if capPath
+                Gp("DeletePath", "Ptr", capPath)
+        }
+    }
     gripColor := frame.dragging ? 0xCC60A5FA : frame.hover = -1 ? 0x78FFFFFF : 0x38FFFFFF
     dot := S(4.5)
     if r.vertical {
         gripX := grip.x + (grip.w - S(32)) / 2
         gripY := grip.y + (grip.h - S(4)) / 2
-        GlassShape(g, gripX, gripY, S(32), S(4), S(2), Fade(gripColor))
+        PaintRecessedGroove(g, gripX, gripY, S(32), S(4), S(2), Fade(gripColor), frame.scale, depth)
         indicatorX := gripX + S(32) + S(6)
         indicatorY := grip.y + (grip.h - dot) / 2
     } else {
         gripX := grip.x + (grip.w - S(4)) / 2
         gripY := grip.y + (grip.h - S(32)) / 2
-        GlassShape(g, gripX, gripY, S(4), S(32), S(2), Fade(gripColor))
+        PaintRecessedGroove(g, gripX, gripY, S(4), S(32), S(2), Fade(gripColor), frame.scale, depth)
         indicatorX := grip.x + (grip.w - dot) / 2
         indicatorY := gripY + S(32) + S(6)
     }
@@ -1901,7 +3005,7 @@ PaintDockGlass(frame, g) {
         GlassText(g, frame.snapHint, indicatorX + (dot - S(14)) / 2, indicatorY + (dot - S(16)) / 2,
             S(14), S(16), S(9.5), 0, Fade(0xD093C5FD), 1)
     else if frame.sticky
-        GlassShape(g, indicatorX, indicatorY, dot, dot, dot / 2, Fade(0xD060A5FA))
+        PaintSculptedDot(g, indicatorX + dot / 2, indicatorY + dot / 2, dot / 2, Fade(0xD060A5FA), frame.scale, depth)
 
     if frame.hover > 0 && frame.hover != frame.selection {
         item := items[frame.hover]
@@ -1913,17 +3017,50 @@ PaintDockGlass(frame, g) {
         cx := a.cx + (b.cx - a.cx) * t, cy := a.cy + (b.cy - a.cy) * t
         halo := S(64) * (a.scale + (b.scale - a.scale) * t)
         GlassShape(g, cx - halo / 2, cy - halo / 2, halo, halo, halo / 2,
-            Fade(0x1CFFFFFF), Fade(0x28FFFFFF), 1)
+            Fade(0x1CFFFFFF), Fade(depth ? 0x3EFFFFFF : 0x28FFFFFF), 1)
     }
 
-    edge := layout.edge
+    ; Bars belong to the shelf. Raised rings and logos pass over them.
+    hasInd := frame.HasOwnProp("indicators") && frame.indicators && frame.indicators.initialized && frame.indicators.vis.Length >= items.Length
+    for idx, item in items {
+        active := idx = frame.active, running := !!frame.windows[idx]
+        ib := item.breath := EvalIconBreath(breathMs, idx, running, active, item.factor, breathStrength)
+        v := hasInd ? frame.indicators.vis[idx] : (active || running ? 1.0 : 0.0)
+        f := hasInd ? frame.indicators.focus[idx] : (active ? 1.0 : 0.0)
+        if v <= 0.02 && !active && !running
+            continue
+        v01 := Min(1.0, Max(0.0, v))
+        f01 := Min(1.0, Max(0.0, f))
+        length := Max(2.0, S(Max(3.5, (10.0 + 8.0 * f) * v)))
+        thickness := Max(2.0, S(Max(1.6, (2.5 + 0.5 * f) * Min(1.18, Max(0.60, v)))))
+        w := r.vertical ? thickness : length, h := r.vertical ? length : thickness
+        hw := w + S(r.vertical ? 4 : 6), hh := h + S(r.vertical ? 6 : 4)
+        glow := ((0x16 + (0x38 - 0x16) * f01) + ib.dotGlowAlpha * 0.65) * v01
+        sw := w + Max(1, S(depth ? 1.8 : 1.0)), sh := h + Max(1, S(depth ? 1.8 : 1.0))
+        GlassShape(g, item.dotX - sw / 2, item.dotY - sh / 2 + (r.vertical ? 0 : 0.4 * frame.scale),
+            sw, sh, Min(sw, sh) / 2, (Round(opacity * v01 * (depth ? 0x4E : 0x2E)) << 24))
+        GlassShape(g, item.dotX - hw / 2, item.dotY - hh / 2, hw, hh, Min(hw, hh) / 2,
+            Argb(Round(opacity * glow), f01 >= 0.5 ? "BAE6FD" : "E0F2FE"))
+        baseA := Round((0x88 + 0x30 * ib.wave) + (0xFF - (0x88 + 0x30 * ib.wave)) * f01)
+        ink := (Min(255, Max(0, baseA)) << 24) | LerpArgb(0x00E2E8F0, 0x00F8FAFC, f01)
+        GlassShape(g, item.dotX - w / 2, item.dotY - h / 2, w, h, thickness / 2, Fade(ink))
+        if length > 4 && thickness >= 2 {
+            specW := r.vertical ? Max(1.0, thickness * 0.42) : Max(2.0, length - S(2))
+            specH := r.vertical ? Max(2.0, length - S(2)) : Max(1.0, thickness * 0.42)
+            specX := item.dotX - (r.vertical ? w * 0.24 : specW / 2)
+            specY := item.dotY - (r.vertical ? specH / 2 : h * 0.24)
+            specA := Round(opacity * v01 * (depth ? 0x70 : 0x46))
+            GlassShape(g, specX, specY, specW, specH, Min(specW, specH) / 2, (specA << 24) | 0xFFFFFF)
+        }
+    }
+
     shadowX := edge = "left" ? -1 : edge = "right" ? 1 : 0
     shadowY := r.vertical ? 0.35 : edge = "top" ? -0.5 : 0.8
     for idx in layout.order {
         app := frame.apps[idx], item := items[idx]
         active := idx = frame.active
         running := !!frame.windows[idx]
-        ib := EvalIconBreath(breathMs, idx, running, active, item.factor, breathStrength)
+        ib := item.breath
         zoom := item.scale * ib.scaleMul, f := item.factor, cx := item.cx, cy := item.cy
         rOuter := item.rOuter * ib.scaleMul, rInner := S(20.5) * zoom, iconSize := S(30) * zoom
         thickness := 1.0 + 0.35 * (item.scale - 1.0)
@@ -1938,31 +3075,38 @@ PaintDockGlass(frame, g) {
             GlassDisc(g, cx, cy, rOuter + S(2.0) * zoom, Argb(Round(opacity * ib.glowAlpha), auraHex))
             GlassRing(g, cx, cy, rOuter + outerStroke * 0.54, S(1.0), 0, Argb(Round(opacity * ib.rimAlpha), rimHex), 0)
         }
+        ; Contact drop shadow gives resting icons subtle depth and grows smoothly during magnification.
+        restShadowA := (depth ? 0x2A : 0x16) * (1.0 - Min(1.0, f)) * opacity
+        if restShadowA > 1
+            GlassDisc(g, cx, cy + S(1.4) * zoom, rOuter + outerStroke * 0.35, Round(restShadowA) << 24)
         if f > 0.02 {
-            offset := f * S(3.5), strength := opacity * f
+            offset := f * S(depth ? 4.2 : 3.5), strength := opacity * f
             dx := cx + shadowX * offset, dy := cy + shadowY * offset
-            GlassDisc(g, dx, dy, rOuter + S(7) * f, Round(strength * 0x10) << 24)
-            GlassDisc(g, dx, dy, rOuter + S(4.5) * f, Round(strength * 0x1A) << 24)
-            GlassDisc(g, dx, dy, rOuter + S(2) * f, Round(strength * 0x24) << 24)
-            GlassDisc(g, cx, cy, rOuter + offset, Argb(Round(strength * 0x16), "FFFFFF"))
-            GlassRing(g, cx, cy, rOuter + outerStroke * 0.52, S(1), 0, Argb(Round(strength * 0x38), "FFFFFF"), 0)
+            GlassDisc(g, dx, dy, rOuter + S(depth ? 8 : 7) * f, Round(strength * (depth ? 0x18 : 0x10)) << 24)
+            GlassDisc(g, dx, dy, rOuter + S(4.5) * f, Round(strength * (depth ? 0x24 : 0x1A)) << 24)
+            GlassDisc(g, dx, dy, rOuter + S(2) * f, Round(strength * (depth ? 0x30 : 0x24)) << 24)
+            GlassDisc(g, cx, cy, rOuter + offset, Argb(Round(strength * (depth ? 0x20 : 0x16)), "FFFFFF"))
+            GlassRing(g, cx, cy, rOuter + outerStroke * 0.52, S(1), 0, Argb(Round(strength * (depth ? 0x4E : 0x38)), "FFFFFF"), 0)
         }
         if q && q.ok && q.lines.Length {
             outerPct := q.lines[1].pct
+            GlassRing(g, cx, cy, rOuter, outerStroke + S(1.0), 0, Fade(depth ? 0x48000000 : 0x26000000), 0)
             GlassRing(g, cx, cy, rOuter, outerStroke, outerPct, Fade(0x1CFFFFFF), Fade(RingColor(1, outerPct)))
             if ShowPaceTicks(frame)
                 GlassRingPaceTick(g, cx, cy, rOuter, outerStroke, q.lines[1].timePct, Fade(0xD80E1015), Fade(0xFFFFFFFF))
             if q.lines.Length >= 2 {
                 innerPct := q.lines[2].pct
+                GlassRing(g, cx, cy, rInner, innerStroke + S(0.8), 0, Fade(depth ? 0x3C000000 : 0x20000000), 0)
                 GlassRing(g, cx, cy, rInner, innerStroke, innerPct, Fade(0x18FFFFFF), Fade(RingColor(2, innerPct)))
                 if ShowPaceTicks(frame)
                     GlassRingPaceTick(g, cx, cy, rInner, innerStroke, q.lines[2].timePct, Fade(0xD80E1015), Fade(0xFFFFFFFF))
             }
         } else {
-            GlassRing(g, cx, cy, rOuter, S(1.8) * (1 + 0.2 * (zoom - 1)), 0, Fade(active ? 0x36FFFFFF : 0x1EFFFFFF), 0)
+            GlassRing(g, cx, cy, rOuter, S(1.8) * (1 + 0.2 * (zoom - 1)), 0, Fade(active ? (depth ? 0x50FFFFFF : 0x36FFFFFF) : (depth ? 0x2CFFFFFF : 0x1EFFFFFF)), 0)
         }
 
         bx := cx - iconSize / 2, by := cy - iconSize / 2
+        GlassDisc(g, cx, cy + S(1.0) * zoom, iconSize / 2 + S(0.6) * zoom, Fade(depth ? 0x48000000 : 0x26000000))
         GlassDisc(g, cx, cy, iconSize / 2, Fade(0x40101116))
         if running && ib.wave > 0
             iconAlpha := Min(1.0, opacity * (active ? (0.94 + 0.06 * ib.wave) : (0.86 + 0.10 * ib.wave)))
@@ -1976,15 +3120,9 @@ PaintDockGlass(frame, g) {
         } else
             GlassText(g, app.badge, bx, by, iconSize, iconSize, S(14), 1,
                 Argb(Round(iconAlpha * 0xCC), "FFFFFF"), 1)
-
-        if active || running {
-            if running && ib.dotGlowAlpha > 0.5
-                GlassDisc(g, item.dotX, item.dotY, (dot / 2) * (1.8 + 0.55 * ib.wave),
-                    Argb(Round(opacity * ib.dotGlowAlpha), active ? "BAE6FD" : "FFFFFF"))
-            dotRadius := (dot / 2) * (1.0 + 0.14 * ib.wave)
-            dotAlpha := ib.wave > 0 ? (active ? Round(0xD8 + 0x27 * ib.wave) : Round(0x64 + 0x3C * ib.wave))
-                : (active ? 0xF2 : 0x80)
-            GlassDisc(g, item.dotX, item.dotY, dotRadius, Fade((dotAlpha << 24) | 0xFFFFFF))
+        if iconAlpha > 0.25 {
+            GlassRing(g, cx, cy, iconSize / 2 - S(0.5), Max(0.75, S(0.8)), 0,
+                (Round(iconAlpha * (depth ? 0x3C : 0x22)) << 24) | 0xFFFFFF, 0)
         }
     }
 }
@@ -2050,13 +3188,22 @@ class AIDock {
         this.allIcons := Map()
         this.state := {current: 0, previous: 0}
         this.dockState := NewDockState()
-        this.scale := A_ScreenDPI / 96.0
+        metrics := QueryDisplayMetrics(0, 0)
+        this.wa := metrics.wa
+        this.rawScale := this.scale := metrics.scale
+        this.displayDirty := false
+        this.lastDisplayCheck := 0
+        this.displayTimer := ObjBindMethod(this, "OnDisplayDebounce")
+        this.displayHandler := ObjBindMethod(this, "OnDisplayMessage")
         this.lastScan := this.lastQuotaPoll := this.lastQuotaRefresh := this.lastDragMs := 0
         this.drawnW := this.drawnH := 0
         this.drawnAlpha := -1
         this.hiResTimer := false
         this.dockSurface := LayeredSurface()
         this.popSurface := LayeredSurface()
+        this.popCache := LayeredSurface()
+        this.lastIslandGlowAt := this.lastPopGlowAt := 0
+        this.lastIslandGlowSig := this.lastPopGlowSig := ""
         this.islandSurface := LayeredSurface()
         this.pillCacheBmp := this.islandCacheBmp := 0
         this.pillCacheKey := this.islandCacheKey := this.islandDrawKey := this.islandPresentedKey := ""
@@ -2075,6 +3222,7 @@ class AIDock {
         this.breathAlpha := 0.76
         this.lastBreathAt := 0
         this.iconBreathFade := 0.0
+        this.borderGlowFade := 0.0
         this.focusedTelemetry := this.activeTelemetryApp := 0
         this.pillMorphT := this.pillMotion := this.islandT := this.islandMotion := 0
         this.islandDisplay := this.islandRect := 0
@@ -2089,9 +3237,10 @@ class AIDock {
         this.edge := StrLower(IniRead(this.statePath, "Dock", "edge", "left"))
         if !RegExMatch(this.edge, "^(left|right|top|bottom)$")
             this.edge := "left"
-        this.wa := DockMonitorArea(MonitorGetPrimary())
         this.settingsPath := A_ScriptDir "\settings.ini"
         this.settings := LoadSettings(this.settingsPath, this.edge)
+        enabledCount := Max(1, ResolveEffectiveApps(apps, this.settings).enabled.Length)
+        this.scale := ComputeFitScale(this.rawScale, this.wa, this.settings.edge, enabledCount)
         this.pendingLaunch := 0
         this.targetUntil := this.targetApp := this.activeApp := 0
         this.expandMotion := this.highlightMotion := this.snapMotion := 0
@@ -2112,6 +3261,16 @@ class AIDock {
         this.gui := Gui("-Caption +ToolWindow +AlwaysOnTop -DPIScale +E0x80000 +E0x08000000", "AI Dock")
         this.popGui := Gui("-Caption +ToolWindow +AlwaysOnTop -DPIScale +E0x80000 +E0x08000000 +E0x20", "AI Dock Quota")
         this.islandGui := Gui("-Caption +ToolWindow +AlwaysOnTop -DPIScale +E0x80000 +E0x08000000", "AI Dock Context")
+        this.memIslandGui := Gui("-Caption +ToolWindow +AlwaysOnTop -DPIScale +E0x80000 +E0x08000000", "AI Dock Memory")
+        this.memCachePath := A_ScriptDir "\memory-cache.ini"
+        this.memCacheMtime := ""
+        this.memoryCache := this.LoadCurrentMemoryCache()
+        this.lastMemPoll := 0
+        this.memIcon := this.LoadMemoryIcon()
+        this.memIslandSurface := LayeredSurface()
+        this.memIslandCacheBmp := this.memIslandT := this.memIslandMotion := this.memIslandRect := 0
+        this.memIslandCacheKey := this.memIslandDrawKey := this.memIslandPresentedKey := ""
+        this.lastMemGlowAt := 0, this.lastMemGlowSig := ""
         this.contextPath := A_ScriptDir "\context-cache.ini"
         this.contextMtime := ""
         this.contexts := this.LoadCurrentContext()
@@ -2134,22 +3293,140 @@ class AIDock {
         this.stretchedRect := {}
         this.frameTimer := ObjBindMethod(this, "Tick")
         this.quotaTimer := ObjBindMethod(this, "RefreshQuota")
+        this.quotaDeferred := false
         this.ApplySettings(false, true)
         this.baseCollapsedRect := this.winRect
         this.presentedRect := this.winRect
         this.RenderFrame()
         this.gui.Show("NA x" this.winRect.x " y" this.winRect.y " w" this.winRect.w " h" this.winRect.h)
+        OnMessage(0x02E0, this.displayHandler)
+        OnMessage(0x007E, this.displayHandler)
+        OnMessage(0x001A, this.displayHandler)
         this.SetupTray()
         Hotkey("<^<!PgUp", ObjBindMethod(this, "Navigate", -1))
         Hotkey("<^<!PgDn", ObjBindMethod(this, "Navigate", 1))
         Hotkey("<^<!Home", ObjBindMethod(this, "ToggleDock"))
         Hotkey("<^<!End", ObjBindMethod(this, "PingPong"))
+        Hotkey("<^<!m", ObjBindMethod(this, "OpenMemoryHub"))
         Hotkey("~*LButton", ObjBindMethod(this, "OnGlobalClick"))
         Hotkey("~*RButton", ObjBindMethod(this, "OnGlobalClick"))
         OnMessage(0x0201, ObjBindMethod(this, "OnDockClick"))
         OnMessage(0x0205, ObjBindMethod(this, "OnDockRightClick"))
         this.SetFrameRate(32)
         SetTimer(ObjBindMethod(this, "RefreshQuota"), -1500)
+        SetTimer(ObjBindMethod(this, "WarmSettingsWindow"), -1500)
+        SetTimer(ObjBindMethod(this, "EnsureMemoryHubServer"), -2000)
+    }
+
+    IsOwnHwnd(hwnd) {
+        return hwnd = this.gui.Hwnd || hwnd = this.popGui.Hwnd || hwnd = this.islandGui.Hwnd || (this.HasOwnProp("memIslandGui") && hwnd = this.memIslandGui.Hwnd)
+            || (this.settingsWin && hwnd = this.settingsWin.gui.Hwnd)
+            || (this.contextMenu && hwnd = this.contextMenu.gui.Hwnd)
+    }
+
+    IsDisplayBusy() {
+        win := this.settingsWin, menu := this.contextMenu
+        return this.dragging || this.dockSurface.painting || this.popSurface.painting
+            || this.islandSurface.painting || (this.HasOwnProp("memIslandSurface") && this.memIslandSurface.painting) || this.popCache.painting
+            || (win && (win.inPaint || win.uiCache.painting || win.surface.painting))
+            || (menu && (menu.inStep || menu.cache.painting || menu.surface.painting))
+    }
+
+    OnDisplayMessage(wParam, lParam, msg, hwnd) {
+        if msg = 0x02E0 {
+            if !this.IsOwnHwnd(hwnd)
+                return
+            this.displayDirty := true
+            SetTimer(this.displayTimer, -60)
+            return 0
+        }
+        if msg = 0x007E || (msg = 0x001A && (wParam = 47 || wParam = 0x009F)) {
+            this.displayDirty := true
+            SetTimer(this.displayTimer, -80)
+        }
+    }
+
+    OnDisplayDebounce(*) {
+        Critical(100)
+        if this.IsDisplayBusy() {
+            SetTimer(this.displayTimer, -40)
+            return
+        }
+        this.displayDirty := false
+        this.SyncDisplayMetrics()
+    }
+
+    SyncDisplayMetrics(force := false) {
+        if !force && this.IsDisplayBusy()
+            return false
+        metrics := QueryDisplayMetrics(this.gui.Hwnd, this.wa)
+        return this.ApplyDisplayMetrics(metrics.wa, metrics.scale, force)
+    }
+
+    ApplyDisplayMetrics(newWa, newRawScale, force := false) {
+        Critical(100)
+        newRawScale := ClampDockScale(newRawScale)
+        appCount := this.HasOwnProp("apps") && this.apps ? Max(1, this.apps.Length) : Max(1, this.allApps.Length)
+        newScale := ComputeFitScale(newRawScale, newWa, this.edge, appCount)
+        scaleChanged := Abs(newScale - this.scale) > 0.001
+        waChanged := !DisplayAreasEqual(this.wa, newWa)
+        this.rawScale := newRawScale
+        if !force && !scaleChanged && !waChanged
+            return false
+        this.wa := newWa
+        this.scale := this.magFrame.scale := newScale
+        if scaleChanged {
+            this.DisposeAllIcons()
+            for i, bitmap in LoadDockIcons(this.allApps, this.S(46))
+                this.allIcons[this.allApps[i].name] := bitmap
+            this.icons := []
+            for app in this.apps
+                this.icons.Push(this.allIcons[app.name])
+            this.magFrame.icons := this.icons
+            this.dockSurface.Dispose()
+            this.popSurface.Dispose()
+            this.islandSurface.Dispose()
+            if this.HasOwnProp("memIslandSurface")
+                this.memIslandSurface.Dispose()
+        }
+        this.snapMotion := 0
+        this.breath.nudgeActive := false
+        this.breath.nudgeStart := -10000.0
+        this.lastBackdropSample := 0
+        this.fullRect := this.DockRect(true)
+        this.baseCollapsedRect := this.DockRect(false)
+        this.winRect := InterpolateDockRect(this.baseCollapsedRect, this.fullRect, this.expandT)
+        this.presentedRect := this.winRect
+        this.ResetLayout()
+        this.ReleaseDockCache()
+        this.ReleasePopCache()
+        this.ReleaseTelemetryCaches()
+        this.HideMemoryIsland()
+        this.pillCacheKey := this.islandCacheKey := this.islandDrawKey := this.islandPresentedKey := ""
+        this.lastFrame := this.lastIslandGlowSig := ""
+        this.lastIslandGlowAt := 0
+        this.drawnX := this.drawnY := this.drawnW := this.drawnH := 0
+        this.drawnAlpha := -1
+        this.HideQuotaPopover()
+        this.popHover := 0
+        this.HideIsland()
+        if this.contextMenu {
+            this.contextMenu.OnDisplayChange(this.scale)
+            this.contextMenuOpen := false
+        }
+        if this.settingsWin
+            this.settingsWin.OnDisplayChange(this.scale)
+        this.RenderFrame()
+        this.EnsureTopmost(true, NowMs())
+        this.SetFrameRate(8)
+        return true
+    }
+
+    WarmSettingsWindow(*) {
+        Critical()
+        if !this.HasOwnProp("settingsWin") || !this.settingsWin
+            this.settingsWin := SettingsWindow(this, ObjBindMethod(this, "OnSettingsChanged"))
+        this.settingsWin.WarmUp()
     }
 
     S(px) => Round(px * this.scale)
@@ -2185,10 +3462,13 @@ class AIDock {
         this.magFrame.apps := this.apps, this.magFrame.icons := this.icons
         this.mag := NewMagState(this.apps.Length)
         this.magTargets := this.mag.scales.Clone()
+        this.indicators := NewIndicatorState(this.apps.Length)
+        this.lastIndAt := 0
         this.state := {current: 0, previous: 0}
         this.pendingLaunch := this.highlightMotion := this.activeTelemetryApp := this.focusedTelemetry := 0
         this.selection := this.highlightTarget := this.highlightPos := this.activeApp := this.targetApp := 0
         this.RefreshWindows(true)
+        SyncIndicatorState(this.indicators, this.activeApp, this.HasOwnProp("windows") ? this.windows : 0)
     }
 
     ResetLayout() {
@@ -2198,11 +3478,14 @@ class AIDock {
         this.visualCapsuleRect := this.fullRect
         this.magLayout := ComputeMagLayout(this.edge, this.fullRect, this.apps.Length, this.scale, 0, s.magMaxScale, s.magLift)
         this.magCanvas := ComputeDockCanvasMetrics(this.edge, this.fullRect, this.scale, s.magMaxScale, s.magLift)
+        this.dockSurface.Preallocate(this.magCanvas.w, this.magCanvas.h)
     }
 
     ApplySettings(save := true, rebuildApps := false) {
         Critical()
         s := ClampSettings(this.settings)
+        if this.HasOwnProp("settingsWin") && this.settingsWin && this.settingsWin.HasOwnProp("visible") && !this.settingsWin.visible
+            this.settingsWin.InvalidateCache()
         if rebuildApps
             this.RebuildApps()
         if this.edge != s.edge {
@@ -2220,13 +3503,21 @@ class AIDock {
         for name, ctx in this.contexts
             ctx.tier := ComputeContextTier(ctx, s)
         this.contextRevision += 1
+        this.magFrame.glassOpacity := s.glassOpacity
+        this.magFrame.showPaceTicks := s.showPaceTicks
+        this.magFrame.surfaceDepth := s.HasOwnProp("surfaceDepth") ? s.surfaceDepth : 0
+        fitScale := ComputeFitScale(this.rawScale, this.wa, this.edge, Max(1, this.apps.Length))
+        if Abs(fitScale - this.scale) > 0.001 {
+            this.ApplyDisplayMetrics(this.wa, this.rawScale, true)
+            return
+        }
         this.fullRect := this.DockRect(true)
         this.winRect := InterpolateDockRect(this.DockRect(false), this.fullRect, this.expandT)
         this.ResetLayout()
-        this.magFrame.glassOpacity := s.glassOpacity
-        this.magFrame.showPaceTicks := s.showPaceTicks
         this.ReleaseDockCache()
+        this.ReleasePopCache()
         this.ReleaseTelemetryCaches()
+        this.HideMemoryIsland()
         this.HideQuotaPopover()
         this.popHover := 0
         this.lastFrame := this.islandDrawKey := this.islandPresentedKey := ""
@@ -2249,6 +3540,9 @@ class AIDock {
     }
 
     CleanupGraphics(*) {
+        SetTimer(this.displayTimer, 0)
+        for msg in [0x02E0, 0x007E, 0x001A]
+            OnMessage(msg, this.displayHandler, 0)
         if this.contextMenu
             this.contextMenu.Dispose()
         if this.settingsWin
@@ -2260,7 +3554,10 @@ class AIDock {
         this.dockSurface.Dispose()
         this.popSurface.Dispose()
         this.islandSurface.Dispose()
+        this.memIslandSurface.Dispose()
+        this.DisposeMemoryIcon()
         this.ReleaseTelemetryCaches()
+        this.HideMemoryIsland()
     }
 
     ReleaseTelemetryCaches() {
@@ -2270,6 +3567,11 @@ class AIDock {
         bmp := this.islandCacheBmp
         this.islandCacheBmp := 0
         DisposeCachedBitmap(&bmp)
+        if this.HasOwnProp("memIslandCacheBmp") {
+            bmp := this.memIslandCacheBmp
+            this.memIslandCacheBmp := 0
+            DisposeCachedBitmap(&bmp)
+        }
     }
 
     ReleaseDockCache() {
@@ -2280,10 +3582,10 @@ class AIDock {
     }
 
     ReleasePopCache() {
-        bmp := this.popCacheBmp
-        this.popCacheBmp := 0
-        this.popCacheKey := ""
-        DisposeCachedBitmap(&bmp)
+        if this.HasOwnProp("popCache") && this.popCache
+            this.popCache.Dispose()
+        this.popCacheBmp := 0, this.popCacheKey := ""
+        this.lastPopGlowAt := 0, this.lastPopGlowSig := ""
     }
 
     SetHiResTimer(enabled) {
@@ -2309,6 +3611,7 @@ class AIDock {
         A_TrayMenu.Add("Settings...", ObjBindMethod(this, "OpenSettings"))
         A_TrayMenu.Add("Pin / Auto-Hide", ObjBindMethod(this, "ToggleDock"))
         A_TrayMenu.Add("Refresh Quotas", ObjBindMethod(this, "RefreshQuota", true))
+        A_TrayMenu.Add("Open Memory Hub", ObjBindMethod(this, "OpenMemoryHub"))
         A_TrayMenu.Add("Open Config (apps.ini)", (*) => RunHiddenNoWindow('notepad.exe "' A_ScriptDir '\apps.ini"', A_ScriptDir, true))
         A_TrayMenu.Add("Launch at Startup", ObjBindMethod(this, "ToggleStartup"))
         A_TrayMenu.Add("Reload", ReloadDesktop)
@@ -2336,12 +3639,14 @@ class AIDock {
         if recovered || forceOrder {
             if this.islandRect
                 RaiseTopmostWindow(this.islandGui.Hwnd, recovered)
+            if this.memIslandRect
+                RaiseTopmostWindow(this.memIslandGui.Hwnd, recovered)
+            if this.settingsWin && (this.settingsWin.visible || this.settingsWin.closing)
+                RaiseTopmostWindow(this.settingsWin.gui.Hwnd, recovered)
             if this.popVisible
                 RaiseTopmostWindow(this.popGui.Hwnd, recovered)
             if this.contextMenu && this.contextMenu.IsVisible()
                 RaiseTopmostWindow(this.contextMenu.gui.Hwnd, recovered)
-            if this.settingsWin && (this.settingsWin.visible || this.settingsWin.closing)
-                RaiseTopmostWindow(this.settingsWin.gui.Hwnd, recovered)
         }
     }
 
@@ -2432,6 +3737,11 @@ class AIDock {
     }
 
     RefreshQuota(manual := false, *) {
+        if !manual && this.HasOwnProp("settingsWin") && this.settingsWin && this.settingsWin.animMotion {
+            this.quotaDeferred := true
+            return
+        }
+        this.quotaDeferred := false
         if NowMs() < this.quotaBusyUntil || this.IsQuotaCollectorRunning()
             return
         if !FileExist(A_ScriptDir "\quota-collector.cjs")
@@ -2519,6 +3829,101 @@ class AIDock {
             quota: this.quotas.Get(app.name, 0), key: idx "|" this.contextRevision "|" this.quotaMtime}
     }
 
+    LoadCurrentMemoryCache(mtime := unset) {
+        if !IsSet(mtime) {
+            mtime := ""
+            try mtime := FileGetTime(this.memCachePath)
+        }
+        this.memCacheMtime := mtime
+        return LoadMemoryCache(this.memCachePath)
+    }
+
+    LoadMemoryIcon() {
+        path := A_ScriptDir "\icons\memory-hub.png"
+        img := 0
+        if FileExist(path) && !DllCall("gdiplus\GdipLoadImageFromFile", "WStr", path, "Ptr*", &img)
+            return img
+        return 0
+    }
+
+    DisposeMemoryIcon() {
+        bmp := this.memIcon
+        this.memIcon := 0
+        DisposeCachedBitmap(&bmp)
+    }
+
+    HideMemoryIsland() {
+        if this.HasOwnProp("memIslandRect") && this.memIslandRect
+            this.memIslandGui.Hide()
+        this.memIslandRect := 0
+        this.memIslandDrawKey := this.memIslandPresentedKey := ""
+    }
+
+    IsMainDockReadyForIslands() => !this.HasOwnProp("expandT") || this.expandT >= 0.62
+
+    UpdateMemoryIsland(now, mx, my, settingsAnim := false) {
+        target := this.dockState.expanded && !this.dragging && this.IsMainDockReadyForIslands() ? 1 : 0
+        if (this.memIslandMotion && this.memIslandMotion.to != target) || (!this.memIslandMotion && this.memIslandT != target)
+            this.memIslandMotion := {from: this.memIslandT, to: target, start: now}
+        if this.memIslandMotion {
+            durs := ComputeAnimDurations(this.settings)
+            step := StepPopoverMotion(this.memIslandMotion, now, durs.islandOpenMs, durs.islandCloseMs,
+                this.settings.jellyBounce, this.settings.jellyBounce)
+            this.memIslandT := step.t
+            if step.done
+                this.memIslandMotion := 0
+        }
+        if this.memIslandT <= 0.01 {
+            if this.memIslandRect
+                this.HideMemoryIsland()
+            return false
+        }
+        dockAnchor := this.CanMagnify() && this.mag.active ? this.visualCapsuleRect : this.fullRect
+        contextRect := this.islandRect ? ComputeIslandRect(this.edge, dockAnchor, this.wa, this.scale) : 0
+        full := ComputeMemoryIslandRect(this.edge, dockAnchor, this.wa, this.scale, contextRect)
+        if !this.memIslandRect && full.w
+            this.memIslandSurface.Preallocate(full.w, full.h)
+        r := ComputeIslandAnimatedRect(dockAnchor, full, this.memIslandT)
+        hover := !!target && DockContains(r, mx, my)
+        depth := this.settings.surfaceDepth
+        frame := {rect: full, scale: this.scale, hover: hover, surfaceDepth: depth, icon: this.memIcon, memory: this.memoryCache}
+        key := this.memCacheMtime "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
+        rebuilt := key != this.memIslandCacheKey || !this.memIslandCacheBmp
+        if rebuilt {
+            bmp := this.memIslandCacheBmp
+            this.memIslandCacheBmp := 0
+            DisposeCachedBitmap(&bmp)
+            this.memIslandCacheBmp := RenderToCachedBitmap(full.w, full.h, PaintMemoryIsland.Bind(frame))
+            this.memIslandCacheKey := key
+        }
+        alphaByte := Round(255 * Min(1, this.memIslandT))
+        drawKey := key "|" r.x "|" r.y "|" r.w "|" r.h "|" alphaByte
+        glow := this.memIslandT > 0.06 && this.settings.borderGlow > 0
+        glowSig := this.settings.borderGlow "|" this.settings.glowNeon
+        repaint := glow ? this.memIslandMotion || this.memIslandSurface.lastBmp || !this.HasOwnProp("lastMemGlowSig")
+            || glowSig != this.lastMemGlowSig || (!settingsAnim && now - this.lastMemGlowAt >= 28)
+            : !this.memIslandSurface.lastBmp
+        if rebuilt || repaint || drawKey != this.memIslandDrawKey {
+            if glow {
+                glowStrength := this.settings.borderGlow * Min(1.0, this.memIslandT * 1.25)
+                painter := PaintCachedGlass.Bind(this.memIslandCacheBmp, r, this.scale, now, glowStrength, this.settings.glowNeon,
+                    {x: mx - r.x, y: my - r.y}, 23, SurfaceGlowPalette("memory", MemoryStatusState(frame.memory).key), 1.5)
+                this.memIslandSurface.PresentPainted(r, painter, this.memIslandGui.Hwnd, alphaByte / 255, !!this.memIslandMotion)
+                this.lastMemGlowAt := now, this.lastMemGlowSig := glowSig
+            } else if !this.memIslandSurface.lastBmp || key != this.memIslandPresentedKey || !this.memIslandSurface.SetAlpha(r, this.memIslandGui.Hwnd, alphaByte / 255)
+                this.memIslandSurface.PresentBitmap(this.memIslandCacheBmp, r, this.memIslandGui.Hwnd, alphaByte / 255, !!this.memIslandMotion)
+            this.memIslandPresentedKey := key
+            if !this.memIslandRect {
+                this.memIslandGui.Show("NA x" r.x " y" r.y " w" r.w " h" r.h)
+                this.memIslandRect := r
+                this.EnsureTopmost(true, now)
+            }
+            this.memIslandDrawKey := drawKey
+        }
+        this.memIslandRect := r
+        return hover
+    }
+
     HideIsland() {
         if this.islandRect
             this.islandGui.Hide()
@@ -2526,14 +3931,14 @@ class AIDock {
         this.islandDrawKey := ""
     }
 
-    UpdateIsland(now, mx, my) {
+    UpdateIsland(now, mx, my, settingsAnim := false) {
         if !this.settings.showSecondIsland {
             this.islandT := this.islandMotion := 0
             this.HideIsland()
             return false
         }
         idx := this.activeTelemetryApp
-        target := this.dockState.expanded && idx > 0 && !this.dragging ? 1 : 0
+        target := this.dockState.expanded && idx > 0 && !this.dragging && this.IsMainDockReadyForIslands() ? 1 : 0
         if target {
             if this.islandDisplay && this.islandDisplay.idx != idx {
                 this.islandT := Min(this.islandT, 0.42)
@@ -2569,12 +3974,16 @@ class AIDock {
         }
         dockAnchor := this.CanMagnify() && this.mag.active ? this.visualCapsuleRect : this.fullRect
         full := ComputeIslandRect(this.edge, dockAnchor, this.wa, this.scale)
+        if !this.islandRect && full.w
+            this.islandSurface.Preallocate(full.w, full.h)
         r := ComputeIslandAnimatedRect(dockAnchor, full, this.islandT)
         hover := !!target && DockContains(r, mx, my)
         frame := this.islandDisplay
-        frame.rect := full, frame.scale := this.scale, frame.hover := hover
-        key := frame.key "|" full.w "|" full.h "|" full.vertical "|" hover
-        if key != this.islandCacheKey || !this.islandCacheBmp {
+        depth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
+        frame.rect := full, frame.scale := this.scale, frame.hover := hover, frame.surfaceDepth := depth
+        key := frame.key "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
+        rebuilt := key != this.islandCacheKey || !this.islandCacheBmp
+        if rebuilt {
             bmp := this.islandCacheBmp
             this.islandCacheBmp := 0
             DisposeCachedBitmap(&bmp)
@@ -2583,9 +3992,20 @@ class AIDock {
         }
         alphaByte := Round(255 * Min(1, this.islandT))
         drawKey := key "|" r.x "|" r.y "|" r.w "|" r.h "|" alphaByte
-        if drawKey != this.islandDrawKey {
-            if key != this.islandPresentedKey || !this.islandSurface.SetAlpha(r, this.islandGui.Hwnd, alphaByte / 255)
-                this.islandSurface.PresentBitmap(this.islandCacheBmp, r, this.islandGui.Hwnd, alphaByte / 255)
+        glow := this.islandT > 0.06 && this.settings.borderGlow > 0
+        glowSig := this.settings.borderGlow "|" this.settings.glowNeon
+        repaint := glow ? this.islandMotion || this.islandSurface.lastBmp || !this.HasOwnProp("lastIslandGlowSig")
+            || glowSig != this.lastIslandGlowSig || (!settingsAnim && now - this.lastIslandGlowAt >= 28)
+            : !this.islandSurface.lastBmp
+        if rebuilt || repaint || drawKey != this.islandDrawKey {
+            if glow {
+                glowStrength := this.settings.borderGlow * Min(1.0, this.islandT * 1.25)
+                painter := PaintCachedGlass.Bind(this.islandCacheBmp, r, this.scale, now, glowStrength, this.settings.glowNeon,
+                    {x: mx - r.x, y: my - r.y}, 23, SurfaceGlowPalette("context", frame.context.tier), 1.5)
+                this.islandSurface.PresentPainted(r, painter, this.islandGui.Hwnd, alphaByte / 255, !!this.islandMotion)
+                this.lastIslandGlowAt := now, this.lastIslandGlowSig := glowSig
+            } else if !this.islandSurface.lastBmp || key != this.islandPresentedKey || !this.islandSurface.SetAlpha(r, this.islandGui.Hwnd, alphaByte / 255)
+                this.islandSurface.PresentBitmap(this.islandCacheBmp, r, this.islandGui.Hwnd, alphaByte / 255, !!this.islandMotion)
             this.islandPresentedKey := key
             if !this.islandRect {
                 this.islandGui.Show("NA x" r.x " y" r.y " w" r.w " h" r.h)
@@ -2598,12 +4018,12 @@ class AIDock {
         return hover
     }
 
-    UpdateFocusedTelemetry(now) {
+    UpdateFocusedTelemetry(now, settingsAnim := false) {
         focused := this.activeApp
         idx := this.dockState.expanded && this.targetApp ? this.targetApp : focused
         this.activeTelemetryApp := idx && HasTelemetryForApp(this.apps[idx].name, this.quotas, this.contexts) ? idx : 0
         this.focusedTelemetry := this.settings.showTelemetryPill && !!this.activeTelemetryApp
-        if this.activeTelemetryApp
+        if this.activeTelemetryApp && !settingsAnim
             this.MaybeRefreshContextOnDemand(now)
         target := this.focusedTelemetry ? 1 : 0
         if (this.pillMotion && this.pillMotion.to != target) || (!this.pillMotion && this.pillMorphT != target)
@@ -2641,6 +4061,13 @@ class AIDock {
     }
 
     BuildPopoverSnapshot(hover) {
+        if hover = -3 {
+            mem := this.memoryCache, r := this.memIslandRect
+            card := {x: 0, y: 0, w: r.w, h: r.h}
+            rect := ComputePopoverRect(this.edge, r, card, this.wa, this.scale, 0, 316, MemoryHasDispatch(mem) ? 196 : 174)
+            return {hover: hover, edge: this.edge, fullRect: rect, scale: this.scale, quota: 0, name: "Memory Hub",
+                activeStatus: MemoryStatusState(mem).key, contentKey: "memory|" this.memCacheMtime, memoryDetail: mem}
+        }
         if hover = -2 {
             active := this.activeTelemetryApp
             frame := this.TelemetryFrame(active)
@@ -2684,8 +4111,8 @@ class AIDock {
             quota: hasQuota ? q : 0, name: app.name, activeStatus: activeStatus, contentKey: contentKey}
     }
 
-    UpdateQuotaPopover(hover, now) {
-        effectiveHover := ((hover <= 0 && hover != -2) || this.dragging || !this.dockState.expanded || this.expandT < 0.85) ? 0 : hover
+    UpdateQuotaPopover(hover, now, mx := unset, my := unset, settingsAnim := false) {
+        effectiveHover := ((hover <= 0 && hover != -2 && hover != -3) || this.dragging || !this.dockState.expanded || this.expandT < 0.85) ? 0 : hover
         if effectiveHover != this.popHover {
             this.popHover := effectiveHover
             this.popSince := now
@@ -2697,15 +4124,16 @@ class AIDock {
                 this.StartPopoverDismiss(now)
         }
         if effectiveHover != 0 {
-            hasQuota := effectiveHover = -2 || this.quotas.Has(this.apps[effectiveHover].name)
+            hasQuota := effectiveHover = -3 || effectiveHover = -2 || this.quotas.Has(this.apps[effectiveHover].name)
             if this.popDisplay && this.popDisplay.hover = effectiveHover && this.popVisible {
                 this.popDisplay := this.BuildPopoverSnapshot(effectiveHover)
                 if (!this.popMotion && this.popT < 1) || (this.popMotion && this.popMotion.to = 0)
                     this.popMotion := {from: this.popT, to: 1, start: now}
             } else if now - this.popSince >= this.settings.popoverDelayMs || (this.popVisible && hasQuota) {
-                if hasQuota
+                if hasQuota && effectiveHover != -3
                     this.MaybeRefreshQuotaOnDemand(now)
                 this.popDisplay := this.BuildPopoverSnapshot(effectiveHover)
+                this.popSurface.Preallocate(this.popDisplay.fullRect.w, this.popDisplay.fullRect.h)
                 this.popT := 0
                 this.popMotion := {from: 0, to: 1, start: now}
                 this.popKey := ""
@@ -2732,23 +4160,47 @@ class AIDock {
         }
         disp := this.popDisplay
         animRect := ComputePopoverAnimatedRect(disp.edge, disp.fullRect, disp.scale, this.popT)
-        alphaByte := Round(255 * Min(1, Max(0, this.popT)))
-        cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h
+        alphaByte := Round(255 * Min(1.0, Max(0.0, this.popT * 1.4)))
+        depth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
+        cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h "|" depth
         if cacheKey != this.popCacheKey || !this.popCacheBmp {
-            this.ReleasePopCache()
+            if !this.HasOwnProp("popCache") || !this.popCache
+                this.popCache := LayeredSurface()
+            ; PresentBitmap scales the entire source DIB, including unused capacity.
+            if this.popCache.w > disp.fullRect.w || this.popCache.h > disp.fullRect.h
+                this.ReleasePopCache()
+            this.popKey := ""
             frame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale,
                 showPaceTicks: this.settings.showPaceTicks, warnTokensK: this.settings.warnTokensK,
                 critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
+                surfaceDepth: depth,
                 quota: disp.quota, name: disp.name, activeStatus: disp.activeStatus}
             if disp.HasOwnProp("contextDetail")
                 frame.contextDetail := disp.contextDetail
-            this.popCacheBmp := RenderToCachedBitmap(disp.fullRect.w, disp.fullRect.h, PaintQuotaPopover.Bind(frame))
+            if disp.HasOwnProp("memoryDetail")
+                frame.memoryDetail := disp.memoryDetail
+            this.popCache.RenderToSelf(disp.fullRect.w, disp.fullRect.h, PaintQuotaPopover.Bind(frame))
+            this.popCacheBmp := this.popCache.image
             this.popCacheKey := cacheKey
         }
         key := cacheKey "|" animRect.x "|" animRect.y "|" animRect.w "|" animRect.h "|" alphaByte
-        if key = this.popKey
+        glow := this.popT > 0.06 && this.settings.borderGlow > 0
+        glowSig := this.settings.borderGlow "|" this.settings.glowNeon
+        if glow && !this.popMotion && this.popT = 1 && key = this.popKey && !this.popSurface.lastBmp
+            && this.HasOwnProp("lastPopGlowSig") && glowSig = this.lastPopGlowSig
+            && (settingsAnim || now - this.lastPopGlowAt < 28)
             return
-        this.popSurface.PresentBitmap(this.popCacheBmp, animRect, this.popGui.Hwnd, alphaByte / 255.0)
+        if this.popMotion || glow || this.popT != 1 {
+            pointer := !glow ? 0 : IsSet(mx) && IsSet(my) ? {x: mx - animRect.x, y: my - animRect.y} : PointerInRect(animRect)
+            radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
+            this.popSurface.PresentUnfolding(this.popCache, animRect, disp.fullRect, disp.scale, this.popT,
+                now, glow ? this.settings.borderGlow : 0, this.settings.glowNeon, pointer, radius,
+                0xFA17191F, 0xFC101217, 0x36FFFFFF, PopoverPalette(disp), 1.5, this.popGui.Hwnd, alphaByte / 255.0, depth)
+            this.lastPopGlowAt := now, this.lastPopGlowSig := glowSig
+        } else if key = this.popKey && this.popSurface.lastBmp
+            return
+        else
+            this.popSurface.PresentBitmap(this.popCacheBmp, animRect, this.popGui.Hwnd, alphaByte / 255.0, !!this.popMotion)
         if !this.popVisible {
             this.popGui.Show("NA x" animRect.x " y" animRect.y " w" animRect.w " h" animRect.h)
             this.popVisible := true
@@ -2813,14 +4265,29 @@ class AIDock {
         CoordMode("Mouse", "Screen")
         MouseGetPos(&mx, &my)
         now := NowMs()
+        settingsAnim := !!(this.settingsWin && this.settingsWin.animMotion)
+        if !settingsAnim && !this.dragging && (this.displayDirty || !this.lastDisplayCheck || now - this.lastDisplayCheck >= 500) {
+            this.lastDisplayCheck := now
+            this.displayDirty := false
+            this.SyncDisplayMetrics()
+        }
+        if settingsAnim {
+            this.settingsWin.StepAnim(now)
+            settingsAnim := !!(this.settingsWin && this.settingsWin.animMotion)
+        }
         if this.contextMenu && this.contextMenu.IsVisible()
-            this.contextMenu.Step(now)
+            this.contextMenu.Step(now, mx, my)
         this.contextMenuOpen := !!(this.contextMenu && this.contextMenu.IsOpen())
-        if !this.lastTopmostCheck || now - this.lastTopmostCheck >= 400 {
+        if !settingsAnim && this.settingsWin && this.settingsWin.visible && this.settingsWin.glowOnTick
+            && this.settings.borderGlow > 0 && (!this.settingsWin.HasOwnProp("lastGlowAt") || now - this.settingsWin.lastGlowAt >= 28)
+            this.settingsWin.StepGlow({x: mx - this.settingsWin.rect.x, y: my - this.settingsWin.rect.y})
+        if !settingsAnim && (!this.lastTopmostCheck || now - this.lastTopmostCheck >= 400) {
             this.lastTopmostCheck := now
             this.EnsureTopmost(false, now)
         }
-        if !this.dragging && now - this.lastQuotaPoll >= 1000 {
+        if !settingsAnim && this.HasOwnProp("quotaDeferred") && this.quotaDeferred
+            this.RefreshQuota()
+        if !settingsAnim && !this.dragging && now - this.lastQuotaPoll >= 1000 {
             this.lastQuotaPoll := now
             mtime := ""
             if FileExist(this.quotaPath)
@@ -2830,7 +4297,16 @@ class AIDock {
                 this.popKey := ""
             }
         }
-        if now - this.lastContextPoll >= 1000 {
+        if !settingsAnim && now - this.lastMemPoll >= 1000 {
+            this.lastMemPoll := now
+            mtime := ""
+            try mtime := FileGetTime(this.memCachePath)
+            if mtime != this.memCacheMtime {
+                this.memoryCache := this.LoadCurrentMemoryCache(mtime)
+                this.popKey := ""
+            }
+        }
+        if !settingsAnim && now - this.lastContextPoll >= 1000 {
             this.lastContextPoll := now
             mtime := ""
             if FileExist(this.contextPath)
@@ -2845,6 +4321,9 @@ class AIDock {
         if !inside && this.islandRect && this.dockState.expanded
             inside := DockContains(this.islandRect, mx, my)
                 || DockContains(ComputeDockBridgeRect(this.visualCapsuleRect, this.islandRect), mx, my)
+        if !inside && this.memIslandRect && this.dockState.expanded
+            inside := DockContains(this.memIslandRect, mx, my)
+                || DockContains(ComputeDockBridgeRect(this.visualCapsuleRect, this.memIslandRect), mx, my)
         if this.contextMenuOpen
             inside := true
         if !inside
@@ -2859,7 +4338,12 @@ class AIDock {
             this.MoveDrag(mx, my, now)
         this.AdvanceAnimations(now)
         this.RefreshWindows()
-        this.UpdateFocusedTelemetry(now)
+        indDt := this.HasOwnProp("lastIndAt") && this.lastIndAt ? Max(1, now - this.lastIndAt) : 8.0
+        this.lastIndAt := now
+        activeForInd := this.targetApp ? this.targetApp : this.activeApp
+        indActive := this.HasOwnProp("indicators") && this.indicators
+            ? StepIndicatorState(this.indicators, activeForInd, this.windows, indDt, this.settings.jellyBounce) : false
+        this.UpdateFocusedTelemetry(now, settingsAnim)
         baseCollapsed := this.DockRect(false)
         ctx := this.focusedTelemetry ? this.contexts.Get(this.apps[this.activeTelemetryApp].name, this.emptyContext) : this.emptyContext
         distance := ComputeEdgeDistance(this.edge, this.wa, baseCollapsed, mx, my)
@@ -2906,27 +4390,36 @@ class AIDock {
             }
             this.winRect := rect
         }
-        islandHover := this.UpdateIsland(now, mx, my)
-        hover := islandHover ? -2 : this.dragging ? -1
+        islandHover := this.UpdateIsland(now, mx, my, settingsAnim)
+        memHover := this.UpdateMemoryIsland(now, mx, my, settingsAnim)
+        hover := islandHover ? -2 : memHover ? -3 : this.dragging ? -1
             : canMag ? HitTestMagLayout(this.magLayout, mx - this.fullRect.x, my - this.fullRect.y)
             : this.HitTest(mx - this.winRect.x, my - this.winRect.y)
         if !this.contextMenuOpen
-            this.UpdateQuotaPopover(hover, now)
-        hasRunning := this.HasRunningWindow()
-        canBreatheIcons := this.dockState.expanded && this.expandT >= 0.99 && !this.expandMotion && !this.dragging && !this.snapMotion && hasRunning
+            this.UpdateQuotaPopover(hover, now, mx, my, settingsAnim)
+        yieldActive := this.settingsWin && this.settingsWin.visible && !this.settingsWin.closing
+            ? this.settingsWin.UpdateYield(now) : false
+        settled := this.dockState.expanded && this.expandT >= 0.99 && !this.expandMotion && !this.dragging && !this.snapMotion
+        canBreatheIcons := settled && this.HasRunningWindow()
         this.iconBreathFade := canBreatheIcons ? Min(1.0, this.iconBreathFade + breathDt / 260.0) : 0.0
-        this.RenderFrame(hover, now)
+        this.borderGlowFade := !this.dragging && this.expandT > 0.04 && this.settings.borderGlow > 0
+            ? Min(1.0, this.expandT * 1.25) : 0.0
+        glowActive := this.borderGlowFade > 0.001
+        this.RenderFrame(hover, now, mx, my, settingsAnim)
         moving := this.dragging || this.expandMotion || this.highlightMotion || this.snapMotion
-            || this.popMotion || this.islandMotion || this.pillMotion
+            || (!this.dockState.expanded && this.expandT > 0)
+            || this.popMotion || this.islandMotion || this.memIslandMotion || this.pillMotion || indActive
             || (this.contextMenu && this.contextMenu.IsAnimating())
-            || (this.settingsWin && this.settingsWin.animMotion)
-        fast := moving || this.mag.active || (!this.dockState.expanded && (this.breath.energy > 0.06 || this.breath.nudgeActive))
-        this.SetFrameRate(fast ? 8 : canBreatheIcons ? 16 : 32)
+            || settingsAnim
+        fast := yieldActive || moving || this.mag.active || (!this.dockState.expanded && (this.breath.energy > 0.06 || this.breath.nudgeActive))
+        this.SetFrameRate(fast ? 8 : (canBreatheIcons || glowActive) ? 16 : 32)
     }
 
     AdvanceAnimations(now) {
         bounce := this.settings.jellyBounce
-        target := this.dockState.expanded ? 1 : 0
+        islandsOpen := (this.HasOwnProp("islandT") ? this.islandT : 0) > 0.35
+            || (this.HasOwnProp("memIslandT") ? this.memIslandT : 0) > 0.35
+        target := (this.dockState.expanded || islandsOpen) ? 1 : 0
         if this.expandMotion && this.expandMotion.to != target || !this.expandMotion && this.expandT != target
             this.expandMotion := {from: this.expandT, to: target, start: now}
         if this.expandMotion {
@@ -2950,7 +4443,7 @@ class AIDock {
         }
     }
 
-    RenderFrame(hover := 0, now := 0) {
+    RenderFrame(hover := 0, now := 0, mx := unset, my := unset, settingsAnim := false) {
         if !now
             now := NowMs()
         static hints := Map("left", "←", "right", "→", "top", "↑", "bottom", "↓")
@@ -2960,12 +4453,13 @@ class AIDock {
         full := this.fullRect
         sticky := this.dockState.stickyOpen
         collapsed := this.expandT <= 0.04
+        depth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
         alphaByte := Round(255 * (collapsed ? this.breathAlpha : Min(1.0, Max(0.25, this.expandT))))
         this.presentedRect := r
         if collapsed {
             lumaBucket := Round(this.backdropLuma * 24), detached := this.breathFloat >= 1.4
             contentKey := "pill|" r.w "|" r.h "|" r.vertical "|" sticky "|" this.activeTelemetryApp
-                . "|" this.edge "|" lumaBucket "|" detached
+                . "|" this.edge "|" lumaBucket "|" detached "|d" depth
             if this.focusedTelemetry
                 contentKey .= "|" this.contextRevision "|" this.quotaMtime
             if contentKey != this.pillCacheKey || !this.pillCacheBmp {
@@ -2974,7 +4468,7 @@ class AIDock {
                 this.pillCacheBmp := 0
                 DisposeCachedBitmap(&bmp)
                 frame := {rect: r, scale: this.scale, sticky: sticky, hasTelemetry: !!telemetry, showPaceTicks: this.settings.showPaceTicks,
-                    edge: this.edge, backdropLuma: lumaBucket / 24.0, detached: detached,
+                    edge: this.edge, backdropLuma: lumaBucket / 24.0, detached: detached, surfaceDepth: depth,
                     context: telemetry ? telemetry.context : this.emptyContext, quota: telemetry ? telemetry.quota : 0}
                 this.pillCacheBmp := RenderToCachedBitmap(r.w, r.h, PaintCollapsedPill.Bind(frame))
                 this.pillCacheKey := contentKey
@@ -3012,52 +4506,63 @@ class AIDock {
                     contentKey .= "|" row.pct "|" row.timePct
                 }
             }
-            hasRunning := this.HasRunningWindow()
-            breathActive := this.expandT >= 0.99 && !this.expandMotion && !this.dragging && !this.snapMotion && hasRunning && this.iconBreathFade > 0.001
-            if this.CanMagnify() && this.mag.active {
-                canvas := this.magCanvas
-                canvas.x := full.x - canvas.capX, canvas.y := full.y - canvas.capY
+            contentKey .= "|d" depth
+            settled := this.expandT >= 0.99 && !this.expandMotion && !this.dragging && !this.snapMotion
+            breathActive := settled && this.HasRunningWindow() && this.iconBreathFade > 0.001
+            glowActive := this.settings.borderGlow > 0 && this.borderGlowFade > 0.001
+            magnified := this.CanMagnify() && this.mag.active
+            indActive := this.HasOwnProp("indicators") && this.indicators && this.indicators.active
+            if magnified || breathActive || indActive || (glowActive && !this.expandMotion) {
+                canvas := magnified ? this.magCanvas : full
+                if magnified
+                    canvas.x := full.x - canvas.capX, canvas.y := full.y - canvas.capY
                 this.presentedRect := canvas
-                magKey := "mag|" contentKey (breathActive ? "|" Round(now / 16) "|" Round(this.iconBreathFade * 100) : "")
-                for zoom in this.mag.scales
-                    magKey .= "|" Round(zoom * 1000)
-                if magKey = this.lastFrame && canvas.x = this.drawnX && canvas.y = this.drawnY
+                key := (magnified ? "mag|" : "live|") contentKey
+                if breathActive || glowActive {
+                    idle := settled && !magnified && !indActive
+                    if idle {
+                        if !settingsAnim || !this.HasOwnProp("idleGlowKey")
+                            this.idleGlowKey := "|" Round(now / 28) "|" this.iconBreathFade
+                        key .= this.idleGlowKey
+                    } else
+                        key .= "|" Round(now / 16) "|" this.iconBreathFade
+                    key .= "|" this.borderGlowFade "|" this.settings.borderGlow "|" this.settings.glowNeon
+                }
+                if magnified {
+                    for zoom in this.mag.scales
+                        key .= "|" Round(zoom * 1000)
+                }
+                if indActive {
+                    for v in this.indicators.vis
+                        key .= "|" Round(v * 1000)
+                    for f in this.indicators.focus
+                        key .= "|" Round(f * 1000)
+                }
+                if key = this.lastFrame && canvas.x = this.drawnX && canvas.y = this.drawnY
                     && canvas.w = this.drawnW && canvas.h = this.drawnH && alphaByte = this.drawnAlpha
                     return
                 frame := this.magFrame
                 frame.edge := this.edge, frame.snapHint := hint, frame.dragging := false
                 frame.breathMs := breathActive ? now : -1
                 frame.breathStrength := breathActive ? this.iconBreathFade : 0.0
+                frame.glowMs := glowActive ? now : -1
+                frame.glowStrength := glowActive ? this.borderGlowFade * this.settings.borderGlow / 100.0 : 0.0
+                frame.neonPct := this.settings.glowNeon
+                frame.pointerLocal := !glowActive ? 0 : IsSet(mx) && IsSet(my)
+                    ? {x: mx - full.x, y: my - full.y} : PointerInRect(full)
                 frame.rect := frame.full := full
-                frame.canvas := canvas, frame.magLayout := this.magLayout
-                frame.windows := this.windows, frame.quotas := this.quotas
-                frame.sticky := sticky, frame.active := active, frame.selection := this.selection
-                frame.highlight := this.highlightPos, frame.hover := hover
-                this.dockSurface.PresentPainted(canvas, this.magPainter, this.gui.Hwnd, alphaByte / 255.0)
-                this.lastFrame := magKey
-                this.drawnX := canvas.x, this.drawnY := canvas.y
-                this.drawnW := canvas.w, this.drawnH := canvas.h, this.drawnAlpha := alphaByte
-                return
-            } else if breathActive {
-                this.presentedRect := full
-                breathKey := "breath|" contentKey "|" Round(now / 16) "|" Round(this.iconBreathFade * 100)
-                if breathKey = this.lastFrame && full.x = this.drawnX && full.y = this.drawnY
-                    && full.w = this.drawnW && full.h = this.drawnH && alphaByte = this.drawnAlpha
-                    return
-                frame := this.magFrame
-                frame.edge := this.edge, frame.rect := frame.full := full
-                frame.canvas := 0
+                frame.canvas := magnified ? canvas : 0
                 frame.magLayout := (this.magLayout && this.magLayout.edge = this.edge
                     && this.magLayout.items.Length = this.apps.Length) ? this.magLayout : 0
                 frame.windows := this.windows, frame.quotas := this.quotas
                 frame.sticky := sticky, frame.active := active, frame.selection := this.selection
                 frame.highlight := this.highlightPos, frame.hover := hover
-                frame.snapHint := hint, frame.dragging := false
-                frame.breathMs := now, frame.breathStrength := this.iconBreathFade
-                this.dockSurface.PresentPainted(full, this.magPainter, this.gui.Hwnd, alphaByte / 255.0)
-                this.lastFrame := breathKey
-                this.drawnX := full.x, this.drawnY := full.y
-                this.drawnW := full.w, this.drawnH := full.h, this.drawnAlpha := alphaByte
+                frame.surfaceDepth := depth
+                frame.indicators := this.HasOwnProp("indicators") ? this.indicators : 0
+                this.dockSurface.PresentPainted(canvas, this.magPainter, this.gui.Hwnd, alphaByte / 255.0)
+                this.lastFrame := key
+                this.drawnX := canvas.x, this.drawnY := canvas.y
+                this.drawnW := canvas.w, this.drawnH := canvas.h, this.drawnAlpha := alphaByte
                 return
             }
             if contentKey != this.dockCacheKey || !this.dockCacheBmp {
@@ -3065,10 +4570,24 @@ class AIDock {
                 frame := {edge: this.edge, rect: full, full: full, apps: this.apps, icons: this.icons, iconsBaked: true,
                     windows: this.windows, scale: this.scale, quotas: this.quotas,
                     glassOpacity: this.settings.glassOpacity, showPaceTicks: this.settings.showPaceTicks,
+                    surfaceDepth: depth, indicators: this.HasOwnProp("indicators") ? this.indicators : 0,
                     expandT: 1.0, sticky: sticky, active: active, selection: this.selection,
                     highlight: this.highlightPos, hover: hover, snapHint: hint, dragging: this.dragging}
                 this.dockCacheBmp := RenderToCachedBitmap(full.w, full.h, PaintDockGlass.Bind(frame))
                 this.dockCacheKey := contentKey
+            }
+            if glowActive && this.expandMotion {
+                idx := hover > 0 ? hover : active
+                q := idx > 0 ? this.quotas.Get(this.apps[idx].name, 0) : 0
+                pal := SurfaceGlowPalette("dock", LowGlowQuota(q) ? "low" : "normal")
+                pointer := IsSet(mx) && IsSet(my) ? {x: mx - r.x, y: my - r.y} : PointerInRect(r)
+                painter := PaintCachedGlass.Bind(this.dockCacheBmp, r, this.scale, now,
+                    this.borderGlowFade * this.settings.borderGlow, this.settings.glowNeon, pointer, 26, pal, 1)
+                this.dockSurface.PresentPainted(r, painter, this.gui.Hwnd, alphaByte / 255.0, true)
+                this.lastFrame := "unfold|" contentKey
+                this.drawnX := r.x, this.drawnY := r.y
+                this.drawnW := r.w, this.drawnH := r.h, this.drawnAlpha := alphaByte
+                return
             }
         }
         ; Drag and snap can update position while the pixels stay identical.
@@ -3084,7 +4603,7 @@ class AIDock {
         bmp := collapsed ? this.pillCacheBmp : this.dockCacheBmp
         if contentKey != this.lastFrame || this.dockSurface.lastBmp != bmp
             || !this.dockSurface.SetAlpha(r, this.gui.Hwnd, alphaByte / 255.0)
-            this.dockSurface.PresentBitmap(bmp, r, this.gui.Hwnd, alphaByte / 255.0)
+            this.dockSurface.PresentBitmap(bmp, r, this.gui.Hwnd, alphaByte / 255.0, !!this.expandMotion)
         this.lastFrame := contentKey
         this.drawnX := r.x, this.drawnY := r.y
         this.drawnW := r.w, this.drawnH := r.h, this.drawnAlpha := alphaByte
@@ -3124,6 +4643,7 @@ class AIDock {
         inside := this.CanMagnify() ? DockVisualContains(this.magLayout, this.fullRect, mx, my)
             : DockContains(this.winRect, mx, my)
         if inside || (this.islandRect && DockContains(this.islandRect, mx, my))
+            || (this.memIslandRect && DockContains(this.memIslandRect, mx, my))
             return
         DockDismiss(this.dockState)
         this.popHover := 0
@@ -3136,12 +4656,13 @@ class AIDock {
 
     OnDockRightClick(wParam, lParam, msg, hwnd) {
         if !this.dockState.expanded || this.dragging
-            || (hwnd != this.gui.Hwnd && hwnd != this.islandGui.Hwnd)
+            || (hwnd != this.gui.Hwnd && hwnd != this.islandGui.Hwnd && hwnd != this.memIslandGui.Hwnd)
             return
         CoordMode("Mouse", "Screen")
         MouseGetPos(&mx, &my)
         inside := hwnd = this.gui.Hwnd
             ? (this.CanMagnify() ? DockVisualContains(this.magLayout, this.fullRect, mx, my) : DockContains(this.winRect, mx, my))
+            : hwnd = this.memIslandGui.Hwnd ? this.memIslandRect && DockContains(this.memIslandRect, mx, my)
             : this.islandRect && DockContains(this.islandRect, mx, my)
         if !inside
             return
@@ -3183,6 +4704,10 @@ class AIDock {
     }
 
     OnDockClick(wParam, lParam, msg, hwnd) {
+        if hwnd = this.memIslandGui.Hwnd && this.dockState.expanded {
+            this.OpenMemoryHub()
+            return 0
+        }
         if hwnd = this.islandGui.Hwnd && this.dockState.expanded && this.activeTelemetryApp {
             now := NowMs()
             this.MaybeRefreshContextOnDemand(now)
@@ -3240,6 +4765,7 @@ class AIDock {
             return
         }
         cx := this.dragX + size.w / 2, cy := this.dragY + size.h / 2
+        oldWa := this.wa
         this.wa := DockAreaAt(cx, cy, wa)
         this.edge := PickSnapEdge(cx, cy, this.wa)
         this.dragging := false
@@ -3252,6 +4778,11 @@ class AIDock {
             if this.settingsWin && this.settingsWin.visible
                 this.settingsWin.Sync()
         }
+        metrics := QueryDisplayMetrics(this.gui.Hwnd, this.wa)
+        this.rawScale := metrics.scale
+        fitScale := ComputeFitScale(metrics.scale, metrics.wa, this.edge, Max(1, this.apps.Length))
+        if Abs(fitScale - this.scale) > 0.001 || !DisplayAreasEqual(oldWa, metrics.wa)
+            this.ApplyDisplayMetrics(metrics.wa, metrics.scale, true)
         try IniWrite(this.edge, this.statePath, "Dock", "edge")
         catch as err
             TrayTip("Could not save the dock edge.", "AI Dock")
@@ -3294,6 +4825,7 @@ class AIDock {
     RefreshWindows(force := false) {
         now := NowMs()
         if !force && (this.dragging || this.expandMotion || this.snapMotion || this.popMotion
+            || (this.HasOwnProp("settingsWin") && this.settingsWin && this.settingsWin.animMotion)
             || this.highlightMotion || now - this.lastScan < 250)
             return
         this.lastScan := now
@@ -3362,6 +4894,33 @@ class AIDock {
             this.ActivateApp(idx, false)
     }
 
+    EnsureMemoryHubServer(*) {
+        hubDir := EnvGet("AMH_DIR") != "" ? EnvGet("AMH_DIR") : A_ScriptDir "\memory-hub"
+        script := hubDir "\ensure-server.mjs"
+        if !FileExist(script)
+            return
+        nodeExe := FileExist("C:\Program Files\nodejs\node.exe") ? '"C:\Program Files\nodejs\node.exe"' : "node.exe"
+        try RunHiddenNoWindow(nodeExe ' "' script '" --port 47891', hubDir)
+    }
+
+    OpenMemoryHub(*) {
+        for candidate in GetWindowCandidates(["chrome.exe", "msedge.exe"]) {
+            if ((InStr(candidate.title, "共享记忆侧边栏") || InStr(candidate.title, "Memory Hub"))
+                && !RegExMatch(candidate.title, "i)- (Google Chrome|Microsoft Edge)\s*$"))
+                || InStr(candidate.appId, "127.0.0.1") {
+                try {
+                    if candidate.minmax = -1
+                        WinRestore(candidate.hwnd)
+                    WinActivate(candidate.hwnd)
+                    return
+                }
+            }
+        }
+        hubDir := EnvGet("AMH_DIR") != "" ? EnvGet("AMH_DIR") : A_ScriptDir "\memory-hub"
+        this.EnsureMemoryHubServer()
+        try RunHiddenNoWindow('wscript.exe "' hubDir '\open-memory-hub.vbs"', A_ScriptDir, true)
+    }
+
     PingPong(*) {
         this.Peek()
         this.RefreshWindows(true)
@@ -3416,6 +4975,26 @@ class AIDock {
 
 RunSelfTest() {
     checks := {failures: 0}
+    TestDockAnimationOrder(checks)
+    awareness := DllCall("user32\GetAwarenessFromDpiAwarenessContext",
+        "Ptr", DllCall("user32\GetThreadDpiAwarenessContext", "Ptr"), "Int")
+    Check(checks, awareness = 2, "Per-monitor DPI awareness enabled")
+    metrics := QueryDisplayMetrics(0, 0)
+    screen := metrics.wa
+    Check(checks, screen.r > screen.l && screen.b > screen.t && screen.sr > screen.sl && screen.sb > screen.st
+        && metrics.scale >= 0.75 && metrics.scale <= 4.0, "Display metrics and effective DPI")
+    Check(checks, ClampDockScale(0.4) = 0.75 && ClampDockScale(6) = 4 && ClampDockScale(1.23456) = 1.2346,
+        "Dock scale bounds and precision")
+    changed := screen.Clone()
+    changed.b -= 1
+    moved := screen.Clone()
+    moved.sl -= 1
+    Check(checks, DisplayAreasEqual(screen, screen.Clone()) && !DisplayAreasEqual(screen, changed)
+        && !DisplayAreasEqual(screen, moved) && !DisplayAreasEqual(screen, 0), "Work and monitor bounds comparison")
+    cramped := ComputeFitScale(2, {l: 0, t: 0, r: 1280, b: 720}, "left", 7)
+    Check(checks, ComputeFitScale(2, {l: 0, t: 0, r: 2880, b: 1800}, "left", 7) = 2
+        && ComputeFitScale(1.25, {l: 0, t: 0, r: 1920, b: 1080}, "right", 7) = 1.25
+        && cramped >= 0.5 && cramped < 2, "Dock fits large and cramped displays")
     nodeExe := FileExist("C:\Program Files\nodejs\node.exe") ? '"C:\Program Files\nodejs\node.exe"' : "node.exe"
     pid := RunHiddenNoWindow(nodeExe ' -e "process.exit(0)"', A_ScriptDir)
     Check(checks, Type(pid) = "Integer" && pid > 0, "hidden process returns a positive PID")
@@ -3428,7 +5007,7 @@ RunSelfTest() {
         "two 8 ms drag steps match one 16 ms step")
     apps := LoadApps(A_ScriptDir "\apps.ini")
     expected := ["ChatGPT", "Codex", "Gemini", "Antigravity", "Claude", "Qoder CN", "Doubao"]
-    Check(checks, apps.Length = expected.Length, "load exactly seven apps")
+    Check(checks, apps.Length = expected.Length, "load all seven apps")
     for idx, app in apps {
         Check(checks, idx <= expected.Length && app.name == expected[idx]
             && app.match_exes.Length && app.match_exes[1] != "" && app.launch != "",
@@ -3662,9 +5241,9 @@ TestDockGlass(checks, apps) {
     iconFiles := 0
     for app in apps
         iconFiles += app.icon != "" && !!FileExist(app.icon)
-    Check(checks, apps.Length = 7 && iconFiles = 7, "all seven native icon files exist")
+    Check(checks, apps.Length = 7 && iconFiles = apps.Length, "all native icon files exist")
 
-    quotaFile := A_Temp "\ai-dock-quota-" DllCall("GetCurrentProcessId", "UInt") ".ini"
+    quotaFile := A_Temp "\ai-dock-quota-" DllCall("GetCurrentProcessId", "UInt") ".tmp"
     fixture := "[Meta]`nupdated_at=10:30`n"
     for name in ["Codex", "Antigravity", "Qoder CN"]
         fixture .= "[" name "]`nok=1`nstale=1`npct=25`nshort=25%`nreset=Resets 12:30`nheader=" name
@@ -3695,7 +5274,8 @@ TestDockGlass(checks, apps) {
     Check(checks, RingColor(2, 80) = 0xCCBFDBFE, "inner ring cool blue")
     Check(checks, RingColor(1, 10) = 0xF2F87171, "low quota coral")
     fullRect := {x: 100, y: 200, w: 300, h: 200}
-    startPositions := Map("left", [80, 210], "right", [150, 210], "top", [115, 180], "bottom", [115, 240])
+    startPositions := Map("left", [72, 266, 120, 68], "right", [308, 266, 120, 68],
+        "top", [208, 172, 84, 120], "bottom", [208, 308, 84, 120])
     for edge in ["left", "right", "top", "bottom"] {
         settled := ComputePopoverAnimatedRect(edge, fullRect, 2, 1)
         Check(checks, settled.x = fullRect.x && settled.y = fullRect.y
@@ -3703,9 +5283,10 @@ TestDockGlass(checks, apps) {
         initial := ComputePopoverAnimatedRect(edge, fullRect, 2, 0)
         expected := startPositions[edge]
         Check(checks, initial.x = expected[1] && initial.y = expected[2]
-            && initial.w = 270 && initial.h = 180, "popover initial geometry " edge)
+            && initial.w = expected[3] && initial.h = expected[4], "popover initial geometry " edge)
         overshoot := ComputePopoverAnimatedRect(edge, fullRect, 2, 1.04)
-        Check(checks, overshoot.w = 301 && overshoot.h = 201, "popover overshoot geometry " edge)
+        side := edge = "left" || edge = "right"
+        Check(checks, overshoot.w = (side ? 307 : 309) && overshoot.h = (side ? 205 : 203), "popover overshoot geometry " edge)
         upper := edge = "right" || edge = "bottom"
         d := ComputeDockedRect(edge, true, wa, 1, apps.Length)
         d.x := d.y := upper ? -1000 : 4000
@@ -3739,6 +5320,8 @@ TestDockGlass(checks, apps) {
     animRect := ComputePopoverAnimatedRect("left", fullRect, 1, 0.5)
     popFrame := {rect: animRect, full: fullRect, scale: 1, quota: quotas["Qoder CN"]}
     Check(checks, DrawDockDib(popFrame.rect, PaintQuotaPopover.Bind(popFrame)), "off-screen quota popover with ring legend")
+    popFrame.glowMs := 800
+    Check(checks, DrawDockDib(popFrame.rect, PaintQuotaPopover.Bind(popFrame)), "Quota popover border glow")
     fullRect := {x: 0, y: 0, w: 164, h: 40}
     animRect := ComputePopoverAnimatedRect("bottom", fullRect, 1, 0.5)
     for status in ["active", "running", "idle"] {
@@ -3748,11 +5331,25 @@ TestDockGlass(checks, apps) {
     popGdiAfter := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     Check(checks, popGdiBefore = popGdiAfter, "animated popover frames release all GDI handles before=" popGdiBefore " after=" popGdiAfter)
 
+    TestMemoryGlass(checks, apps.Length, wa, process)
     TestContextGlass(checks, apps.Length, wa, quotas, process)
     TestIconBreath(checks)
     TestMagnificationGlass(checks, apps, wa, quotas, process)
+    TestBorderGlow(checks, process)
+    TestUnfoldingGlass(checks, process)
+    TestIndicatorSpringAndDepth(checks, apps, wa, quotas, process)
 
-
+    errLog := A_Temp "\ai-dock-errlog-" DllCall("GetCurrentProcessId") ".log"
+    try {
+        ret := HandleDockError(Error("silent guard"), "Return", errLog)
+        Check(checks, ret = 1 && FileExist(errLog)
+            && InStr(FileRead(errLog, "UTF-8"), "silent guard")
+            && InStr(FileRead(errLog, "UTF-8"), "Return"),
+            "OnError logs silently and suppresses modal dialogs")
+    } finally {
+        if FileExist(errLog)
+            FileDelete(errLog)
+    }
     cacheGdiBefore := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     bakedIcons := LoadDockIcons(apps, 60)
     bmp := 0
@@ -3788,8 +5385,8 @@ TestDockGlass(checks, apps) {
         loaded := 0
         for bitmap in icons
             loaded += !!bitmap
-        Check(checks, icons.Length = 7 && loaded = 7, "all seven native icon bitmaps load")
-        windows := [1, 0, 1, 0, 0, 1, 0]
+        Check(checks, icons.Length = apps.Length && loaded = apps.Length, "all native icon bitmaps load")
+        windows := [1, 0, 1, 0, 0, 1, 0, 0]
         for variant in [["left", true], ["top", true], ["right", false]] {
             full := ComputeDockedRect(variant[1], true, wa, 1, apps.Length)
             rect := ComputeDockedRect(variant[1], variant[2], wa, 1, apps.Length)
@@ -3812,7 +5409,105 @@ TestDockGlass(checks, apps) {
         remaining += !!bitmap
     Check(checks, remaining = 0, "native icon bitmaps are disposed")
     gdiAfter := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-    Check(checks, gdiBefore = gdiAfter, "off-screen frames release all GDI handles")
+    Check(checks, gdiBefore = gdiAfter, "off-screen frames release all GDI handles before=" gdiBefore " after=" gdiAfter)
+}
+
+TestMemoryGlass(checks, count, wa, process) {
+    GdiCount() => DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
+    Separate(a, b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+    before := GdiCount()
+    path := A_Temp "\ai-dock-memory-" DllCall("GetCurrentProcessId", "UInt") "-" A_TickCount ".ini"
+    title := Chr(0x4EA4) Chr(0x63A5), nextText := Chr(0x1F680) " test"
+    try {
+        FileAppend("[Meta]`nok=1`nupdated_at=12:34`npending=4`nrunning=2`nfailed=1`nhandoffs=7`nprojects=9"
+            . "`nlatest_title=" title "`nlatest_author=Codex`nlatest_status=open`nlatest_next=" nextText
+            . "`nlatest_job_title=Build`nlatest_job_target=Codex`nlatest_job_status=running`n", path, "UTF-8-RAW")
+        mem := LoadMemoryCache(path)
+        Check(checks, mem.ok && mem.updatedAt = "12:34" && mem.pending = 4 && mem.running = 2 && mem.failed = 1
+            && mem.handoffs = 7 && mem.projects = 9 && mem.latestTitle == title && mem.latestAuthor = "Codex"
+            && mem.latestStatus = "open" && mem.latestNext == nextText && mem.latestJobTitle = "Build"
+            && mem.latestJobTarget = "Codex" && mem.latestJobStatus = "running", "Memory cache UTF-8 fields")
+        FileAppend("pending=invalid`nfailed=-1`nrunning=1.5`n", path, "UTF-8-RAW")
+        bad := LoadMemoryCache(path)
+        Check(checks, !bad.pending && !bad.failed && !bad.running && MemoryStatusState(bad).key = "idle"
+            && MemoryCacheText("`n" title Chr(1) "`t  x") == title " x"
+            && MemoryCacheText(nextText, "", 1) == Chr(0x1F680) "...", "Memory cache cleanup and numeric defaults")
+    } finally {
+        if FileExist(path)
+            FileDelete(path)
+    }
+    empty := LoadMemoryCache(path)
+    status := mem.Clone()
+    for key in ["running", "failed", "pending"] {
+        Check(checks, MemoryStatusState(status).key = key, "Memory priority " key)
+        status.%key% := 0
+    }
+    Check(checks, MemoryStatusState(empty).key = "offline", "Memory missing cache offline")
+    probe := {base: AIDock.Prototype, scale: 1, wa: wa, memCacheMtime: "test"}
+    probe.memIcon := probe.LoadMemoryIcon()
+    try {
+        Check(checks, !!FileExist(A_ScriptDir "\icons\memory-hub.png") && !!probe.memIcon, "Memory PNG loaded")
+        for edge in ["left", "right", "top", "bottom"] {
+            dock := ComputeDockedRect(edge, true, wa, 1, count)
+            for direction in [0, -1, 1] {
+                if direction {
+                    if dock.vertical
+                        dock.y := direction < 0 ? wa.t + 10 : wa.b - 10 - dock.h
+                    else
+                        dock.x := direction < 0 ? wa.l + 10 : wa.r - 10 - dock.w
+                }
+                ctx := ComputeIslandRect(edge, dock, wa, 1)
+                r := ComputeMemoryIslandRect(edge, dock, wa, 1, ctx)
+                Check(checks, Separate(r, dock) && Separate(r, ctx) && Separate(ctx, dock)
+                    && r.flipped = (direction >= 0) && ctx.flipped = (direction > 0)
+                    && r.w = (dock.vertical ? dock.w : 96) && r.h = (dock.vertical ? 84 : dock.h)
+                    && r.x >= wa.l + 10 && r.y >= wa.t + 10 && r.x + r.w <= wa.r - 10 && r.y + r.h <= wa.b - 10,
+                    "Memory geometry " edge " " direction)
+            }
+            compact := {l: 0, t: 0, r: 790, b: 790}
+            centered := ComputeDockedRect(edge, true, compact, 1, count)
+            near := ComputeIslandRect(edge, centered, compact, 1)
+            far := ComputeMemoryIslandRect(edge, centered, compact, 1, near)
+            Check(checks, near.flipped && !far.flipped && Separate(far, near) && Separate(far, centered),
+                "Memory compact work area " edge)
+            if edge != "left" && edge != "top"
+                continue
+            probe.edge := edge, probe.memIslandRect := r
+            for data in [empty, mem] {
+                probe.memoryCache := data
+                snap := probe.BuildPopoverSnapshot(-3)
+                pop := snap.fullRect
+                snap.full := snap.rect := pop, snap.glowMs := 800, snap.glowStrength := 1, snap.neonPct := 75
+                Check(checks, pop.w = 316 && pop.h = (data.ok ? 196 : 174)
+                    && DrawDockDib(pop, PaintQuotaPopover.Bind(snap)), "Memory popover glow " edge " " data.ok)
+                frame := {rect: r, memory: data, scale: 1, hover: true, icon: data.ok ? probe.memIcon : 0, surfaceDepth: 0}
+                liquid := sculpted := lit := 0
+                try {
+                    liquid := RenderToCachedBitmap(r.w, r.h, PaintMemoryIsland.Bind(frame))
+                    frame.surfaceDepth := 1
+                    sculpted := RenderToCachedBitmap(r.w, r.h, PaintMemoryIsland.Bind(frame))
+                    frame.glowMs := 800, frame.pointerLocal := {x: r.w // 2, y: 1}
+                    lit := RenderToCachedBitmap(r.w, r.h, PaintMemoryIsland.Bind(frame))
+                    x := r.w // 2
+                    Check(checks, TestPixelArgb(liquid, x, 3) != TestPixelArgb(sculpted, x, 3)
+                        && TestPixelArgb(sculpted, x, 1) != TestPixelArgb(lit, x, 1), "Memory island depth and glow " edge " " data.ok)
+                    pixel := TestPixelArgb(liquid, x - 17, r.h - 17)
+                    if data.ok
+                        Check(checks, pixel != offlinePixel, "Memory status dot " edge)
+                    else
+                        offlinePixel := pixel
+                } finally {
+                    DisposeCachedBitmap(&liquid)
+                    DisposeCachedBitmap(&sculpted)
+                    DisposeCachedBitmap(&lit)
+                }
+            }
+        }
+    } finally {
+        probe.DisposeMemoryIcon()
+    }
+    delta := GdiCount() - before
+    Check(checks, !probe.memIcon && delta = 0, "Memory graphics GDI delta " delta)
 }
 
 TestIconBreath(checks) {
@@ -3865,7 +5560,181 @@ TestLiveIconBreath(checks, probe, process) {
     }
 }
 
+TestPixelAlpha(bmp, x, y) => TestPixelArgb(bmp, x, y) >> 24
+
+TestPixelArgb(bmp, x, y) {
+    pixel := 0
+    Gp("BitmapGetPixel", "Ptr", bmp, "Int", x, "Int", y, "UInt*", &pixel)
+    return pixel
+}
+
+TestBorderGlow(checks, process) {
+    GdiCount() => DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
+    bounds := {x: 4, y: 4, w: 216, h: 76}
+    before := GdiCount()
+    path := CreateRoundedRectPath(4, 4, 216, 76, 18)
+    bmp := 0
+    try {
+        radial := (g) => PaintRadialBorderStroke(g, path, 60, 4, 40, 3, 0xFFFFFFFF)
+        baseline := GdiCount()
+        Loop 12 {
+            bmp := RenderToCachedBitmap(224, 84, radial)
+            peak := TestPixelAlpha(bmp, 60, 4), far := TestPixelAlpha(bmp, 160, 4)
+            DisposeCachedBitmap(&bmp)
+        }
+        delta := GdiCount() - baseline
+        Check(checks, peak > 180 && !far && !delta, "Radial border localized peak=" peak " far=" far " GDI delta " delta)
+        samples := []
+        for entry in [[-1, 1, 0], [0, 0, 0], [0, 1, 0], [0, 1, {x: 60, y: 4}],
+            [0, 1, {x: -500, y: 4}], [2600, 1, 0]] {
+            painter := PaintGlassBorderEffects.Bind(, path, bounds, entry[1], 1, entry[2], entry[3])
+            bmp := RenderToCachedBitmap(224, 84, painter)
+            samples.Push(TestPixelAlpha(bmp, 60, 4))
+            DisposeCachedBitmap(&bmp)
+        }
+        Check(checks, !samples[1] && !samples[2] && samples[3] > 0 && samples[4] > samples[3]
+            && samples[5] = samples[3] && samples[6] > samples[3], "Border glow gates, breath and pointer reveal")
+        for item in [["dock", 0, 0x38BDF8, 0x818CF8, 0.34], ["dock", "low", 0xFB7185, 0xF87171, 0.42],
+            ["context", 0, 0x34D399, 0x2DD4BF, 0.45], ["context", 1, 0xFBBF24, 0xFB923C, 0.45],
+            ["context", 2, 0xF87171, 0xFB7185, 0.45], ["quota", "low", 0xF87171, 0xFB7185, 0.44],
+            ["quota", "active", 0x34D399, 0x2DD4BF, 0.42], ["quota", "normal", 0x38BDF8, 0x60A5FA, 0.42],
+            ["panel", 0, 0x818CF8, 0xC084FC, 0.38]] {
+            pal := SurfaceGlowPalette(item[1], item[2])
+            Check(checks, pal.primary = item[3] && pal.secondary = item[4] && pal.tint = item[5],
+                "Neon palette " item[1] " " item[2])
+        }
+        colors := []
+        for neon in [-1, 0, 1, 2] {
+            painter := PaintGlassBorderEffects.Bind(, path, bounds, 0, 1, 1, 0, 0xFF0000, 0.2, neon, 0x0000FF)
+            bmp := RenderToCachedBitmap(224, 84, painter)
+            colors.Push([TestPixelArgb(bmp, 4, 42), TestPixelArgb(bmp, 220, 42)])
+            DisposeCachedBitmap(&bmp)
+        }
+        left := colors[3][1], right := colors[3][2]
+        Check(checks, (left & 255) > ((left >> 16) & 255) && (right & 255) < ((right >> 16) & 255)
+            && (left >> 24) > (colors[2][1] >> 24) && colors[1][1] = colors[2][1] && colors[4][2] = right,
+            "Opposite neon glints, intensity and vividness clamps")
+    } finally {
+        DisposeCachedBitmap(&bmp)
+        Gp("DeletePath", "Ptr", path)
+    }
+    delta := GdiCount() - before
+    Check(checks, !delta, "Border glow GDI delta " delta)
+}
+
+TestUnfoldingGlass(checks, process) {
+    GdiCount() => DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
+    before := GdiCount()
+    surface := LayeredSurface(), cache := LayeredSurface(), bmp := 0
+    hidden := Gui("-Caption +ToolWindow +E0x80000 +E0x08000000")
+    try {
+        full := {x: 100, y: 100, w: 320, h: 200}
+        anchor := {x: 100, y: 10, w: 300, h: 64}
+        surface.Preallocate(full.w, full.h)
+        paint := (g) => GlassShape(g, 140, 80, 40, 40, 0, 0xFFFFFFFF)
+        cached := cache.RenderToSelf(full.w, full.h, paint)
+        sourceDib := cache.dib, dib := surface.dib, baseline := GdiCount()
+        bmp := RenderToCachedBitmap(full.w, full.h, paint)
+        pal := SurfaceGlowPalette("panel")
+        fastStable := cached = cache.image && cache.lastBmp = cached
+        for rect in [full, {x: 0, y: 0, w: 160, h: 100}] {
+            surface.PresentCachedGlow(cache, rect, 1, 0, 65, 65, 0, 14, pal, 1, hidden.Hwnd)
+            fastStable := fastStable && TestPixelArgb(surface.image, rect.w // 2, rect.h // 2) = 0xFFFFFFFF
+                && !surface.lastBmp && GdiCount() = baseline
+        }
+        stable := true
+        for kind in ["settings", "popover"] {
+            for edge in ["top", "bottom", "left", "right"] {
+                for t in [0, 0.1, 0.25, 0.5, 0.75, 1, 1.08, 0.25, 0] {
+                    cur := kind = "settings" ? ComputeSettingsAnimatedRect(full, 1, t, anchor, edge)
+                        : ComputePopoverAnimatedRect(edge, full, 1, t)
+                    glow := t > 0.06 ? 100 : 0
+                    painter := PaintUnfoldingGlass.Bind(bmp, cur, full, 1, t, 0, glow, 100, 0,
+                        14, 0xFF000000, 0xFF000000, 0x36FFFFFF, glow ? SurfaceGlowPalette("panel") : 0, 1)
+                    surface.PresentPainted(cur, painter, hidden.Hwnd, 1, t != 1)
+                    stable := stable && surface.dib = dib && GdiCount() = baseline
+                    cx := cur.w // 2, cy := cur.h // 2
+                    if t = 0.1 || t = 0.25 || t = 0.5 {
+                        center := TestPixelArgb(surface.image, cx, cy) & 255
+                        stable := stable && (t = 0.1 ? center = 0 : t = 0.25 ? center > 30 && center < 80
+                            : center > 140 && (TestPixelArgb(surface.image, cx + 16, cy) & 255) = center
+                                && (TestPixelArgb(surface.image, cx, cy + 16) & 255) = center)
+                    }
+                    surface.PresentUnfolding(cache, cur, full, 1, t, 0, glow, 100, 0, 14,
+                        0xFF000000, 0xFF000000, 0x36FFFFFF, pal, 1, hidden.Hwnd)
+                    center := TestPixelArgb(surface.image, cx, cy) & 255
+                    expected := Round(255 * Min(1, Max(0, (t - 0.14) / 0.55)))
+                    fastStable := fastStable && surface.dib = dib && cache.dib = sourceDib && cache.image = cached
+                        && GdiCount() = baseline && Abs(center - expected) <= 1
+                        && (t < 0.25 || ((TestPixelArgb(surface.image, cx + 16, cy) & 255) = center
+                            && (TestPixelArgb(surface.image, cx, cy + 16) & 255) = center
+                            && !(TestPixelArgb(surface.image, cx + 22, cy) & 255)))
+                }
+            }
+        }
+        Check(checks, fastStable, "DIB cached glow and uniform centered 1:1 reveal through 1.08")
+        Check(checks, stable && surface.w = Ceil(320 * 1.12) && surface.h = Ceil(200 * 1.12)
+            && !DllCall("IsWindowVisible", "Ptr", hidden.Hwnd), "Unfolding uniform reveal and stable DIB through 1.08")
+    } finally {
+        DisposeCachedBitmap(&bmp)
+        cache.Dispose()
+        surface.Dispose()
+        hidden.Destroy()
+    }
+    delta := GdiCount() - before
+    Check(checks, !delta, "Unfolding glass GDI delta " delta)
+}
+
+TestLiquidRim(checks, edge, full, count, scale) {
+    vertical := full.vertical, near := edge = "left" || edge = "top"
+    span := vertical ? full.w : full.h
+    targets := NewMagState(count).scales
+    layout := ComputeMagLayout(edge, full, count, scale, targets)
+    cap := layout.capsule, items := layout.items
+    sample := items[4]
+    u := vertical ? sample.cy : sample.cx
+    radius := Round(26 * scale)
+    rest := CreateLiquidCapsulePath(0, 0, full.w, full.h, radius, edge, items, scale)
+    nRest := nWave := 0
+    try Gp("GetPointCount", "Ptr", rest, "Int*", &nRest)
+    finally Gp("DeletePath", "Ptr", rest)
+    Check(checks, nRest <= 20 && !EvalLiquidBulgeAt(u, items, vertical, scale, 15 * scale)
+        && !sample.rimBulge && Abs(sample.barAxis - (near ? span - 5.8 * scale : 5.8 * scale)) < 0.0001,
+        "Liquid rim rests flat " edge " scale=" scale)
+    targets[4] := 1.71
+    UpdateMagLayout(layout, full, scale, targets, 1.65, 0)
+    canvas := ComputeDockCanvasMetrics(edge, full, scale, 1.65, 0)
+    outer := near ? (vertical ? canvas.padL : canvas.padT) : (vertical ? canvas.padR : canvas.padB)
+    axis := vertical ? sample.cx : sample.cy
+    depth := near ? axis : span - axis
+    halo := (Round(27 * scale) + Round(5.5 * scale)) * sample.scale * 1.032
+    shadow := sample.rOuter * 1.032 + Round(7 * scale) + Round(3.5 * scale)
+    Check(checks, outer + depth > Max(halo, shadow), "Zero lift halo and shadow bounds " edge " scale=" scale)
+    targets[4] := 1.65
+    UpdateMagLayout(layout, full, scale, targets, 1.65, 22)
+    u := vertical ? sample.cy : sample.cx
+    peak := Min(15 * scale, sample.bulge * 0.46 + 4.2 * scale)
+    b := items.rimBounds
+    Eval(axis) => EvalLiquidBulgeAt(axis, items, vertical, scale, 15 * scale)
+    Check(checks, Abs(Eval(u) - peak) < 0.0001 && Abs(Eval(u - 58 * scale) - peak * Exp(-1)) < 0.0001
+        && !Eval(b.lo) && !Eval(b.hi) && sample.rimBulge = Eval(u) && items[3].rimBulge > 0
+        && Abs(sample.barAxis - (near ? span + peak - 5.8 * scale : 5.8 * scale - peak)) < 0.0001,
+        "Liquid Gaussian, adjacent shelf and tangent taper " edge " scale=" scale)
+    path := CreateLiquidCapsulePath(cap.x, cap.y, cap.w, cap.h, radius, edge, items, scale)
+    try {
+        Gp("GetPointCount", "Ptr", path, "Int*", &nWave)
+        box := Buffer(16)
+        Gp("GetPathWorldBounds", "Ptr", path, "Ptr", box, "Ptr", 0, "Ptr", 0)
+        cross := NumGet(box, vertical ? 0 : 4, "Float")
+        size := NumGet(box, vertical ? 8 : 12, "Float")
+        Check(checks, nWave >= nRest + 59 && Abs(size - span - peak) < 0.2 * scale
+            && Abs(near ? cross : cross + size - span) < 0.001, "Liquid path deforms only inner edge " edge " scale=" scale)
+    } finally Gp("DeletePath", "Ptr", path)
+}
+
 TestMagnificationGlass(checks, apps, wa, quotas, process) {
+    Check(checks, DockCardCenter(true, 1, 1).x = 49 && DockCardCenter(false, 1, 1).y = 41,
+        "Legacy card centers")
     peak := ComputeMagTargetScale(0, 0, 100)
     mid := ComputeMagTargetScale(50, 0, 100)
     Check(checks, peak = 1.44 && Abs(mid - 1.22) < 0.000001 && mid = ComputeMagTargetScale(-50, 0, 100)
@@ -3906,13 +5775,14 @@ TestMagnificationGlass(checks, apps, wa, quotas, process) {
             for scale in [1, 1.5, 2] {
                 full := ComputeDockedRect(edge, true, wa, scale, count)
                 canvas := ComputeDockCanvasMetrics(edge, full, scale)
+                TestLiquidRim(checks, edge, full, count, scale)
                 vertical := full.vertical
                 targets := NewMagState(count).scales
                 layout := ComputeMagLayout(edge, full, count, scale, targets)
                 cap := layout.capsule
                 identity := identity && !cap.x && !cap.y && cap.w = full.w && cap.h = full.h && !layout.totalExtra
                 for i, item in layout.items {
-                    base := DockCardCenter(vertical, i, scale)
+                    base := DockCardCenter(vertical, i, scale, edge)
                     identity := identity && item.cx = base.x && item.cy = base.y && !item.bulge
                 }
                 ; Include both end centers and the gaps between all slots.
@@ -3945,7 +5815,7 @@ TestMagnificationGlass(checks, apps, wa, quotas, process) {
             Check(checks, identity && lifts && spaced && hits && fits,
                 "wave " edge " identity=" identity " lift=" lifts " spacing=" spaced " hits=" hits " bounds=" fits)
             frame := {rect: full, full: full, canvas: canvas, magLayout: layout, apps: apps, icons: icons,
-                iconsBaked: true, windows: [1, 0, 1, 0, 0, 1, 1], scale: 2, quotas: quotas,
+                iconsBaked: true, windows: [1, 0, 1, 0, 0, 1, 1, 0], scale: 2, quotas: quotas,
                 expandT: 1, sticky: true, active: count, selection: count, highlight: count - 0.5,
                 hover: count - 1, snapHint: "", dragging: false}
             painter := PaintDockGlass.Bind(frame)
@@ -3965,18 +5835,47 @@ TestMagnificationGlass(checks, apps, wa, quotas, process) {
                 apps: apps, scale: 2, icons: icons, windows: frame.windows, quotas: quotas, quotaMtime: "",
                 targetApp: 0, activeApp: count, selection: count, highlightPos: count, lastFrame: "",
                 mag: NewMagState(count), magLayout: ComputeMagLayout(edge, full, count, 2), lastMagAt: 0,
-                magTargets: targets, magCanvas: canvas, magPainter: painter, magFrame: frame, iconBreathFade: 0.0, stretchedRect: {},
+                magTargets: targets, magCanvas: canvas, magPainter: painter, magFrame: frame, iconBreathFade: 0.0, borderGlowFade: 0.0, stretchedRect: {},
                 gui: testWindow, dockSurface: surface, dockCacheKey: "", dockCacheBmp: 0}
             try {
                 probe.RenderFrame(4)
                 cached := surface.lastBmp
+                ; Sample along and across the two pills at 200% DPI.
+                bars := probe.magLayout.items
+                activeBar := bars[count], runningBar := bars[1], idleBar := bars[2]
+                along := vertical ? 0 : 1, across := 1 - along
+                ax := Round(activeBar.dotX), ay := Round(activeBar.dotY)
+                rx := Round(runningBar.dotX), ry := Round(runningBar.dotY)
+                idleAlpha := TestPixelAlpha(cached, Round(idleBar.dotX), Round(idleBar.dotY))
+                Check(checks, TestPixelAlpha(cached, ax + 13 * along, ay + 13 * across) > 250
+                    && TestPixelAlpha(cached, ax + 5 * across, ay + 5 * along) < 250
+                    && TestPixelAlpha(cached, rx, ry) > idleAlpha
+                    && TestPixelAlpha(cached, rx + 13 * along, ry + 13 * across) < 250,
+                    "Active and running shelf bar pixels " edge)
+                probe.expandMotion := {to: 1}, probe.expandT := 0.25, probe.borderGlowFade := 0.3125
+                probe.winRect := InterpolateDockRect(ComputeDockedRect(edge, false, wa, 2, count), full, 0.25)
+                probe.RenderFrame(4, 250, full.x, full.y)
+                Check(checks, !surface.lastBmp && surface.lastW = probe.winRect.w && surface.lastH = probe.winRect.h
+                    && probe.dockCacheBmp = cached, "Dock glow at quarter expansion " edge)
+                probe.expandMotion := 0, probe.expandT := 1, probe.winRect := full
+                probe.borderGlowFade := 1.0
+                probe.RenderFrame(4, 500, full.x + 6, full.y + 50)
+                Check(checks, !surface.lastBmp && frame.glowMs = 500 && frame.glowStrength = 0.65
+                    && frame.pointerLocal.x = 6 && frame.pointerLocal.y = 50 && probe.dockCacheBmp = cached,
+                    "Dock glow preserves static cache " edge)
+                probe.borderGlowFade := 0.0
                 if edge = "left" || edge = "top"
                     TestLiveIconBreath(checks, probe, process)
-                center := DockCardCenter(vertical, 4, 2)
+                center := DockCardCenter(vertical, 4, 2, edge)
                 Loop 120
                     probe.UpdateMagnification(A_Index * 8, full.x + center.x, full.y + center.y)
                 if edge = "left" || edge = "top"
                     TestLiveIconBreath(checks, probe, process)
+                probe.borderGlowFade := 1.0
+                probe.RenderFrame(4, 1600, full.x + center.x, full.y + center.y)
+                Check(checks, frame.canvas = canvas && frame.glowMs = 1600 && frame.pointerLocal.x = center.x
+                    && frame.pointerLocal.y = center.y, "Magnified glow uses full rectangle coordinates " edge)
+                probe.borderGlowFade := 0.0
                 probe.RenderFrame(4)
                 probe.RenderFrame(4)
                 pop := probe.BuildPopoverSnapshot(4).fullRect
@@ -4002,8 +5901,129 @@ TestMagnificationGlass(checks, apps, wa, quotas, process) {
     Check(checks, before = after, "magnification GDI handles before=" before " after=" after)
 }
 
+TestDockAnimationOrder(checks) {
+    probe := {base: AIDock.Prototype, settings: DefaultSettings("top"), dockState: {expanded: true},
+        expandT: 0.3, expandMotion: 0, highlightMotion: 0, dragging: false, activeTelemetryApp: 1,
+        apps: [{name: "Codex", badge: "CX"}], contexts: Map(), emptyContext: EmptyContext(),
+        quotas: Map(), contextRevision: 0, quotaMtime: "", islandDisplay: 0,
+        islandT: 0, islandMotion: 0, islandRect: 0, memIslandT: 0, memIslandMotion: 0, memIslandRect: 0}
+    probe.UpdateIsland(100, 0, 0)
+    probe.UpdateMemoryIsland(100, 0, 0)
+    Check(checks, !probe.islandT && !probe.memIslandT && !probe.islandMotion && !probe.memIslandMotion,
+        "Dock order: both islands wait for main expansion")
+    probe.expandT := 0.7
+    probe.UpdateIsland(200, 0, 0)
+    probe.UpdateMemoryIsland(200, 0, 0)
+    Check(checks, probe.islandMotion && probe.islandMotion.to = 1 && probe.memIslandMotion && probe.memIslandMotion.to = 1,
+        "Dock order: both islands start opening")
+    probe.dockState.expanded := false
+    probe.expandT := 1
+    probe.islandMotion := probe.memIslandMotion := 0
+    for side in ["context", "memory"] {
+        probe.islandT := side = "context" ? 0.8 : 0.2
+        probe.memIslandT := side = "memory" ? 0.8 : 0.2
+        probe.AdvanceAnimations(300)
+        Check(checks, probe.expandT = 1 && !probe.expandMotion, "Dock order: main waits for " side " island")
+    }
+    probe.islandT := probe.memIslandT := 0.2
+    probe.AdvanceAnimations(400)
+    Check(checks, probe.expandMotion && probe.expandMotion.to = 0, "Dock order: main starts closing")
+    probe.AdvanceAnimations(400 + ComputeAnimDurations(probe.settings).collapseMs / 2)
+    Check(checks, probe.expandT < 1 && probe.expandT > 0, "Dock order: main contracts smoothly")
+}
+
+TestTelemetryGlow(checks, wa, ctx, q, process) {
+    before := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
+    full := ComputeDockedRect("top", true, wa, 1, 7)
+    ; Only expose hidden handles to the painters. The probe cannot show a window.
+    island := Gui("-Caption +ToolWindow +E0x80000 +E0x08000000")
+    pop := Gui("-Caption +ToolWindow +E0x80000 +E0x08000000")
+    memory := Gui("-Caption +ToolWindow +E0x80000 +E0x08000000")
+    probe := {base: AIDock.Prototype, edge: "top", scale: 1, settings: DefaultSettings("top"), wa: wa,
+        fullRect: full, dockState: {expanded: true}, expandT: 1, expandMotion: 0, dragging: false, snapMotion: 0,
+        mag: {active: false}, activeTelemetryApp: 1, apps: [{name: "Codex", badge: "CX"}],
+        contexts: Map("Codex", ctx), contextRevision: 0, emptyContext: EmptyContext(), quotas: Map("Codex", q),
+        memIslandGui: {Hwnd: memory.Hwnd}, memIslandSurface: LayeredSurface(), memIslandT: 1, memIslandMotion: 0,
+        memIslandRect: ComputeMemoryIslandRect("top", full, wa, 1), memIslandCacheKey: "", memIslandCacheBmp: 0,
+        memIslandDrawKey: "", memIslandPresentedKey: "", memoryCache: EmptyMemoryCache(), memCacheMtime: "", memIcon: 0,
+        quotaMtime: "", islandT: 1, islandMotion: 0, islandDisplay: 0, islandRect: ComputeIslandRect("top", full, wa, 1),
+        islandSurface: LayeredSurface(), islandGui: {Hwnd: island.Hwnd}, islandDrawKey: "", islandPresentedKey: "",
+        islandCacheKey: "", islandCacheBmp: 0, pillCacheBmp: 0, popT: 1, popMotion: 0, popHover: -2, popVisible: true,
+        popSurface: LayeredSurface(), popGui: {Hwnd: pop.Hwnd}, popCacheBmp: 0, popCacheKey: "", popKey: ""}
+    try {
+        probe.popDisplay := probe.BuildPopoverSnapshot(-2)
+        for percent in [0, 65, 100, 0] {
+            probe.settings.borderGlow := percent
+            now := A_Index * 100
+            probe.UpdateIsland(now, 0, 0)
+            probe.UpdateQuotaPopover(-2, now, 0, 0)
+            if A_Index = 1
+                islandBmp := probe.islandCacheBmp, popBmp := probe.popCacheBmp
+            Check(checks, islandBmp && popBmp && islandBmp = probe.islandCacheBmp && popBmp = probe.popCacheBmp
+                && probe.islandSurface.lastBmp = (percent ? 0 : islandBmp) && probe.popSurface.lastBmp = (percent ? 0 : popBmp),
+                "Island and popover composite reuse at " percent "%")
+        }
+        probe.settings.borderGlow := 100
+        for stamp in [410, 418, 450] {
+            probe.UpdateIsland(stamp, 0, 0, stamp = 450)
+            probe.UpdateQuotaPopover(-2, stamp, 0, 0, stamp = 450)
+        }
+        Check(checks, probe.lastIslandGlowAt = 410 && probe.lastPopGlowAt = 410,
+            "Idle telemetry glow throttles and pauses during Settings motion")
+        probe.settings.glowNeon := 80
+        probe.UpdateIsland(451, 0, 0, true)
+        probe.UpdateQuotaPopover(-2, 451, 0, 0, true)
+        Check(checks, probe.lastIslandGlowAt = 451 && probe.lastPopGlowAt = 451,
+            "Neon changes bypass idle telemetry throttle")
+        probe.islandMotion := {from: 0.25, to: 1, start: 500}
+        probe.popMotion := {from: 0.25, to: 1, start: 500}
+        probe.UpdateIsland(500, 0, 0)
+        probe.UpdateQuotaPopover(-2, 500, 0, 0)
+        px := probe.popSurface.lastW // 2
+        lit := TestPixelArgb(probe.popSurface.image, px, 1)
+        Check(checks, probe.islandT = 0.25 && probe.popT = 0.25 && !probe.islandSurface.lastBmp
+            && !probe.popSurface.lastBmp && probe.islandCacheBmp = islandBmp && probe.popCacheBmp = popBmp,
+            "Island and popover glow at quarter expansion")
+        probe.settings.borderGlow := 0
+        probe.UpdateQuotaPopover(-2, 500, 0, 0)
+        Check(checks, lit != TestPixelArgb(probe.popSurface.image, px, 1), "Popover live rim during reveal")
+        probe.popHover := -3, probe.popT := 1, probe.popMotion := 0
+        probe.popDisplay := probe.BuildPopoverSnapshot(-3)
+        for percent in [0, 75, 0] {
+            probe.settings.borderGlow := percent
+            now := 600 + A_Index * 100
+            r := probe.memIslandRect
+            hovered := probe.UpdateMemoryIsland(now, r.x + 35, r.y + 35)
+            probe.UpdateQuotaPopover(-3, now, r.x + 35, r.y + 35)
+            if A_Index = 1
+                memBmp := probe.memIslandCacheBmp, popBmp := probe.popCacheBmp
+            Check(checks, hovered && memBmp && popBmp && memBmp = probe.memIslandCacheBmp && popBmp = probe.popCacheBmp
+                && probe.memIslandSurface.lastBmp = (percent ? 0 : memBmp) && probe.popSurface.lastBmp = (percent ? 0 : popBmp)
+                && !DllCall("IsWindowVisible", "Ptr", memory.Hwnd) && !DllCall("IsWindowVisible", "Ptr", pop.Hwnd),
+                "Memory hover and hidden composite reuse at " percent "%")
+        }
+        probe.memoryCache := EmptyMemoryCache(), probe.memoryCache.running := 1
+        probe.memoryCache.latestJobTitle := "Test", probe.memCacheMtime := "changed"
+        probe.UpdateMemoryIsland(1100, 0, 0)
+        probe.UpdateQuotaPopover(-3, 1100, 0, 0)
+        Check(checks, probe.popDisplay.fullRect.h = 196 && probe.popDisplay.activeStatus = "running"
+            && probe.popCache.h = 196, "Memory live dispatch resizes preview")
+    } finally {
+        probe.ReleaseTelemetryCaches()
+        probe.ReleasePopCache()
+        probe.memIslandSurface.Dispose()
+        memory.Destroy()
+        probe.islandSurface.Dispose()
+        probe.popSurface.Dispose()
+        island.Destroy()
+        pop.Destroy()
+    }
+    delta := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt") - before
+    Check(checks, !delta, "Telemetry composite GDI delta " delta)
+}
+
 TestContextGlass(checks, appCount, wa, quotas, process) {
-    path := A_Temp "\ai-dock-context-" DllCall("GetCurrentProcessId", "UInt") ".ini"
+    path := A_Temp "\ai-dock-context-" DllCall("GetCurrentProcessId", "UInt") ".tmp"
     detail := "Cached 100k " Chr(183) " Out 950"
     fixture := ""
     for name in ["Codex", "Antigravity", "Qoder CN", "ChatGPT"] {
@@ -4263,6 +6283,8 @@ TestContextGlass(checks, appCount, wa, quotas, process) {
         rect := ComputeIslandRect(edge, ComputeDockedRect(edge, true, wa, 1, appCount), wa, 1)
         frame := {rect: rect, scale: 1, context: ctx, quota: q, badge: "CX", hover: edge = "left"}
         Check(checks, DrawDockDib(rect, PaintContextIsland.Bind(frame)), "off-screen context island " edge)
+        frame.glowMs := 2200, frame.pointerLocal := {x: 12, y: 3}
+        Check(checks, DrawDockDib(rect, PaintContextIsland.Bind(frame)), "Island border glow " edge)
         frame.context := EmptyContext()
         Check(checks, DrawDockDib(rect, PaintContextIsland.Bind(frame)), "off-screen quota-only island " edge)
     }
@@ -4272,6 +6294,9 @@ TestContextGlass(checks, appCount, wa, quotas, process) {
     pop := {x: 0, y: 0, w: 316, h: 248}
     frame := {rect: pop, full: pop, scale: 1, name: "Codex", contextDetail: ctx, quota: q}
     Check(checks, DrawDockDib(pop, PaintQuotaPopover.Bind(frame)), "off-screen context popover")
+    frame.glowMs := 2000, frame.pointerLocal := {x: 20, y: 4}
+    Check(checks, DrawDockDib(pop, PaintQuotaPopover.Bind(frame)), "Context popover border glow")
+    TestTelemetryGlow(checks, wa, ctx, q, process)
 
     surface := LayeredSurface()
     testWindow := Gui("-Caption +ToolWindow +E0x80000 +E0x08000000")
@@ -4300,6 +6325,125 @@ TestContextGlass(checks, appCount, wa, quotas, process) {
         "layered disposal clears presentation state")
     after := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     Check(checks, before = after, "context rendering releases every GDI handle")
+}
+
+TestIndicatorSpringAndDepth(checks, apps, wa, quotas, process) {
+    GdiCount() => DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
+    ind := NewIndicatorState(3)
+    wins := [1, 1, 0]
+    SyncIndicatorState(ind, 1, wins)
+    Check(checks, ind.initialized && !ind.active && ind.vis[1] = 1 && ind.focus[1] = 1
+        && ind.vis[2] = 1 && ind.focus[2] = 0 && ind.vis[3] = 0 && ind.focus[3] = 0,
+        "Indicator state syncs initial running and focus slots")
+
+    maxFocus2 := -9.0, minFocus1 := 9.0
+    Loop 120 {
+        StepIndicatorState(ind, 2, wins, 8, 40)
+        maxFocus2 := Max(maxFocus2, ind.focus[2])
+        minFocus1 := Min(minFocus1, ind.focus[1])
+    }
+    Check(checks, maxFocus2 > 1.08 && minFocus1 < -0.05 && !ind.active
+        && ind.focus[2] = 1 && ind.focus[1] = 0 && !ind.focusVel[1] && !ind.focusVel[2],
+        "Indicator focus transition overshoots, undershoots and settles")
+
+    wins[3] := 1
+    maxVis3 := 0.0
+    Loop 120 {
+        StepIndicatorState(ind, 2, wins, 8, 40)
+        maxVis3 := Max(maxVis3, ind.vis[3])
+    }
+    Check(checks, maxVis3 > 1.08 && !ind.active && ind.vis[3] = 1, "Indicator open overshoots and settles")
+    wins[3] := 0
+    Loop 120
+        StepIndicatorState(ind, 2, wins, 8, 40)
+    Check(checks, !ind.active && ind.vis[3] = 0 && !ind.visVel[3], "Indicator close settles at zero")
+
+    peaks := []
+    for bounce in [0, 40, 100] {
+        probe := NewIndicatorState(1)
+        SyncIndicatorState(probe, 0, [1])
+        pk := 0.0
+        Loop 80 {
+            StepIndicatorState(probe, 1, [1], 8, bounce)
+            pk := Max(pk, probe.focus[1])
+        }
+        peaks.Push(pk)
+    }
+    Check(checks, peaks[1] > 1.04 && peaks[2] > peaks[1] && peaks[3] > peaks[2],
+        "Indicator spring guarantees rebound even at 0% and scales with bounce")
+
+    before := GdiCount()
+    ctx := {ok: true, hasTokens: true, tokens: 260000, window: 475000, pct: 55, tier: 2,
+        short: "260k", windowShort: "475k", model: "TestModel", detail: "Cached 100k", updatedAt: "10:30"}
+    q := quotas["Codex"]
+    icons := LoadDockIcons(apps, 60)
+    try {
+        full := ComputeDockedRect("top", true, wa, 2, apps.Length)
+        dock0 := {edge: "top", rect: full, full: full, apps: apps, icons: icons, iconsBaked: true,
+            windows: [1, 0, 1, 0, 0, 1, 0, 0], scale: 2, quotas: quotas, glassOpacity: 88,
+            surfaceDepth: 0, expandT: 1.0, sticky: true, active: 1, selection: 1, highlight: 1, hover: 0, snapHint: "", dragging: false}
+        dock1 := dock0.Clone(), dock1.surfaceDepth := 1
+        b0 := RenderToCachedBitmap(full.w, full.h, PaintDockGlass.Bind(dock0))
+        b1 := RenderToCachedBitmap(full.w, full.h, PaintDockGlass.Bind(dock1))
+        try Check(checks, TestPixelArgb(b0, full.w // 2, 4) != TestPixelArgb(b1, full.w // 2, 4)
+            && TestPixelArgb(b0, full.w // 2, full.h - 4) != TestPixelArgb(b1, full.w // 2, full.h - 4),
+            "Dock Liquid vs Sculpted depth rendering differs")
+        finally {
+            DisposeCachedBitmap(&b0)
+            DisposeCachedBitmap(&b1)
+        }
+
+        pillRect := ComputeDockedRect("top", false, wa, 2, apps.Length, true)
+        p0 := {rect: pillRect, scale: 2, sticky: false, edge: "top", hasTelemetry: true,
+            surfaceDepth: 0, context: ctx, quota: q}
+        p1 := p0.Clone(), p1.surfaceDepth := 1
+        b0 := RenderToCachedBitmap(pillRect.w, pillRect.h, PaintCollapsedPill.Bind(p0))
+        b1 := RenderToCachedBitmap(pillRect.w, pillRect.h, PaintCollapsedPill.Bind(p1))
+        try Check(checks, TestPixelArgb(b0, pillRect.w // 2, 3) != TestPixelArgb(b1, pillRect.w // 2, 3),
+            "Collapsed pill Liquid vs Sculpted depth rendering differs")
+        finally {
+            DisposeCachedBitmap(&b0)
+            DisposeCachedBitmap(&b1)
+        }
+
+        islRect := ComputeIslandRect("top", ComputeDockedRect("top", true, wa, 1, apps.Length), wa, 1)
+        i0 := {rect: islRect, scale: 1, context: ctx, quota: q, badge: "CX", hover: false, surfaceDepth: 0}
+        i1 := i0.Clone(), i1.surfaceDepth := 1
+        b0 := RenderToCachedBitmap(islRect.w, islRect.h, PaintContextIsland.Bind(i0))
+        b1 := RenderToCachedBitmap(islRect.w, islRect.h, PaintContextIsland.Bind(i1))
+        try Check(checks, TestPixelArgb(b0, islRect.w // 2, 3) != TestPixelArgb(b1, islRect.w // 2, 3),
+            "Context island Liquid vs Sculpted depth rendering differs")
+        finally {
+            DisposeCachedBitmap(&b0)
+            DisposeCachedBitmap(&b1)
+        }
+
+        popRect := {x: 0, y: 0, w: 316, h: 248}
+        qp0 := {rect: popRect, full: popRect, scale: 1, name: "Codex", contextDetail: ctx, quota: q, surfaceDepth: 0}
+        qp1 := qp0.Clone(), qp1.surfaceDepth := 1
+        b0 := RenderToCachedBitmap(popRect.w, popRect.h, PaintQuotaPopover.Bind(qp0))
+        b1 := RenderToCachedBitmap(popRect.w, popRect.h, PaintQuotaPopover.Bind(qp1))
+        try Check(checks, TestPixelArgb(b0, popRect.w // 2, 3) != TestPixelArgb(b1, popRect.w // 2, 3),
+            "Context popover Liquid vs Sculpted depth rendering differs")
+        finally {
+            DisposeCachedBitmap(&b0)
+            DisposeCachedBitmap(&b1)
+        }
+
+        qpOnly0 := {rect: {x: 0, y: 0, w: 316, h: 166}, full: {x: 0, y: 0, w: 316, h: 166},
+            scale: 1, quota: q, surfaceDepth: 0}
+        qpOnly1 := qpOnly0.Clone(), qpOnly1.surfaceDepth := 1
+        b0 := RenderToCachedBitmap(316, 166, PaintQuotaPopover.Bind(qpOnly0))
+        b1 := RenderToCachedBitmap(316, 166, PaintQuotaPopover.Bind(qpOnly1))
+        try Check(checks, TestPixelArgb(b0, 158, 3) != TestPixelArgb(b1, 158, 3),
+            "Quota popover Liquid vs Sculpted depth rendering differs")
+        finally {
+            DisposeCachedBitmap(&b0)
+            DisposeCachedBitmap(&b1)
+        }
+    } finally DisposeDockIcons(icons)
+    delta := GdiCount() - before
+    Check(checks, delta = 0, "Indicator spring and depth rendering GDI delta " delta)
 }
 
 
