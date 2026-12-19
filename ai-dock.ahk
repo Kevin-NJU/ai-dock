@@ -12,10 +12,6 @@
 DirCreate(A_ScriptDir "\data")
 
 MAG_SPREAD_PX := 52.0
-BALANCE_GAP_PX := 12
-BALANCE_ROW_PX := 42
-BALANCE_GLOW_PAD_PX := 5
-GLOW_BLEED_PX := 8
 ; The rim breathes over 5.2 s and its sweep over 10.4 s, so an idle window does not need more than
 ; ten full repaints a second to look alive.
 GLOW_IDLE_MS := 100
@@ -23,7 +19,6 @@ FRAME_TARGET_MS := 16.667
 ROUTE_ROW_PX := 50
 ROUTE_TRACK_PAD_PX := 4
 ROUTE_TRACK_GAP_PX := 6
-TANGMAO_USD_PER_RMB := 10.0
 OnError(HandleDockError)
 EnablePerMonitorDpi()
 
@@ -292,28 +287,11 @@ LoadTangmaoCache(path) {
         updatedAt: entry.Get("updated_at", "")}
 }
 
-TangmaoBalanceText(t) {
-    if !IsObject(t) || !t.HasOwnProp("balance") || !IsNumber(t.balance)
-        return Chr(0x2014)
-    return "$" Format("{:.2f}", Number(t.balance))
-}
-
-TangmaoBalanceRmbText(t) {
-    if !IsObject(t) || !t.HasOwnProp("balance") || !IsNumber(t.balance)
-        return ""
-    return Chr(0xA5) Format("{:.2f}", Number(t.balance) / TANGMAO_USD_PER_RMB)
-}
-
 TangmaoSignature(t) {
     if !IsObject(t)
         return "none"
     return (t.ok ? "1" : "0") (t.stale ? "s" : "") "|" (IsNumber(t.balance) ? Round(t.balance, 4) : "") "|" t.unit
 }
-
-BalanceRowTop(lineCount) => 41 + BALANCE_GAP_PX
-
-; The deck stage divider sits at area.y - 2, so the glow bleed of the balance row must clear it.
-RouteExtraTop(lineCount) => BalanceRowTop(lineCount) + BALANCE_ROW_PX + BALANCE_GLOW_PAD_PX + GLOW_BLEED_PX + 6 - 40
 
 LoadContextCache(path) {
     contexts := Map()
@@ -615,24 +593,6 @@ PopoverPalette(frame) {
 PaintQuotaPopover(frame, g) {
     PaintQuotaPopoverStatic(frame, g)
     PaintGlassPopoverOverlay(frame, g)
-}
-
-PaintTangmaoBalanceRow(frame, g, y) {
-    S(px) => Round(px * frame.scale)
-    full := frame.HasOwnProp("full") ? frame.full : frame.rect
-    innerW := full.w - S(28)
-    depth := SurfaceDepthMode(frame)
-    t := frame.tangmao
-    ok := t.ok && IsNumber(t.balance)
-    dot := S(6.5)
-    valueX := S(14) + innerW - S(110)
-    PaintSculptedDot(g, S(14) + dot / 2, y + S(10), dot / 2, ok ? 0xFF34D399 : 0xFF64748B, frame.scale, depth)
-    GlassText(g, "TANGMAO Balance", S(26), y, innerW - S(112), S(20), S(12), 1, 0xFFF1F5F9)
-    GlassText(g, TangmaoBalanceText(t), valueX, y, S(110), S(20), S(12.5), 1,
-        ok ? 0xFFFFFFFF : 0xFF94A3B8, 2)
-    rmb := TangmaoBalanceRmbText(t)
-    if rmb != ""
-        GlassText(g, rmb, valueX, y + S(26), S(110), S(16), S(10.5), 0, 0xFF94A3B8, 2)
 }
 
 PaintQuotaPopoverStatic(frame, g) {
@@ -4198,7 +4158,7 @@ RenderGlassPreviewCrops(outDir, png) {
     crops := [
         ["ag-extract-2", "quota-extracted", 253, 244, 168, 174],
         ["ag-rest", "quota-two-layer", 131, 257, 178, 154],
-        ["codex-rest", "quota-rest", 132, 227, 176, 162],
+        ["codex-rest", "quota-rest", 124, 144, 176, 162],
         ["dock-hover-1", "dock-capsule-rim", 42, 124, 187, 107],
         ["popover-glow-200", "popover-rim", 0, 0, 115, 87]]
     for mode in ["r5-thin", "r5-clip", "r5-both", "r7-falloff"]
@@ -6161,7 +6121,6 @@ class AIDock {
     RouteUiFrame(disp) {
         return {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, quota: disp.quota,
             routeUi: disp.HasOwnProp("routeUi") ? disp.routeUi : false,
-            extraTop: disp.HasOwnProp("extraTop") ? disp.extraTop : 0,
             extraBottom: disp.HasOwnProp("extraBottom") ? disp.extraBottom : 0,
             surfaceDepth: this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0}
     }
@@ -6314,7 +6273,6 @@ class AIDock {
             previousLifts[liftKey] := liftState.val
         disp.deck.lifts := previousLifts
         hitFrame := {rect: r, full: r, scale: disp.scale, quota: disp.quota, deck: disp.deck,
-            extraTop: disp.HasOwnProp("extraTop") ? disp.extraTop : 0,
             extraBottom: disp.HasOwnProp("extraBottom") ? disp.extraBottom : 0}
         hit := tracking ? QuotaDeckHitDetail(hitFrame, x, y) : {index: 0, petal: 0}
         rawTarget := hit.index
@@ -6535,11 +6493,10 @@ class AIDock {
             q.layers := layers
         lineCount := hasQuota ? q.lines.Length : 0
         routeUi := hasQuota && app.name = "Codex"
-        extraTop := routeUi ? RouteExtraTop(lineCount) : 0
         extraBottom := routeUi ? ROUTE_ROW_PX : 0
         tangmao := routeUi && this.HasOwnProp("tangmao") ? this.tangmao : 0
-        popW := hasQuota ? (layers.Length ? 440 : 316) : 164
-        popH := hasQuota ? 38 + 28 + QuotaDeckHeight(layers.Length) + extraTop + extraBottom : 40
+        popW := hasQuota ? (layers.Length ? QuotaDeckWidth(layers.Length) : 316) : 164
+        popH := hasQuota ? 38 + 28 + QuotaDeckHeight(layers.Length) + extraBottom : 40
         active := this.targetApp ? this.targetApp : this.activeApp
         activeStatus := hover = active ? "active" : this.windows[hover] ? "running" : "idle"
         anchor := this.PopoverAnchor(hover)
@@ -6555,7 +6512,7 @@ class AIDock {
         return {hover: hover, edge: this.edge, fullRect: rect, scale: this.scale,
             quota: hasQuota ? q : 0, layers: layers, name: app.name, activeStatus: activeStatus, contentKey: contentKey,
             deckStructKey: deckStructKey, icon: this.allIcons.Get(app.name, 0), badge: app.badge,
-            routeUi: routeUi, extraTop: extraTop, extraBottom: extraBottom, tangmao: tangmao,
+            routeUi: routeUi, extraBottom: extraBottom, tangmao: tangmao,
             lineCount: lineCount, popW: popW, popH: popH}
     }
 
@@ -6639,7 +6596,6 @@ class AIDock {
                 critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
                 surfaceDepth: depth, route: route,
                 quota: disp.quota, name: disp.name, activeStatus: disp.activeStatus, deck: disp.deck,
-                extraTop: disp.HasOwnProp("extraTop") ? disp.extraTop : 0,
                 extraBottom: disp.HasOwnProp("extraBottom") ? disp.extraBottom : 0,
                 tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
                 icon: disp.HasOwnProp("icon") ? disp.icon : 0, badge: disp.HasOwnProp("badge") ? disp.badge : ""}
@@ -6679,7 +6635,6 @@ class AIDock {
                 deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
                     icon: disp.icon, badge: disp.badge, showPaceTicks: this.settings.showPaceTicks,
                     surfaceDepth: depth, route: route, routeUi: routeLive, nowMs: now,
-                    extraTop: disp.HasOwnProp("extraTop") ? disp.extraTop : 0,
                     extraBottom: disp.HasOwnProp("extraBottom") ? disp.extraBottom : 0,
                     tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
                     routeMix: this.RouteMix(now), routeBtn: this.routeBtn}
@@ -6955,13 +6910,14 @@ class AIDock {
 
     ScheduleFrame() {
         ; One 16.667 ms target with an accumulated deadline. A frame that finishes inside its slot
-        ; keeps the cadence; a frame that overran it leaves a half-slot gap, so a slow paint can
-        ; never run back to back and starve the message queue.
+        ; keeps the cadence; a frame that overran it must not wait for the next slot, or a paint that
+        ; is only slightly too slow would halve the frame rate.
         now := QpcMs()
         this.SetHiResTimer(true)
-        target := (this.HasOwnProp("nextFrameAt") ? this.nextFrameAt : now) + FRAME_TARGET_MS
-        if target < now + FRAME_TARGET_MS * 0.5
-            target := now + FRAME_TARGET_MS * 0.5
+        next := this.HasOwnProp("nextFrameAt") ? this.nextFrameAt : now
+        target := next + FRAME_TARGET_MS
+        if target <= now
+            target := now + 1
         this.nextFrameAt := target
         SetTimer(this.frameTimer, Max(1, Round(target - now)))
     }

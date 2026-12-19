@@ -129,7 +129,11 @@ OrderQuotaLayers(appName, layers, state, now, path := "") {
     return layers
 }
 
-QuotaDeckHeight(layerCount) => layerCount = 0 ? 0 : (layerCount = 1 ? 244 : 256)
+QuotaDeckHeight(layerCount) => layerCount = 0 ? 0 : (layerCount = 1 ? 220 : 256)
+
+; A single ring only needs room for itself and the extras parked beside it, so its popover is
+; narrower; a stacked deck keeps the full width for the sources that sit side by side.
+QuotaDeckWidth(layerCount) => layerCount = 1 ? 424 : 440
 
 ; Radial room the outer short-window arc adds beyond the core disc radius.
 DeckOuterBand(e, scale) => 1.3 * DeckTubeWidth(DeckStroke(e, scale), scale) - 3.5 * scale
@@ -140,7 +144,7 @@ DeckBandGapDeg(arcR, tubeWidth, scale) => 2.0 * ASin((tubeWidth + 6.0 * scale) /
 QuotaDeckArea(frame) {
     S(px) => Round(px * frame.scale)
     full := frame.HasOwnProp("full") ? frame.full : frame.rect
-    top := S(40 + (frame.HasOwnProp("extraTop") ? frame.extraTop : 0))
+    top := S(40)
     bottom := S(30 + (frame.HasOwnProp("extraBottom") ? frame.extraBottom : 0))
     return {x: S(12), y: top, w: full.w - S(24), h: full.h - top - bottom}
 }
@@ -175,7 +179,9 @@ ComputeQuotaDeckLayout(frame) {
     }
     if n = 1 {
         rRest := S(60), rExtract := S(86)
-        restCx := area.x + area.w / 2, restCy := area.y + Round(area.h / 2) - S(2)
+        ; The ring sits a hair below the exact centre: a lifted band reaches about 104 px out, so a
+        ; ring on the centre line would run into the top of the stage once the deck got shorter.
+        restCx := area.x + area.w / 2, restCy := area.y + Round(area.h / 2) + S(1)
         targetCx := restCx, targetCy := restCy - S(2)
         appear := QuotaDeckLayerAppear(deck, 1)
         t := deck.values.Length >= 1 ? deck.values[1] : 0.0
@@ -576,16 +582,6 @@ StepRouteSpring(value, velocity, desired, dtMs, stiffness := 210.0, damping := 2
     return {value: value, velocity: velocity}
 }
 
-ActivePoolRects(frame) {
-    S(px) => Round(px * frame.scale)
-    full := frame.HasOwnProp("full") ? frame.full : frame.rect
-    lines := frame.quota.lines.Length
-    x := S(8), w := full.w - S(16)
-    return {openai: {x: x, y: S(36), w: w, h: S(7)},
-        tangmao: {x: x, y: S(BalanceRowTop(lines) - BALANCE_GLOW_PAD_PX), w: w,
-            h: S(BALANCE_ROW_PX + 2 * BALANCE_GLOW_PAD_PX)}}
-}
-
 RouteTrackRect(frame) {
     S(px) => Round(px * frame.scale)
     full := frame.HasOwnProp("full") ? frame.full : frame.rect
@@ -649,55 +645,6 @@ PaintSoftPlate(g, x, y, w, h, radius, color, alpha, featherX, featherY, steps :=
         GlassShape(g, x + ix, y + iy, lw, lh, Max(1.0, radius - Min(ix, iy)),
             (a << 24) | (color & 0xFFFFFF))
     }
-}
-
-PaintPoolGlow(frame, g, rect, accent, strength, nowMs) {
-    if strength <= 0.004
-        return
-    S(px) => Round(px * frame.scale)
-    breath := 0.5 - 0.5 * Cos(6.283185307179586 * Mod(nowMs, 3600.0) / 3600.0)
-    k := strength * (0.5 + 0.5 * breath)
-    bleed := S(GLOW_BLEED_PX)
-    x := rect.x - bleed, y := rect.y - bleed
-    w := rect.w + 2 * bleed, h := rect.h + 2 * bleed
-    PaintSoftPlate(g, x, y, w, h, S(12), accent, 0.2 * k, S(22), S(14), 12)
-    bandW := S(220)
-    bx := x - bandW / 2 + w * (Mod(nowMs, 4200.0) / 4200.0)
-    PaintSoftPlate(g, bx, y, bandW, h, S(12), 0xFFFFFFFF, 0.06 * k, bandW * 0.46, S(14), 16)
-}
-
-PaintPoolDotPulse(frame, g, cx, cy, accent, strength, nowMs) {
-    if strength <= 0.004
-        return
-    t := Mod(nowMs, 3600.0) / 3600.0
-    radius := 3.25 * frame.scale + (1.0 + 4.5 * t) * frame.scale
-    GlassEllipseArc(g, cx, cy, radius, radius, Max(1.0, 1.1 * frame.scale), 0, 360, 0,
-        ScaleArgbAlpha(accent, 0.5 * strength * (1 - t) ** 2))
-}
-
-PaintActivePoolGlow(frame, g) {
-    if !frame.HasOwnProp("routeUi") || !frame.routeUi || !frame.HasOwnProp("quota") || !frame.quota
-        return
-    S(px) => Round(px * frame.scale)
-    mix := frame.HasOwnProp("routeMix") ? Min(1.0, Max(0.0, frame.routeMix))
-        : (NormalizeCodexRoute(frame.HasOwnProp("route") ? frame.route : "openai") = "tangmao" ? 1.0 : 0.0)
-    nowMs := frame.HasOwnProp("nowMs") ? frame.nowMs : 0
-    lines := frame.quota.lines.Length
-    rects := ActivePoolRects(frame)
-    dot := S(6.5)
-    state := 0
-    Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
-    try {
-        if mix < 0.996 {
-            PaintPoolGlow(frame, g, rects.openai, 0xFF38BDF8, 1.0 - mix, nowMs)
-            Loop Min(2, lines)
-                PaintPoolDotPulse(frame, g, S(14) + dot / 2, S(41 + (A_Index - 1) * 50 + 10), 0xFF38BDF8, 1.0 - mix, nowMs)
-        }
-        if mix > 0.004 {
-            PaintPoolGlow(frame, g, rects.tangmao, 0xFF34D399, mix, nowMs)
-            PaintPoolDotPulse(frame, g, S(14) + dot / 2, S(BalanceRowTop(lines) + 10), 0xFF34D399, mix, nowMs)
-        }
-    } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
 }
 
 PaintFaceInnerShadow(g, x, y, w, h, radius, alpha) {
@@ -809,13 +756,12 @@ RenderDeckPreviews(outDir) {
             q := {ok: true, stale: false, header: header, updatedAt: "10:30", lines: app.lines}
             layers := OrderQuotaLayers(app.name, QuotaLayerDefinitions(app.name, q), {orders: Map(), maxSeq: 0}, A_Now)
             routeUi := app.name = "Codex"
-            extraTop := routeUi ? RouteExtraTop(q.lines.Length) : 0
             extraBottom := routeUi ? ROUTE_ROW_PX : 0
-            rect := {x: 0, y: 0, w: 440, h: 38 + 28 + QuotaDeckHeight(layers.Length)
-                + extraTop + extraBottom}
+            rect := {x: 0, y: 0, w: QuotaDeckWidth(layers.Length), h: 38 + 28 + QuotaDeckHeight(layers.Length)
+                + extraBottom}
             frame := {rect: rect, full: rect, scale: 1, quota: q, icon: icons[i], badge: app.badge, name: app.name,
                 activeStatus: "active", surfaceDepth: 1, showPaceTicks: true, route: "openai", routeUi: routeUi,
-                extraTop: extraTop, extraBottom: extraBottom, nowMs: 1800, routeMix: 0.0,
+                extraBottom: extraBottom, nowMs: 1800, routeMix: 0.0,
                 tangmao: routeUi ? {ok: true, stale: false, balance: 281.99982021, unit: "USD", updatedAt: "10:30"} : 0,
                 routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
             for view in app.views {

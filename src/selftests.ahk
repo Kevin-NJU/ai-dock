@@ -616,10 +616,7 @@ TestRoutePanel(checks) {
         "Codex deck title names the active channel")
     wallet := {ok: true, stale: false, balance: 281.99982021, unit: "USD", updatedAt: "10:30"}
     empty := {ok: false, stale: false, balance: "", unit: "USD", updatedAt: ""}
-    Check(checks, TangmaoBalanceText(wallet) = "$282.00" && TangmaoBalanceRmbText(wallet) = Chr(0xA5) "28.20"
-        && TangmaoBalanceText(empty) = Chr(0x2014) && TangmaoBalanceRmbText(empty) = ""
-        && TangmaoBalanceText(0) = Chr(0x2014) && TangmaoSignature(wallet) != TangmaoSignature(empty),
-        "TANGMAO balance text and signature")
+    Check(checks, TangmaoSignature(wallet) != TangmaoSignature(empty), "TANGMAO balance signature")
     path := A_Temp "\ai-dock-tangmao-" DllCall("GetCurrentProcessId", "UInt") ".tmp"
     file := FileOpen(path, "w", "UTF-8-RAW")
     try file.Write("[Tangmao]`nok=1`nstale=0`nbalance=12.5`nunit=USD`nupdated_at=10:30`n")
@@ -630,15 +627,13 @@ TestRoutePanel(checks) {
             && loaded.updatedAt = "10:30" && !LoadTangmaoCache(path ".missing").ok,
             "TANGMAO balance cache loads from quota-cache.ini")
     } finally FileDelete(path)
-    extraTop := RouteExtraTop(q.lines.Length)
-    rect := {x: 0, y: 0, w: 440, h: 38 + 28 + QuotaDeckHeight(1) + extraTop + ROUTE_ROW_PX}
+    rect := {x: 0, y: 0, w: QuotaDeckWidth(1), h: 38 + 28 + QuotaDeckHeight(1) + ROUTE_ROW_PX}
     base := {rect: rect, full: rect, scale: 1, quota: q, name: "Codex", activeStatus: "active",
-        surfaceDepth: 1, showPaceTicks: true, route: "openai", routeUi: true, extraTop: extraTop,
+        surfaceDepth: 1, showPaceTicks: true, route: "openai", routeUi: true,
         extraBottom: ROUTE_ROW_PX, tangmao: wallet, nowMs: 1800, routeMix: 0.0,
         routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
     buttons := RouteButtonRects(base)
     track := RouteTrackRect(base)
-    pools := ActivePoolRects(base)
     Check(checks, buttons.Length = 2 && buttons[1].y = buttons[2].y && buttons[1].h = buttons[2].h
         && buttons[1].w = buttons[2].w && buttons[2].x >= buttons[1].x + buttons[1].w
         && buttons[1].y >= track.y && buttons[1].y + buttons[1].h <= track.y + track.h
@@ -648,9 +643,6 @@ TestRoutePanel(checks) {
         && RouteButtonHitTest(base, buttons[1].x - 3, buttons[1].y - 3) = 0
         && !RouteButtonHitTest({rect: rect, full: rect, scale: 1, quota: q}, buttons[1].x + 5, buttons[1].y + 5),
         "Route buttons share one even track and hit-test")
-    Check(checks, pools.openai.y + pools.openai.h + GLOW_BLEED_PX <= BalanceRowTop(q.lines.Length)
-        && pools.tangmao.y + pools.tangmao.h + GLOW_BLEED_PX <= QuotaDeckArea(base).y - 2,
-        "Pool glow bleeds stay clear of the balance row and the deck divider")
     DiffCount(a, b, x0, y0, x1, y1, stepX, stepY) {
         count := 0
         x := x0
@@ -671,15 +663,14 @@ TestRoutePanel(checks) {
         routed := base.Clone(), routed.route := "tangmao", routed.routeMix := 1.0
         routed.routeBtn := {sel: [0.0, 1.0], press: [0.0, 0.0], hot: [0.0, 0.0]}
         tangmao := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(routed))
-        plain := base.Clone(), plain.routeUi := false, plain.tangmao := 0, plain.extraTop := 0, plain.extraBottom := 0
+        plain := base.Clone(), plain.routeUi := false, plain.tangmao := 0, plain.extraBottom := 0
         plainA := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(plain))
         plain.route := "tangmao"
         plainB := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(plain))
         titleDiff := DiffCount(openai, tangmao, 14, 8, 300, 30, 2, 2)
-        rowsDiff := DiffCount(openai, tangmao, 14, 40, 426, 136, 6, 4)
-        balanceDiff := DiffCount(openai, tangmao, 14, pools.tangmao.y, 426, pools.tangmao.y + pools.tangmao.h, 6, 4)
-        buttonsDiff := DiffCount(openai, tangmao, 14, track.y - 2, 426, track.y + track.h + 2, 4, 4)
-        plainBody := DiffCount(plainA, plainB, 14, 40, 426, rect.h - 30, 6, 4)
+        rowsDiff := DiffCount(openai, tangmao, 14, 40, rect.w - 14, 136, 6, 4)
+        buttonsDiff := DiffCount(openai, tangmao, 14, track.y - 2, rect.w - 14, track.y + track.h + 2, 4, 4)
+        plainBody := DiffCount(plainA, plainB, 14, 40, rect.w - 14, rect.h - 30, 6, 4)
         Check(checks, titleDiff >= 40 && buttonsDiff >= 20 && !plainBody,
             "Route panel title and buttons move with the route (title " titleDiff
             " buttons " buttonsDiff " plain " plainBody ")")

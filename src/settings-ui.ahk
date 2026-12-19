@@ -1199,8 +1199,10 @@ class SettingsWindow {
             sig .= "|order:" StrLen(name) ":" name
         for name, disabled in this.settings.disabledApps
             sig .= "|disabled:" StrLen(name) ":" name "=" disabled
-        if this.fxSigCache != ""
-            sig .= this.fxSigCache
+        ; The fx values are read from the live motions: a string cached during the last full repaint
+        ; would let the signature hit swallow every animation frame in between.
+        if this.HasOwnProp("fxSeg")
+            sig .= this.FxSig(this.BuildFx())
         return sig
     }
 
