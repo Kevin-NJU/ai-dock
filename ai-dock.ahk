@@ -3356,7 +3356,6 @@ PaintDeckLiquid(g, r, channel, start, sweep, color, lightAngle, context) {
         Gp("DeletePath", "Ptr", path)
     }
 
-    PaintDeckLiquidGlint(g, r, channel, start, sweep, context)
     if Abs(sweep) < 360 {
         finish := start + sweep, rad := finish * 0.0174532925199433
         half := 0.33 * channel, x := r * Cos(rad), y := r * Sin(rad), pen := 0
@@ -3370,32 +3369,6 @@ PaintDeckLiquid(g, r, channel, start, sweep, color, lightAngle, context) {
             if pen
                 Gp("DeletePen", "Ptr", pen)
         }
-    }
-}
-
-PaintDeckLiquidGlint(g, r, channel, start, sweep, context) {
-    if Abs(sweep) < 22
-        return
-    ; Reuse the popover's paint clock. The glint never invalidates a settled frame.
-    phase := 0.5 - 0.5 * Cos(Mod(context.nowMs, 6200) * 6.283185307179586 / 6200)
-    center := start + sweep * (0.21 + 0.58 * phase)
-    span := Abs(sweep) / 3, radians := 0.0174532925199433
-    chordHalf := r * Sin(span / 2 * radians) + channel / 2
-    x := r * Cos(center * radians), y := r * Sin(center * radians)
-    dx := -Sin(center * radians) * chordHalf, dy := Cos(center * radians) * chordHalf
-    a := Buffer(8), b := Buffer(8), brush := 0
-    NumPut("Float", x - dx, "Float", y - dy, a)
-    NumPut("Float", x + dx, "Float", y + dy, b)
-    path := CreateDeckTubePath(r, channel * 0.32, center - span / 2, span)
-    try {
-        Gp("CreateLineBrush", "Ptr", a, "Ptr", b, "UInt", 0x00FFFFFF, "UInt", 0x00FFFFFF, "Int", 3, "Ptr*", &brush)
-        SetDeckTubeBlend(brush, [0x00FFFFFF, 0x00FFFFFF, ScaleArgbAlpha(0x59FFFFFF, context.opacity),
-            0x00FFFFFF, 0x00FFFFFF], [0.0, 0.08, 0.5, 0.92, 1.0])
-        Gp("FillPath", "Ptr", g, "Ptr", brush, "Ptr", path)
-    } finally {
-        if brush
-            Gp("DeleteBrush", "Ptr", brush)
-        Gp("DeletePath", "Ptr", path)
     }
 }
 
