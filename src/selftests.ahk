@@ -971,7 +971,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
                 "Moving deck reuses one static render and snapshot at glow " glow "%")
         }
         probe.UpdateQuotaPopover(1, 1544, rect.x + p.x + 5, rect.y + p.y + 9)
-        Check(checks, probe.lastDeckPaintAt = 1536, "Deck skips an intermediate paint within 14 ms")
+        Check(checks, probe.lastDeckPaintAt = 1544, "Deck paints every frame instead of gating on 14 ms")
         Loop 80
             probe.UpdateQuotaPopover(1, 1544 + A_Index * 18, rect.x + p.x + 5, rect.y + p.y + 9)
         Check(checks, !probe.deckActive && probe.deckValues[2] = 1 && probe.lastDeckPaintAt < 2984
@@ -1009,7 +1009,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         surface.PresentUnfolding(cache, cur, rect, 1, 0.75, 3000, 0, 0, 0, 13,
             0xFA17191F, 0xFC101217, 0x36FFFFFF, SurfaceGlowPalette("quota"), 1.5, hidden.Hwnd, 1, 0, marker)
         Check(checks, TestPixelArgb(surface.image, cur.w // 2, cur.h // 2) = 0xFFFF00CC,
-            "Unfolding translates the overlay into the centered source crop")
+            "Unfolding scales and centres the overlay with the frame")
         for direction in [1, 0] {
             probe.popMotion := {from: 0.75, to: direction, start: 3100}
             probe.popHover := direction
@@ -1088,7 +1088,9 @@ TestLiveIconBreath(checks, probe, process) {
         Loop 8
             probe.RenderFrame(4, 900 + A_Index * 16)
         after := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-        Check(checks, before = after && frame.breathMs = 1028 && probe.dockSurface.dib = dib
+        ; An idle dock repaints on the glow quantum, so the last repaint is at most one quantum old.
+        Check(checks, before = after && frame.breathMs >= 1028 - GLOW_IDLE_MS && frame.breathMs <= 1028
+            && probe.dockSurface.dib = dib
             && probe.dockCacheBmp = cached && probe.dockCacheKey = key, label " cache stable, GDI delta " (after - before))
     } finally {
         probe.iconBreathFade := 0.0
@@ -1199,7 +1201,7 @@ TestUnfoldingGlass(checks, process) {
                     surface.PresentUnfolding(cache, cur, full, 1, t, 0, glow, 100, 0, 14,
                         0xFF000000, 0xFF000000, 0x36FFFFFF, pal, 1, hidden.Hwnd)
                     center := TestPixelArgb(surface.image, cx, cy) & 255
-                    expected := Round(255 * Min(1, Max(0, (t - 0.66) / 0.30)))
+                    expected := Round(255 * Min(1, Max(0, (t - 0.14) / 0.55)))
                     fastStable := fastStable && surface.dib = dib && cache.dib = sourceDib && cache.image = cached
                         && GdiCount() = baseline && Abs(center - expected) <= 1
                         && (t < 0.25 || ((TestPixelArgb(surface.image, cx + 16, cy) & 255) = center
@@ -1208,7 +1210,7 @@ TestUnfoldingGlass(checks, process) {
                 }
             }
         }
-        Check(checks, fastStable, "DIB cached glow and uniform centered 1:1 reveal through 1.08")
+        Check(checks, fastStable, "DIB cached glow and uniform centred scaled reveal through 1.08")
         Check(checks, stable && surface.w = Ceil(320 * 1.12) && surface.h = Ceil(200 * 1.12)
             && !DllCall("IsWindowVisible", "Ptr", hidden.Hwnd), "Unfolding uniform reveal and stable DIB through 1.08")
     } finally {
