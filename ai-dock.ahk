@@ -93,6 +93,9 @@ if !dockMutex
     ExitApp()
 
 try {
+    ; Only the live dock captures the screen behind its panels. Every headless entry point above
+    ; leaves the capture off and draws the neutral placeholder instead.
+    BackdropLive(true)
     dock := AIDock(LoadApps(A_ScriptDir "\data\apps.ini"))
 } catch as err {
     LogDockError(err, "Startup")
@@ -607,7 +610,16 @@ PaintQuotaPopoverStatic(frame, g) {
     radius := S(q || contextDetail || memoryDetail ? 14 : 12)
     if r.w != full.w || r.h != full.h
         Gp("ScaleWorldTransform", "Ptr", g, "Float", r.w / full.w, "Float", r.h / full.h, "Int", 0)
-    GlassShape(g, 0.75, 0.75, full.w - 1.5, full.h - 1.5, radius, 0xFA17191F, 0x48000000, 1, 0xFC101217)
+    if full.w > 3 && full.h > 3 {
+        ; The backdrop is part of the static layer, so it scales with the frame while the popover
+        ; unfolds instead of being captured again on every frame of the motion.
+        shellPath := CreateRoundedRectPath(0.75, 0.75, full.w - 1.5, full.h - 1.5, radius)
+        try {
+            PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5)
+            PaintGlassPath(g, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
+                BackdropTint(0xFA17191F, 0.6), 0x48000000, 1, BackdropTint(0xFC101217, 0.6))
+        } finally Gp("DeletePath", "Ptr", shellPath)
+    }
     GlassShape(g, 1.75, 1.75, full.w - 3.5, full.h - 3.5, radius - 1, 0, depth ? 0x10E4EEFF : 0x16E4EEFF)
     PaintGlassRectDepth(g, 0.75, 0.75, full.w - 1.5, full.h - 1.5, radius, frame.scale, depth)
     if frame.HasOwnProp("glowMs")
@@ -3896,6 +3908,189 @@ SampleBackdropLuma(rect, edge, wa, scale, sourceDC := 0) {
     }
 }
 
+; --- Frosted backdrop ----------------------------------------------------------------------------
+; A glass panel shows what is behind it, blurred, instead of an opaque plate. The screen region is
+; captured with a plain BitBlt from the screen DC, shrunk to about one eighth with StretchBlt in
+; HALFTONE mode, taken through one sixteenth and back, then grown again to the panel size and drawn
+; under a translucent tint so the text stays readable.
+; CAPTUREBLT is never passed: a normal capture leaves layered windows out of the picture, which is
+; what keeps a panel from photographing itself. SetWindowDisplayAffinity is never used either,
+; because it would hide the app from the user's own screen recordings.
+BackdropRop() => 0x00CC0020
+BackdropStretchMode() => 4
+; A refresh costs 16-26 ms, so it never runs per frame: once before a panel is first shown, again
+; once the panel has finished moving, and at most about once a second while it stays visible.
+BackdropIntervalMs() => 1000
+; A capture that came in over budget doubles the gap, so a slow machine keeps the previous backdrop
+; instead of paying for a capture on every opportunity.
+BackdropBudgetMs() => 26.0
+; The tint sits on top of the blur: dark enough for the text, translucent enough that the backdrop
+; still reads as glass.
+BackdropTint(argb, strength) => (Round(((argb >> 24) & 255) * strength) << 24) | (argb & 0xFFFFFF)
+; Previews and headless runs have no desktop behind the panel, so a neutral placeholder stands in
+; for the blurred backdrop and the panel still renders.
+BackdropPlaceholderTop() => 0xFF4A5568
+BackdropPlaceholderBot() => 0xFF1E2634
+
+; The capture only runs for the live dock. Every headless entry point leaves it off.
+BackdropLive(enabled := unset) {
+    static live := false
+    if IsSet(enabled)
+        live := !!enabled
+    return live
+}
+
+NewBackdrop() {
+    return {small: 0, tiny: 0, big: 0, image: 0, w: 0, h: 0, key: "", at: 0,
+        cost: 0.0, downMs: 0.0, upMs: 0.0, captured: false}
+}
+
+NewBackdropDib(w, h) {
+    hdc := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
+    if !hdc
+        throw OSError()
+    info := Buffer(40, 0)
+    ; 24 bits per pixel on purpose: a screen capture leaves the alpha byte of a 32bpp DIB at zero,
+    ; which would make the backdrop transparent, and a 24bpp DIB has no alpha to get wrong.
+    NumPut("UInt", 40, "Int", w, "Int", -h, "UShort", 1, "UShort", 24, info)
+    bits := 0
+    dib := DllCall("gdi32\CreateDIBSection", "Ptr", hdc, "Ptr", info, "UInt", 0, "Ptr*", &bits,
+        "Ptr", 0, "UInt", 0, "Ptr")
+    if !dib || !bits {
+        DllCall("gdi32\DeleteDC", "Ptr", hdc, "Ptr")
+        throw OSError()
+    }
+    DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", dib, "Ptr")
+    return {dc: hdc, dib: dib, bits: bits, w: w, h: h, stride: (w * 3 + 3) & ~3}
+}
+
+FreeBackdropDib(dib) {
+    if !IsObject(dib)
+        return
+    if dib.dib
+        DllCall("gdi32\DeleteObject", "Ptr", dib.dib)
+    if dib.dc
+        DllCall("gdi32\DeleteDC", "Ptr", dib.dc)
+}
+
+FreeBackdrop(store) {
+    if !IsObject(store)
+        return
+    if store.image {
+        Gp("DisposeImage", "Ptr", store.image)
+        store.image := 0
+    }
+    FreeBackdropDib(store.small), FreeBackdropDib(store.tiny), FreeBackdropDib(store.big)
+    store.small := store.tiny := store.big := 0
+    store.w := store.h := 0, store.key := "", store.captured := false
+}
+
+; Drops the capture but keeps the surfaces, so the next show captures a fresh backdrop.
+BackdropInvalidate(store) {
+    if IsObject(store)
+        store.captured := false
+}
+
+; One plain copy per pass, and never CAPTUREBLT.
+BackdropStretch(dst, srcDc, sx, sy, sw, sh) {
+    DllCall("gdi32\SetStretchBltMode", "Ptr", dst.dc, "Int", BackdropStretchMode())
+    DllCall("gdi32\SetBrushOrgEx", "Ptr", dst.dc, "Int", 0, "Int", 0, "Ptr", 0)
+    return DllCall("gdi32\StretchBlt", "Ptr", dst.dc, "Int", 0, "Int", 0, "Int", dst.w, "Int", dst.h,
+        "Ptr", srcDc, "Int", sx, "Int", sy, "Int", sw, "Int", sh, "UInt", BackdropRop())
+}
+
+BackdropCapture(store, rect, sourceDC := 0) {
+    w := Round(rect.w), h := Round(rect.h)
+    if w < 8 || h < 8
+        return false
+    if !IsObject(store.big) || store.w != w || store.h != h {
+        FreeBackdrop(store)
+        store.small := NewBackdropDib(Max(2, Round(w / 8)), Max(2, Round(h / 8)))
+        store.tiny := NewBackdropDib(Max(2, Round(w / 16)), Max(2, Round(h / 16)))
+        store.big := NewBackdropDib(w, h)
+        store.w := w, store.h := h
+    }
+    screen := sourceDC ? sourceDC : DllCall("user32\GetDC", "Ptr", 0, "Ptr")
+    if !screen
+        return false
+    t0 := QpcMs(), t1 := t0, t2 := t0
+    try {
+        ; Down to one eighth, through one sixteenth and back: two rounds of area averaging turn
+        ; text and window edges into a soft field before the upscale.
+        BackdropStretch(store.small, screen, Round(rect.x), Round(rect.y), w, h)
+        BackdropStretch(store.tiny, store.small.dc, 0, 0, store.small.w, store.small.h)
+        BackdropStretch(store.small, store.tiny.dc, 0, 0, store.tiny.w, store.tiny.h)
+        DllCall("gdi32\GdiFlush")
+        t1 := QpcMs()
+        BackdropStretch(store.big, store.small.dc, 0, 0, store.small.w, store.small.h)
+        DllCall("gdi32\GdiFlush")
+        t2 := QpcMs()
+    } finally {
+        if !sourceDC
+            DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
+    }
+    store.downMs := t1 - t0, store.upMs := t2 - t1, store.cost := t2 - t0
+    ; The GDI+ bitmap is a copy of the DIB, so it is rebuilt on every capture and the DIB stays
+    ; allocated for the next one.
+    image := 0
+    Gp("CreateBitmapFromHBITMAP", "Ptr", store.big.dib, "Ptr", 0, "Ptr*", &image)
+    if store.image
+        Gp("DisposeImage", "Ptr", store.image)
+    store.image := image
+    store.captured := true
+    return true
+}
+
+; Refreshes only when it is due: before the panel is first shown, and after it has finished moving
+; with the gap since the last capture behind it. When a refresh is not due the previous backdrop is
+; kept, so a frame never waits for a capture.
+BackdropRefresh(store, rect, now, settled := true, sourceDC := 0) {
+    if !IsObject(store)
+        return false
+    if !sourceDC && !BackdropLive()
+        return false
+    if store.captured {
+        if !settled
+            return false
+        gap := BackdropIntervalMs()
+        if store.cost > BackdropBudgetMs()
+            gap *= 2
+        if now - store.at < gap
+            return false
+    }
+    if !BackdropCapture(store, rect, sourceDC)
+        return false
+    store.key := Round(rect.x) "|" Round(rect.y) "|" Round(rect.w) "|" Round(rect.h)
+    store.at := now
+    return true
+}
+
+; Draws the captured backdrop inside `path`, following the fade the panel itself uses.
+PaintBackdropImage(g, store, path, x, y, w, h, alpha := 1.0) {
+    if !IsObject(store) || !store.image
+        return false
+    state := 0
+    Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
+    try {
+        Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 1)
+        GlassImage(g, store.image, x, y, w, h, alpha, true)
+    } finally {
+        Gp("RestoreGraphics", "Ptr", g, "UInt", state)
+    }
+    return true
+}
+
+; One entry point for every glass panel: the blurred backdrop when the app is live, the neutral
+; placeholder in previews and headless runs.
+PaintPanelBackdrop(g, frame, path, x, y, w, h, alpha := 1.0) {
+    store := frame.HasOwnProp("backdrop") ? frame.backdrop : 0
+    if IsObject(store) && store.captured && PaintBackdropImage(g, store, path, x, y, w, h, alpha)
+        return true
+    PaintGlassPath(g, path, x, y, w, h, BackdropTint(BackdropPlaceholderTop(), alpha), 0, 0,
+        BackdropTint(BackdropPlaceholderBot(), alpha))
+    return false
+}
+
 PaintCollapsedPillTrail(frame, g) {
     static lags := [96.0, 66.0, 38.0, 14.0]
     static fillAlphas := [0.08, 0.14, 0.22, 0.30]
@@ -4027,7 +4222,12 @@ PaintIslandShell(frame, g, palette) {
     S(px) => Round(px * frame.scale)
     r := frame.rect, depth := SurfaceDepthMode(frame)
     radius := S(24)
-    GlassShape(g, 0.75, 0.75, r.w - 1.5, r.h - 1.5, radius, 0xDF16171B, 0x5A000000, 1, 0xEA101114)
+    shellPath := CreateRoundedRectPath(0.75, 0.75, r.w - 1.5, r.h - 1.5, radius)
+    try {
+        PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5)
+        PaintGlassPath(g, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5,
+            BackdropTint(0xDF16171B, 0.6), 0x5A000000, 1, BackdropTint(0xEA101114, 0.6))
+    } finally Gp("DeletePath", "Ptr", shellPath)
     GlassShape(g, 1.75, 1.75, r.w - 3.5, r.h - 3.5, radius - 1, 0, frame.HasOwnProp("hover") && frame.hover ? (depth ? 0x18FFFFFF : 0x20FFFFFF) : (depth ? 0x0CFFFFFF : 0x12FFFFFF))
     PaintGlassRectDepth(g, 0.75, 0.75, r.w - 1.5, r.h - 1.5, radius, frame.scale, depth)
     PaintPanelGlow(g, frame, r.w, r.h, frame.scale, 23, palette)
@@ -5033,11 +5233,13 @@ PaintDockGlass(frame, g) {
             PaintCapsuleDropShadow(g, capPath, frame.scale, depth, opacity, edge)
         ; Extend the vertical brush beyond the curved edge to avoid wrapping its colors.
         extra := !r.vertical && layout.totalExtra ? S(20) : 0
-        ; An opaque backing keeps desktop icons from reading through the shell.
+        ; The blurred backdrop replaces the opaque backing: the shell still separates from the
+        ; desktop, but what is behind it is blurred instead of hidden.
+        PaintPanelBackdrop(g, frame, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0),
+            bounds.w, bounds.h + extra, opacity)
         PaintGlassPath(g, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0), bounds.w, bounds.h + extra,
-            Fade(0xFF1C1F26), 0, 0)
-        PaintGlassPath(g, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0), bounds.w, bounds.h + extra,
-            Fade((topA << 24) | 0x1C1F26), 0x5A000000, 1, Fade((botA << 24) | 0x0D0F13))
+            BackdropTint(Fade((topA << 24) | 0x1C1F26), 0.6), 0x5A000000, 1,
+            BackdropTint(Fade((botA << 24) | 0x0D0F13), 0.6))
         PaintGlassDepthOverlay(g, capPath, bounds, frame.scale, depth, radius, opacity)
         ; Carry keyboard focus across adjacent logos without adding a selection plate.
         focusPos := frame.selection > 0 && frame.highlight > 0 ? Min(items.Length, Max(1, frame.highlight)) : 0
@@ -5648,6 +5850,7 @@ class AIDock {
         this.SetHiResTimer(false)
         this.ReleaseDockCache()
         this.ReleasePopCache()
+        this.ReleaseBackdrops()
         this.dockSurface.Dispose()
         this.popSurface.Dispose()
         this.islandSurface.Dispose()
@@ -5694,6 +5897,22 @@ class AIDock {
         }
         this.popCacheBmp := 0, this.popCacheKey := ""
         this.lastPopGlowAt := 0, this.lastPopGlowSig := ""
+    }
+
+    ; Every panel owns one backdrop: the blurred screen behind it, refreshed only when the panel is
+    ; first shown and after it has finished moving.
+    BackdropStore(name) {
+        prop := name "Backdrop"
+        if !this.HasOwnProp(prop)
+            this.%prop% := NewBackdrop()
+        return this.%prop%
+    }
+
+    ReleaseBackdrops() {
+        for name in ["dockBackdrop", "popBackdrop", "islandBackdrop", "memIslandBackdrop"] {
+            if this.HasOwnProp(name)
+                FreeBackdrop(this.%name%)
+        }
     }
 
     SetHiResTimer(enabled) {
@@ -5987,6 +6206,7 @@ class AIDock {
             this.memIslandGui.Hide()
         this.memIslandRect := 0
         this.memIslandDrawKey := this.memIslandPresentedKey := ""
+        BackdropInvalidate(this.BackdropStore("memIsland"))
     }
 
     IsMainDockReadyForIslands() => !this.HasOwnProp("expandT") || this.expandT >= 0.62
@@ -6016,7 +6236,11 @@ class AIDock {
         r := ComputeIslandAnimatedRect(dockAnchor, full, this.memIslandT)
         hover := !!target && DockContains(r, mx, my)
         depth := this.settings.surfaceDepth
-        frame := {rect: full, scale: this.scale, hover: hover, surfaceDepth: depth, icon: this.memIcon, memory: this.memoryCache}
+        memBackdrop := this.BackdropStore("memIsland")
+        if BackdropRefresh(memBackdrop, full, now, !this.memIslandMotion && this.memIslandT >= 1)
+            this.memIslandCacheKey := ""
+        frame := {rect: full, scale: this.scale, hover: hover, surfaceDepth: depth, icon: this.memIcon,
+            memory: this.memoryCache, backdrop: memBackdrop}
         key := this.memCacheMtime "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
         rebuilt := key != this.memIslandCacheKey || !this.memIslandCacheBmp
         if rebuilt {
@@ -6059,6 +6283,7 @@ class AIDock {
             this.islandGui.Hide()
         this.islandRect := this.islandDisplay := 0
         this.islandDrawKey := ""
+        BackdropInvalidate(this.BackdropStore("island"))
     }
 
     UpdateIsland(now, mx, my, settingsAnim := false) {
@@ -6111,6 +6336,10 @@ class AIDock {
         frame := this.islandDisplay
         depth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
         frame.rect := full, frame.scale := this.scale, frame.hover := hover, frame.surfaceDepth := depth
+        islandBackdrop := this.BackdropStore("island")
+        if BackdropRefresh(islandBackdrop, full, now, !this.islandMotion && this.islandT >= 1)
+            this.islandCacheKey := ""
+        frame.backdrop := islandBackdrop
         key := frame.key "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
         rebuilt := key != this.islandCacheKey || !this.islandCacheBmp
         if rebuilt {
@@ -6172,6 +6401,7 @@ class AIDock {
 
     HideQuotaPopover() {
         this.ReleasePopCache()
+        BackdropInvalidate(this.BackdropStore("pop"))
         if this.popVisible
             this.popGui.Hide()
         this.popVisible := false
@@ -6649,6 +6879,11 @@ class AIDock {
         route := SettingsCodexRoute(this.settings)
         cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h "|" depth
             . "|" this.settings.showPaceTicks "|" route
+        ; The backdrop is captured before the popover is first shown and again once it has settled
+        ; somewhere else; a new capture repaints the static layer that carries it.
+        popBackdrop := this.BackdropStore("pop")
+        if BackdropRefresh(popBackdrop, disp.fullRect, now, !this.popMotion && this.popT >= 1)
+            this.popCacheKey := ""
         if cacheKey != this.popCacheKey || !this.popCacheBmp {
             if !this.HasOwnProp("popCache") || !this.popCache
                 this.popCache := LayeredSurface()
@@ -6656,7 +6891,7 @@ class AIDock {
             if this.popCache.w > disp.fullRect.w || this.popCache.h > disp.fullRect.h
                 this.ReleasePopCache()
             this.popKey := "", this.popShapeKey := "", this.lastPopDeckSig := ""
-            frame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale,
+            frame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, backdrop: popBackdrop,
                 showPaceTicks: this.settings.showPaceTicks, warnTokensK: this.settings.warnTokensK,
                 critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
                 surfaceDepth: depth, route: route,
@@ -7073,6 +7308,15 @@ class AIDock {
         return key
     }
 
+    ; The screen rect the capsule actually covers: the resting rect, widened by the magnification
+    ; bulge when the layout is magnified.
+    CapsuleScreenRect(full, layout := 0) {
+        if !IsObject(layout) || !layout.HasOwnProp("capsule")
+            return full
+        cap := layout.capsule
+        return {x: full.x + cap.x, y: full.y + cap.y, w: cap.w, h: cap.h}
+    }
+
     PillCacheRect(liveRect) {
         ; The largest rect the breath float can reach from the resting pill. Rendering here once and
         ; scaling on present keeps the cache from being rebuilt on every frame of the float.
@@ -7095,6 +7339,11 @@ class AIDock {
         sticky := this.dockState.stickyOpen
         collapsed := this.expandT <= 0.04
         depth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
+        ; The capsule backdrop is dropped while the dock is a pill, so the next expansion captures
+        ; a fresh one instead of showing where the capsule used to be.
+        if collapsed
+            BackdropInvalidate(this.BackdropStore("dock"))
+        dockBackdrop := this.BackdropStore("dock")
         alphaByte := Round(255 * (collapsed ? this.breathAlpha : Min(1.0, Max(0.25, this.expandT))))
         this.presentedRect := r
         if collapsed {
@@ -7149,6 +7398,11 @@ class AIDock {
             glowActive := this.settings.borderGlow > 0 && this.borderGlowFade > 0.001
             magnified := this.CanMagnify() && this.mag.active
             indActive := this.HasOwnProp("indicators") && this.indicators && this.indicators.active
+            ; The capsule backdrop is refreshed when the capsule appears or expands and at most
+            ; about once a second while it stays visible, never per frame.
+            if BackdropRefresh(dockBackdrop, this.CapsuleScreenRect(full,
+                magnified && this.HasOwnProp("magLayout") ? this.magLayout : 0), now, settled)
+                this.dockCacheKey := "", this.lastFrame := ""
             if magnified || breathActive || indActive || (glowActive && !this.expandMotion) {
                 canvas := magnified ? this.magCanvas : full
                 if magnified
@@ -7207,6 +7461,7 @@ class AIDock {
                 frame.highlight := this.highlightPos, frame.hover := hover
                 frame.surfaceDepth := depth
                 frame.indicators := this.HasOwnProp("indicators") ? this.indicators : 0
+                frame.backdrop := dockBackdrop
                 this.dockSurface.PresentPainted(canvas, this.magPainter, this.gui.Hwnd, alphaByte / 255.0)
                 this.lastFrame := key
                 this.drawnX := canvas.x, this.drawnY := canvas.y
@@ -7216,7 +7471,7 @@ class AIDock {
             if contentKey != this.dockCacheKey || !this.dockCacheBmp {
                 this.ReleaseDockCache()
                 frame := {edge: this.edge, rect: full, full: full, apps: this.apps, icons: this.icons, iconsBaked: true,
-                    windows: this.windows, scale: this.scale, quotas: this.quotas,
+                    windows: this.windows, scale: this.scale, quotas: this.quotas, backdrop: dockBackdrop,
                     glassOpacity: this.settings.glassOpacity, showPaceTicks: this.settings.showPaceTicks,
                     surfaceDepth: depth, indicators: this.HasOwnProp("indicators") ? this.indicators : 0,
                     expandT: 1.0, sticky: sticky, active: active, selection: this.selection,

@@ -483,8 +483,6 @@ PaintSettingsControlKnob(g, cx, cy, rx, ry, depth := 0, active := 0.0, grabbed :
     }
 }
 
-; The settings panel is opaque: a solid plate under the glass stops text behind it from showing.
-SettingsPanelPlate() => 0xFF161B23
 ; The unfolding shell uses the same solid fills so the panel never turns translucent mid-animation.
 SettingsShellFillTop() => 0xFF292B30
 SettingsShellFillBot() => 0xFF16171B
@@ -498,10 +496,14 @@ PaintSettingsGlass(frame, g) {
     hoverKey := frame.HasOwnProp("hoverKey") ? frame.hoverKey : ""
     glassOpacity := frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88
     op := Min(1.0, Max(0.55, glassOpacity / 100.0))
-    ; An opaque backing keeps text from windows behind the panel from reading through the glass.
-    GlassShape(g, 1, 1, 618, 474, 24, SettingsPanelPlate())
-    GlassShape(g, 1, 1, 618, 474, 24, ScaleArgbAlpha(0xF0272D38, op), 0x54DDEFFF, 0.9,
-        ScaleArgbAlpha(0xF60E141D, op))
+    ; The blurred backdrop replaces the opaque plate: what is behind the panel is blurred instead of
+    ; hidden, and the tint keeps the text readable.
+    panelPath := CreateRoundedRectPath(1, 1, 618, 474, 24)
+    try {
+        PaintPanelBackdrop(g, frame, panelPath, 1, 1, 618, 474)
+        PaintGlassPath(g, panelPath, 1, 1, 618, 474, ScaleArgbAlpha(0xF0272D38, op * 0.6), 0x54DDEFFF, 0.9,
+            ScaleArgbAlpha(0xF60E141D, op * 0.6))
+    } finally Gp("DeletePath", "Ptr", panelPath)
     GlassShape(g, 4, 4, 612, 468, 21, 0, depth ? 0x0AFFFFFF : 0x06D6EDFF, 0.8)
     PaintGlassRectDepth(g, 1, 1, 618, 474, 24, 1.0, depth, 0.34)
     PaintSettingsWell(g, 168, 7, 445, 462, 19, 0xB8141A24, 0xD00A111A, depth)
@@ -1124,6 +1126,7 @@ class SettingsWindow {
         this.uiCache := LayeredSurface()
         this.uiCacheSig := ""
         this.uiCacheBmp := 0
+        this.backdrop := NewBackdrop()
         this.glowTimer := ObjBindMethod(this, "StepGlow")
         this.glowOnTick := false, this.lastGlowAt := 0
         this.animTimer := ObjBindMethod(this, "StepAnim")
@@ -1209,12 +1212,25 @@ class SettingsWindow {
         return sig
     }
 
+    ; The backdrop is captured before the panel is first shown and again once it has finished
+    ; moving; a new capture has to repaint the cached panel that carries it.
+    RefreshBackdrop() {
+        if !this.HasOwnProp("backdrop")
+            return false
+        settled := !this.animMotion && this.captureKey != "drag"
+        if !BackdropRefresh(this.backdrop, this.rect, NowMs(), settled)
+            return false
+        this.uiCacheSig := ""
+        return true
+    }
+
     RenderSnapshot(fx := 0) {
         Critical(100)
         if this.uiCache.painting {
             this.paintPending := true
             return this.uiCacheBmp
         }
+        this.RefreshBackdrop()
         ; The signature is built once per frame and the fx state behind it is the one the repaint
         ; uses, so a frame that repaints no longer pays for two extra fx builds and a second
         ; signature walk over every setting.
@@ -1780,7 +1796,8 @@ class SettingsWindow {
         return {layout: this.layout, hoverKey: this.hoverKey, status: this.status,
             editKey: this.editKey, editText: this.editText, editSelectAll: this.editSelectAll, caretOn: this.caretOn,
             captureKey: this.captureKey, fx: fx, glassOpacity: this.settings.glassOpacity,
-            icons: this.owner.allIcons, badge: this.badge, surfaceDepth: SurfaceDepthMode(this.settings)}
+            icons: this.owner.allIcons, badge: this.badge, surfaceDepth: SurfaceDepthMode(this.settings),
+            backdrop: this.HasOwnProp("backdrop") ? this.backdrop : 0}
     }
 
     ReleaseUiCache() {
@@ -1846,6 +1863,7 @@ class SettingsWindow {
                     } else {
                         SetTimer(this.glowTimer, 0)
                         this.glowOnTick := true
+                        this.RefreshBackdrop()
                         ; The DIB is only a spare while the glow is off, and the panel size only
                         ; changes on a display change, which releases it anyway. Tearing the whole
                         ; surface down and reallocating it on every paint buys nothing.
@@ -2311,6 +2329,8 @@ class SettingsWindow {
         SetTimer(this.animTimer, 0)
         this.ClearFx()
         this.ReleaseUiCache()
+        if this.HasOwnProp("backdrop")
+            BackdropInvalidate(this.backdrop)
         this.visible := this.closing := false
         this.animMotion := this.animDockRect := this.animT := 0
         this.animFramePending := false
@@ -2333,6 +2353,8 @@ class SettingsWindow {
         for msg in this.messages
             OnMessage(msg, this.mouseHandler, 0)
         this.surface.Dispose()
+        if this.HasOwnProp("backdrop")
+            FreeBackdrop(this.backdrop)
         bmp := this.badge, this.badge := 0
         DisposeCachedBitmap(&bmp)
         this.gui.Destroy()
@@ -2853,12 +2875,29 @@ TestSettingsAndUi(checks, apps, wa, process) {
             DisposeCachedBitmap(&sb0)
             DisposeCachedBitmap(&sb1)
         }
-        ; The backing plate keeps the panel opaque even at the lowest glass opacity.
+        ; The panel is covered by the backdrop plus a translucent tint, not by an opaque plate.
         sf2 := sf0.Clone(), sf2.glassOpacity := 55
         plateBmp := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf2))
         try Check(checks, TestPixelAlpha(plateBmp, 310, 240) = 255 && TestPixelAlpha(plateBmp, 100, 300) = 255
-            && TestPixelAlpha(plateBmp, 0, 0) = 0, "Settings panel backing is opaque")
+            && TestPixelAlpha(plateBmp, 0, 0) = 0, "Settings panel stays covered with a transparent corner")
         finally DisposeCachedBitmap(&plateBmp)
+        ; With a backdrop behind it the panel is no longer a flat plate: the blurred pixels reach
+        ; the surface through the tint.
+        probeStore := NewBackdrop()
+        try {
+            probeStore.captured := true
+            probeStore.image := RenderToCachedBitmap(620, 476, (g) => GlassShape(g, 0, 0, 620, 476, 0, 0xFFFF00FF))
+            sf3 := sf2.Clone(), sf3.backdrop := probeStore
+            tinted := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf3))
+            plain := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf2))
+            try Check(checks, TestPixelArgb(tinted, 60, 250) != TestPixelArgb(plain, 60, 250)
+                && ((TestPixelArgb(tinted, 60, 250) >> 16) & 255) > ((TestPixelArgb(plain, 60, 250) >> 16) & 255),
+                "Settings panel shows the backdrop through a translucent tint")
+            finally {
+                DisposeCachedBitmap(&tinted)
+                DisposeCachedBitmap(&plain)
+            }
+        } finally FreeBackdrop(probeStore)
         fxA := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1000)
         fxMid := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1090)
         fxB := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1400)
