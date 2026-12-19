@@ -186,6 +186,16 @@ ComputeAnimDurations(settings) {
 
 ShowPaceTicks(frame) => !frame.HasOwnProp("showPaceTicks") || frame.showPaceTicks
 
+QuotaHasPaceTick(frame) {
+    q := frame.HasOwnProp("quota") ? frame.quota : 0
+    if !q || !q.HasOwnProp("lines")
+        return false
+    for row in q.lines
+        if row.HasOwnProp("timePct") && row.timePct >= 0
+            return true
+    return false
+}
+
 DrawGearIcon(g, cx, cy, r, color) {
     pen := 0
     Gp("CreatePen1", "UInt", color, "Float", Max(1, r * 0.29), "Int", 2, "Ptr*", &pen)

@@ -393,7 +393,7 @@ CoachStatusState(coach) {
         case "attention":
             return {key: "attention", label: "Attention", color: 0xFFFBBF24}
         case "ok":
-            return {key: "ok", label: "Synced", color: 0xFF34D399}
+            return {key: "ok", label: "In sync", color: 0xFF34D399}
         default:
             return {key: "offline", label: "Offline", color: 0xFF94A3B8}
     }
@@ -401,11 +401,11 @@ CoachStatusState(coach) {
 
 MemoryStatusState(mem) {
     if mem.running > 0
-        key := "running", label := "Running " mem.running, color := 0xFF34D399
+        key := "running", label := mem.running " jobs running", color := 0xFF34D399
     else if mem.failed > 0
-        key := "failed", label := "Failed " mem.failed, color := 0xFFF87171
+        key := "failed", label := mem.failed " jobs failed", color := 0xFFF87171
     else if mem.pending > 0
-        key := "pending", label := "Pending " mem.pending, color := 0xFFFBBF24
+        key := "pending", label := mem.pending " handoffs waiting", color := 0xFFFBBF24
     else if !mem.ok
         key := "offline", label := "Offline", color := 0xFF94A3B8
     else
@@ -658,8 +658,14 @@ PaintQuotaPopoverStatic(frame, g) {
         PaintQuotaDeckStage(frame, g)
     y := full.h - S(24)
     PaintEtchedDivider(g, S(14), full.h - S(26), innerW, frame.scale, depth)
-    GlassText(g, (q.stale ? "Cached · " : "Updated ") TelemetryUiText(q.updatedAt), S(14), y, innerW - S(118), S(20), S(10), 0, 0xFFA8B3C5)
-    if !ShowPaceTicks(frame)
+    unused := true
+    for row in q.lines
+        unused := unused && row.pct <= 0
+    footerText := (q.stale ? "Cached · " : "Updated ") TelemetryUiText(q.updatedAt)
+    if unused
+        footerText .= " · nothing used yet"
+    GlassText(g, footerText, S(14), y, innerW - S(118), S(20), S(10), 0, 0xFFA8B3C5)
+    if !ShowPaceTicks(frame) || !QuotaHasPaceTick(frame)
         return
     GlassShape(g, S(14) + innerW - S(62), y + (S(20) - S(9)) / 2, S(2.6), S(9), S(1.3), 0xFFFFFFFF)
     GlassText(g, "Time left", S(14) + innerW - S(55), y, S(55), S(20), S(10), 0, 0xFFA8B3C5, 2)
@@ -1904,7 +1910,7 @@ class LayeredSurface {
             try {
                 PaintGlassPath(g, shellPath, p, p, w, h, fillTop, 0x5A000000, 1, fillBot, true)
                 Gp("Flush", "Ptr", g, "Int", 1)
-                contentA := Min(1.0, Max(0.0, (t - 0.14) / 0.55))
+                contentA := Min(1.0, Max(0.0, (t - 0.66) / 0.30))
                 if contentA > 0.01 {
                     m := Max(2, Round((inset + 1) * scale))
                     clipW := Max(1, curRect.w - 2 * m), clipH := Max(1, curRect.h - 2 * m)
@@ -3845,17 +3851,17 @@ PaintMemoryPopover(frame, g) {
     GlassText(g, state.label, S(144), S(5), S(144), S(24), S(11), 1, state.color, 2)
     PaintSculptedDot(g, S(297), S(17), S(3), state.color, frame.scale, depth)
     PaintEtchedDivider(g, S(14), S(33), S(288), frame.scale, depth)
-    for i, label in ["Pending", "Running", "Handoffs", "Projects"] {
-        x := S(14 + (i - 1) * 72)
-        GlassText(g, String(mem.%label%), x, S(36), S(72), S(22), S(16), 1, 0xFFF1F5F9, 1)
-        GlassText(g, label, x, S(57), S(72), S(15), S(10), 0, muted, 1)
+    for pair in [["pending", "Waiting"], ["running", "In progress"], ["handoffs", "Handoffs"], ["projects", "Projects"]] {
+        x := S(14 + (A_Index - 1) * 72)
+        GlassText(g, String(mem.%pair[1]%), x, S(36), S(72), S(22), S(16), 1, 0xFFF1F5F9, 1)
+        GlassText(g, pair[2], x, S(57), S(72), S(15), S(10), 0, muted, 1)
     }
     PaintEtchedDivider(g, S(14), S(77), S(288), frame.scale, depth)
     GlassText(g, "Latest Handoff", S(14), S(81), S(140), S(18), S(10.5), 1, light)
     GlassText(g, TelemetryUiText(mem.latestAuthor), S(154), S(81), S(148), S(18), S(10), 0, muted, 2)
     GlassText(g, MemoryCacheText(mem.latestTitle, "No pending handoffs"), S(14), S(100), S(288), S(20), S(12), 1, 0xFFFFFFFF)
     if mem.latestNext != ""
-        GlassText(g, "Next: " mem.latestNext, S(14), S(121), S(288), S(18), S(10.5), 0, light)
+        GlassText(g, "Next: " mem.latestNext, S(14), S(121), S(288), S(18), S(12), 1, 0xFFFFFFFF)
     if MemoryHasDispatch(mem) {
         dispatch := "Dispatch · " TelemetryUiText(mem.latestJobTarget, "--") " · " TelemetryUiText(mem.latestJobStatus, "--") " — " mem.latestJobTitle
         GlassText(g, dispatch, S(14), S(142), S(288), S(18), S(10), 0, state.color)
@@ -3865,11 +3871,11 @@ PaintMemoryPopover(frame, g) {
         coach := mem.coach, cState := CoachStatusState(coach)
         coachY := MemoryHasDispatch(mem) ? 166 : 144
         PaintEtchedDivider(g, S(14), S(coachY), S(288), frame.scale, depth)
-        GlassText(g, "Coach " Chr(183) " v" TelemetryUiText(coach.version, "--"), S(14), S(coachY + 4), S(124), S(20), S(11.5), 1, 0xFFFFFFFF)
-        GlassText(g, "Stage " coach.stage "/" coach.stageTotal " " Chr(183) " " cState.label, S(138), S(coachY + 4), S(150), S(20), S(10.5), 1, cState.color, 2)
+        GlassText(g, "Playbook coach v" TelemetryUiText(coach.version, "--"), S(14), S(coachY + 4), S(124), S(20), S(11), 1, 0xFFFFFFFF)
+        GlassText(g, "Stage " coach.stage " of " coach.stageTotal " " Chr(183) " " cState.label, S(138), S(coachY + 4), S(150), S(20), S(10.5), 1, cState.color, 2)
         PaintSculptedDot(g, S(297), S(coachY + 14), S(3), cState.color, frame.scale, depth)
         QuotaMeter(g, S(14), S(coachY + 27), S(288), S(4.5), coach.maxChars > 0 ? Min(100, Round(100 * coach.chars / coach.maxChars)) : 0, 0x28FFFFFF, cState.color, -1, depth)
-        GlassText(g, "Playbook " coach.chars "/" coach.maxChars, S(14), S(coachY + 36), S(122), S(16), S(10), 0, muted)
+        GlassText(g, "Playbook text " coach.chars "/" coach.maxChars, S(14), S(coachY + 36), S(122), S(16), S(10), 0, muted)
         GlassText(g, "Agents " coach.synced "/" coach.totalAgents " " Chr(183) " L0 " coach.l0Rate "% " Chr(183) " Drafts " coach.staging, S(136), S(coachY + 36), S(166), S(16), S(10), 0, light, 2)
         GlassText(g, TelemetryUiText(coach.agentsLine, "No agents"), S(14), S(coachY + 55), S(288), S(18), S(10.5), 1, 0xFFE2E8F0)
         noteColor := cState.key = "attention" || cState.key = "studying" ? cState.color : muted
@@ -6383,7 +6389,7 @@ class AIDock {
                 deck := disp.deck
                 if deck && this.popT < 0.995 {
                     deck := deck.Clone()
-                    deck.contentA := Min(1.0, Max(0.0, (this.popT - 0.14) / 0.55))
+                    deck.contentA := Min(1.0, Max(0.0, (this.popT - 0.66) / 0.30))
                     deck.reveal *= deck.contentA
                 }
                 deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
