@@ -361,7 +361,7 @@ TestDockGlass(checks, apps) {
     TestMemoryGlass(checks, apps.Length, wa, process)
     TestContextGlass(checks, apps.Length, wa, quotas, process)
     TestIconBreath(checks)
-    TestQuotaDeck(checks, process)
+    TestQuotaDeck(checks)
     TestMagnificationGlass(checks, apps, wa, quotas, process)
     TestBorderGlow(checks, process)
     TestUnfoldingGlass(checks, process)
@@ -672,7 +672,7 @@ TestRoutePanel(checks) {
     }
 }
 
-TestQuotaDeck(checks, process) {
+TestQuotaDeck(checks) {
     Row(label, pct, source, group, window, timePct := 50) => {label: label, pct: pct,
         value: pct "%", reset: "Resets 12:30", timePct: timePct, source: source, group: group, window: window}
     Quota(lines) => {ok: true, stale: false, pct: lines[1].pct, short: lines[1].pct "%", reset: lines[1].reset,
@@ -913,128 +913,7 @@ TestQuotaDeck(checks, process) {
         && !probe.deckPendingSince && probe.deckCommitX = -9999 && probe.deckCommitY = -9999,
         "Leaving the popover clears hover immediately")
 
-    before := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-    bRest := bEntrance := bExtract := bPop := bPair := bPairTick := bSingle := bSingleTick := bNoTime := 0
-    CheckHero(frame, bmp) {
-        idle := frame.Clone(), idle.deck := frame.deck.Clone()
-        idle.deck.values := [0.0], idle.deck.hover := 0, idle.deck.tiltT := 1
-        heroLayout := ComputeQuotaDeckLayout(idle), area := heroLayout.area
-        hero := heroLayout.items[1], lifted := ComputeQuotaDeckLayout(frame).items[1]
-        Check(checks, area.h = 240 && Abs(hero.cx - (area.x + area.w / 2)) <= 1 && hero.cy = area.y + 118
-            && hero.rRest = 60 && Abs(hero.r - 60 - DeckOuterBand(0, 1)) < 0.000001 && !hero.pill && !heroLayout.tiltT && Flat(hero.xf)
-            && lifted.cx = hero.cx && lifted.cy = hero.cy - 2 && Abs(lifted.r - 86 - DeckOuterBand(1, 1)) < 0.000001
-            && !lifted.pill && Flat(lifted.xf),
-            frame.badge " single source lifts vertically in place and stays flat")
-        fy := lifted.cy + lifted.r + 6
-        Check(checks, fy + 7 < area.y + area.h && TestPixelAlpha(bmp, lifted.cx, fy) > 180
-            && TestPixelAlpha(bmp, lifted.cx, fy + 4) > 0 && !TestPixelAlpha(bmp, lifted.cx, fy + 7),
-            frame.badge " ground shadow fades fully inside the stage")
-        state := {base: AIDock.Prototype, popT: 1, popMotion: 0}
-        display := {hover: 1, contentKey: frame.badge, layers: frame.deck.layers, quota: frame.quota, fullRect: frame.rect, scale: 1}
-        state.UpdateQuotaDeckState(display, 1000, area.x + 5, area.y + 5)
-        flatStage := !state.deckHoverLayer && !state.tiltAnim.val
-        state.UpdateQuotaDeckState(display, 1016, hero.cx + hero.rRest - 2, hero.cy)
-        state.UpdateQuotaDeckState(display, 1150, hero.cx + hero.rRest - 2, hero.cy)
-        Check(checks, !state.deckHoverLayer && !state.deckValues[1] && !display.deck.tiltT,
-            frame.badge " single source waits through 134 ms")
-        state.UpdateQuotaDeckState(display, 1151, hero.cx + hero.rRest - 2, hero.cy)
-        Check(checks, flatStage && state.deckHoverLayer = 1 && !display.deck.tiltT && state.deckAnim[1].to = 1,
-            frame.badge " stage and entrance hover keep the single source level")
-    }
-    ArcPixel(bmp, item, angle) {
-        rad := angle * 0.017453292519943295, radius := item.coreR - Round(8.5)
-        return TestPixelArgb(bmp, Round(item.cx + radius * Cos(rad)), Round(item.cy + radius * Sin(rad))) & 0xFFFFFF
-    }
-    ArcPixelAt(bmp, item, angle, rr) {
-        rad := angle * 0.017453292519943295, radius := rr > 0 ? rr : item.coreR - Round(8.5)
-        return TestPixelArgb(bmp, Round(item.cx + radius * Cos(rad)), Round(item.cy + radius * Sin(rad))) & 0xFFFFFF
-    }
-    try {
-        bRest := RenderToCachedBitmap(agRect.w, agRect.h, PaintQuotaDeck.Bind(restFrame))
-        clean := true
-        Loop 180 {
-            y := layout.targetCy - 90 + A_Index - 1
-            Loop 90 {
-                if TestPixelAlpha(bRest, layout.targetCx + A_Index - 1, y) {
-                    clean := false
-                    break
-                }
-            }
-            if !clean
-                break
-        }
-        Check(checks, clean && TestPixelAlpha(bRest, first.cx, first.cy), "Right edge of the idle showcase stays fully transparent")
-        entrance := restFrame.Clone(), entrance.deck := restFrame.deck.Clone()
-        entrance.deck.elapsedMs := 360
-        bEntrance := RenderToCachedBitmap(agRect.w, agRect.h, PaintQuotaDeck.Bind(entrance))
-        Check(checks, ArcPixel(bEntrance, first, -180) = 0xC084FC && ArcPixel(bEntrance, first, -270) != 0xC084FC
-            && ArcPixel(bRest, first, -180) = 0xC084FC, "Core arc visibly advances after 360 ms")
-        bExtract := RenderToCachedBitmap(agRect.w, agRect.h, PaintQuotaDeck.Bind(selectedFrame))
-        floorY := selected.cy + selected.r + 6
-        floorPixel := TestPixelArgb(bExtract, selected.cx, floorY)
-        Check(checks, (floorPixel >> 24) > 180 && (floorPixel & 255) < 110
-            && TestPixelAlpha(bExtract, selected.cx + 45, floorY) < (floorPixel >> 24)
-            && !TestPixelAlpha(bExtract, selected.cx, floorY + 15), "Dark contact shadow fades below the rim")
-        bPop := RenderToCachedBitmap(agRect.w, agRect.h, PaintQuotaPopover.Bind(selectedFrame))
-        Check(checks, bRest && bPop && !TestPixelAlpha(bRest, 20, 30) && TestPixelAlpha(bPop, 20, 30) > 200,
-            "Dynamic deck is transparent outside the tray and the complete popover includes its header")
-
-        for entry in qCodex.lines
-            entry.pct := entry.timePct := 50, entry.value := "50%"
-        codexRect := {x: 0, y: 0, w: 440, h: 38 + 28 + QuotaDeckHeight(1)}
-        pairFrame := {rect: codexRect, full: codexRect, scale: 1, quota: qCodex,
-            deck: {layers: codexLayers, values: [1.0], reveal: 1.0, hover: 1}, showPaceTicks: false, badge: "CX"}
-        pairItem := ComputeQuotaDeckLayout(pairFrame).items[1]
-        bPair := RenderToCachedBitmap(codexRect.w, codexRect.h, PaintQuotaDeck.Bind(pairFrame))
-        CheckHero(pairFrame, bPair)
-        tickFrame := pairFrame.Clone(), tickFrame.showPaceTicks := true
-        bPairTick := RenderToCachedBitmap(codexRect.w, codexRect.h, PaintQuotaDeck.Bind(tickFrame))
-        HasArcColor(bmp, item, angle, rr, rgb) {
-            rad := angle * 0.017453292519943295, base := rr > 0 ? rr : item.coreR - Round(8.5)
-            Loop 7 {
-                r := base - 3 + A_Index - 1
-                if (TestPixelArgb(bmp, Round(item.cx + r * Cos(rad)), Round(item.cy + r * Sin(rad))) & 0xFFFFFF) = rgb
-                    return true
-            }
-            return false
-        }
-        Check(checks, HasArcColor(bPair, pairItem, 150, 0, 0xC084FC) && !HasArcColor(bPair, pairItem, 80, 0, 0xC084FC)
-            && ArcPixelAt(bPairTick, pairItem, 120, 0) != ArcPixelAt(bPair, pairItem, 120, 0),
-            "Half-filled weekly band and pace tick coincide at 120 degrees")
-        Check(checks, HasArcColor(bPair, pairItem, 285, 0, 0x38BDF8)
-            && !HasArcColor(bPair, pairItem, 315, 0, 0x38BDF8)
-            && ArcPixelAt(bPairTick, pairItem, 300, 0) != ArcPixelAt(bPair, pairItem, 300, 0),
-            "Half-filled 5h band and pace tick coincide at 300 degrees")
-
-        qSingle := Quota([Row("Primary", 25, "qoder.primary", "primary", "single", 25)])
-        singleLayers := QuotaLayerDefinitions("Qoder CN", qSingle)
-        singleLayers[1].order := qLayers[1].order
-        singleRect := {x: 0, y: 0, w: 440, h: 38 + 28 + QuotaDeckHeight(1)}
-        singleFrame := {rect: singleRect, full: singleRect, scale: 1, quota: qSingle,
-            deck: {layers: singleLayers, values: [1.0], reveal: 1.0, hover: 1}, showPaceTicks: false, badge: "QD"}
-        singleItem := ComputeQuotaDeckLayout(singleFrame).items[1]
-        bSingle := RenderToCachedBitmap(singleRect.w, singleRect.h, PaintQuotaDeck.Bind(singleFrame))
-        CheckHero(singleFrame, bSingle)
-        singleFrame.showPaceTicks := true
-        bSingleTick := RenderToCachedBitmap(singleRect.w, singleRect.h, PaintQuotaDeck.Bind(singleFrame))
-        qSingle.lines[1].timePct := -1
-        bNoTime := RenderToCachedBitmap(singleRect.w, singleRect.h, PaintQuotaDeck.Bind(singleFrame))
-        rgb := QuotaDeckLayerColor(singleLayers[1], 1) & 0xFFFFFF
-        Check(checks, ArcPixel(bSingle, singleItem, -90) = rgb && ArcPixel(bSingle, singleItem, -135) = rgb
-            && ArcPixel(bSingle, singleItem, -170) = rgb && ArcPixel(bSingle, singleItem, -70) != rgb
-            && ArcPixel(bSingle, singleItem, 20) != rgb, "Single ring drains clockwise from noon to three")
-        Check(checks, ArcPixel(bSingleTick, singleItem, -180) = 0xFFFFFF && ArcPixel(bNoTime, singleItem, -180) = rgb,
-            "Single ring shows a pace tick only with timing data and ticks enabled")
-        TestQuotaDeckCache(checks, qAg, agLayers, layout)
-    } finally {
-        for bmp in [bRest, bEntrance, bExtract, bPop, bPair, bPairTick, bSingle, bSingleTick, bNoTime]
-            if bmp {
-                temp := bmp
-                DisposeCachedBitmap(&temp)
-            }
-    }
-    after := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-    Check(checks, before = after, "Quota deck rendering GDI delta " (after - before))
+    TestQuotaDeckCache(checks, qAg, agLayers, layout)
 }
 
 TestQuotaDeckCache(checks, q, layers, layout) {

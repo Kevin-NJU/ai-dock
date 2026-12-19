@@ -495,45 +495,6 @@ PaintQuotaDeckArcs(frame, g, item, opacity) {
     }
 }
 
-PaintQuotaDeckFace(frame, g, item, color, frontAlpha, opacity) {
-    S(px) => Round(px * frame.scale)
-    r := item.r, e := item.e, box := Buffer(16), brush := 0
-    NumPut("Float", -r, "Float", -r, "Float", 2 * r, "Float", 2 * r, box)
-    for gradient in [[LerpArgb(0xCC283244, 0xE0222B3C, e), LerpArgb(0xE0121722, 0xEE0F131C, e)],
-        [0x2CFFFFFF, 0x00FFFFFF]] {
-        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", ScaleArgbAlpha(gradient[1], opacity),
-            "UInt", ScaleArgbAlpha(gradient[2], opacity), "Int", 2, "Int", 3, "Ptr*", &brush)
-        try Gp("FillEllipse", "Ptr", g, "Ptr", brush, "Float", -r, "Float", -r, "Float", 2 * r, "Float", 2 * r)
-        finally Gp("DeleteBrush", "Ptr", brush)
-    }
-    GlassEllipse(g, 0, 0, r, r, (Round((0x1C + 0x10 * e) * opacity) << 24) | (color & 0xFFFFFF))
-    GlassEllipseArc(g, 0, 0, r, r, frame.scale * (1 + 0.45 * e), 0, 360,
-        ScaleArgbAlpha(LerpArgb(0x64FFFFFF, 0x9CFFFFFF, e), opacity), 0)
-    GlassEllipseArc(g, 0, 0, r, r, frame.scale * 1.55, -162, 108,
-        ScaleArgbAlpha(LerpArgb(0x88FFFFFF, 0xC4FFFFFF, e), opacity), 0)
-    GlassEllipseArc(g, 0, 0, r, r, frame.scale * 1.1, 22, 95,
-        ScaleArgbAlpha(0x34000000 | (color & 0xFFFFFF), opacity), 0)
-    PaintQuotaDeckArcs(frame, g, item, opacity)
-    if !item.hasIcon
-        return
-    ; This clip lives only for the saved face transform. Intersect the unfolding clip.
-    ; The idle well shrinks so the inner short-window arc has room beside the outer ring.
-    wellR := item.coreR * (0.55 + 0.07 * e), iconR := item.coreR * 0.40, path := 0
-    iconAlpha := opacity * (1.0 - 0.90 * frontAlpha)
-    GlassEllipse(g, 0, 0, wellR, wellR, ScaleArgbAlpha(0xC60B0F18, opacity))
-    GlassEllipseArc(g, 0, 0, wellR, wellR, frame.scale, 0, 360, ScaleArgbAlpha(0x34FFFFFF, opacity), 0)
-    Gp("CreatePath", "Int", 0, "Ptr*", &path)
-    try {
-        Gp("AddPathEllipse", "Ptr", path, "Float", -wellR, "Float", -wellR, "Float", 2 * wellR, "Float", 2 * wellR)
-        Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 1)
-        if frame.HasOwnProp("icon") && frame.icon
-            GlassImage(g, QuotaIconDepth(frame.icon), -iconR, -iconR, 2 * iconR, 2 * iconR, iconAlpha)
-        else
-            GlassText(g, TelemetryUiText(frame.HasOwnProp("badge") ? frame.badge : "", "AI"),
-                -wellR, -wellR, 2 * wellR, 2 * wellR, r * 0.43, 1, ScaleArgbAlpha(0xFFFFFFFF, iconAlpha), 1)
-    } finally Gp("DeletePath", "Ptr", path)
-}
-
 PaintQuotaDeckReadout(g, item, frontAlpha) {
     layer := item.layer, cx := item.cx, cy := item.cy
     ; The type is sized from the ring's final radius, so it does not grow while it fades in.
@@ -572,84 +533,6 @@ PaintQuotaDeckReadout(g, item, frontAlpha) {
     }
 }
 
-PaintQuotaDeckLayer(frame, g, item, maxT, activeIdx) {
-    S(px) => Round(px * frame.scale)
-    opacity := item.appear * (activeIdx > 0 && item.index != activeIdx ? (1.0 - 0.24 * maxT) : 1.0)
-    if opacity <= 0.001
-        return
-    r := item.r, e := item.e, xf := item.xf
-    ; The readout only appears once the ring has nearly landed, so the text does not drift while the
-    ; disc is still travelling.
-    frontAlpha := e > 0.92 ? Min(1.0, (e - 0.92) / 0.08) : 0.0
-    color := QuotaDeckLayerAccent(item.layer)
-    slabThick := S(9.0) * item.tiltFactor
-    depth := item.tiltFactor + e
-    ; Shadow, four back slices, then face. Each local transform composes with the shell translation.
-    for pass in [5, 4, 3, 2, 1, 0] {
-        if pass && pass < 5 && item.tiltFactor <= 0.03
-            continue
-        dx := pass = 5 ? frame.scale * (1.5 + 4.0 * depth) : slabThick * pass / 4
-        dy := pass = 5 ? frame.scale * (3.0 + 5.5 * depth) : slabThick * 0.42 * pass / 4
-        if pass = 5 && frame.deck.layers.Length = 1
-            stage := QuotaDeckArea(frame), dy := Min(dy, stage.y + stage.h - item.cy - r - S(10))
-        state := matrix := 0
-        Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
-        try {
-            Gp("CreateMatrix2", "Float", xf.m11, "Float", xf.m12, "Float", xf.m21, "Float", xf.m22,
-                "Float", item.cx + dx, "Float", item.cy + dy, "Ptr*", &matrix)
-            try Gp("MultiplyWorldTransform", "Ptr", g, "Ptr", matrix, "Int", 0)
-            finally Gp("DeleteMatrix", "Ptr", matrix)
-            if pass = 5 {
-                Loop 3 {
-                    sr := r + S(8 - 2.5 * A_Index)
-                    GlassEllipse(g, 0, 0, sr, sr, Round(A_Index * (7 + 9 * depth) * opacity) << 24)
-                }
-            } else if pass {
-                GlassEllipse(g, 0, 0, r, r, ScaleArgbAlpha(0x2E101624, opacity))
-                rim := Round(0x70 - (pass - 1) * (0x70 - 0x24) / 3)
-                GlassEllipseArc(g, 0, 0, r, r, frame.scale, 0, 360,
-                    ScaleArgbAlpha((rim << 24) | (color & 0xFFFFFF), opacity), 0)
-                if pass = 1
-                    GlassEllipseArc(g, 0, 0, r, r, frame.scale * 1.1, -155, 95,
-                        ScaleArgbAlpha(0x34FFFFFF, opacity), 0)
-            } else
-                PaintQuotaDeckFace(frame, g, item, color, frontAlpha, opacity)
-        } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
-    }
-    if frontAlpha > 0
-        PaintQuotaDeckReadout(g, item, frontAlpha * opacity)
-}
-
-PaintQuotaDeckFloorShadow(frame, g, activeItem) {
-    S(px) => Round(px * frame.scale)
-    fx := activeItem.cx, fy := activeItem.cy + activeItem.r + S(6)
-    stage := QuotaDeckArea(frame)
-    available := Max(1, stage.y + stage.h - fy - S(2))
-    ratio := activeItem.r / Max(1.0, S(66))
-    shadowE := Min(1.0, Max(0.0, (activeItem.e - 0.04) / 0.72)) * activeItem.appear
-    if shadowE <= 0
-        return
-    rgb := QuotaDeckLayerAccent(activeItem.layer) & 0xFFFFFF
-    center := Buffer(8), edge := Buffer(4)
-    NumPut("Float", fx, "Float", fy, center)
-    for spec in [[64, 13, 0x8A000000], [36, 5.5, 0xAE000000], [52, 9.5, 0x42000000 | rgb]] {
-        rx := S(spec[1]) * ratio * (0.65 + 0.35 * shadowE), ry := Min(available, S(spec[2]) * (0.85 + 0.15 * ratio))
-        path := brush := 0, count := 1
-        NumPut("UInt", spec[3] & 0xFFFFFF, edge)
-        Gp("CreatePath", "Int", 0, "Ptr*", &path)
-        try {
-            Gp("AddPathEllipse", "Ptr", path, "Float", fx - rx, "Float", fy - ry, "Float", 2 * rx, "Float", 2 * ry)
-            Gp("CreatePathGradientFromPath", "Ptr", path, "Ptr*", &brush)
-            try {
-                Gp("SetPathGradientCenterPoint", "Ptr", brush, "Ptr", center)
-                Gp("SetPathGradientCenterColor", "Ptr", brush, "UInt", ScaleArgbAlpha(spec[3], shadowE))
-                Gp("SetPathGradientSurroundColorsWithCount", "Ptr", brush, "Ptr", edge, "Int*", &count)
-                Gp("FillPath", "Ptr", g, "Ptr", brush, "Ptr", path)
-            } finally Gp("DeleteBrush", "Ptr", brush)
-        } finally Gp("DeletePath", "Ptr", path)
-    }
-}
-
 QuotaDeckPillLabel(layer) {
     label := TelemetryUiText(layer.label, "Source")
     if label = "Claude / GPT"
@@ -682,34 +565,6 @@ PaintQuotaDeckPill(frame, g, item, activeIdx) {
     if p.w > S(30)
         GlassText(g, QuotaDeckPillLabel(item.layer), p.x + S(15), p.y, p.w - S(21), p.h,
             S(10), 1, ScaleArgbAlpha(hot ? 0xFFFFFFFF : 0xFFC5D0E0, opacity), 1)
-}
-
-PaintQuotaDeck(frame, g) {
-    if !frame.HasOwnProp("deck") || !frame.deck || !frame.deck.layers.Length
-        return
-    S(px) => Round(px * frame.scale)
-    layout := ComputeQuotaDeckLayout(frame), area := layout.area, moving := [], state := 0
-    Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
-    try {
-        Gp("SetClipRect", "Ptr", g, "Float", area.x, "Float", area.y, "Float", area.w, "Float", layout.items.Length = 1 ? area.h : area.h - S(24), "Int", 1)
-        Loop layout.items.Length {
-            item := layout.items[layout.items.Length - A_Index + 1]
-            if item.t <= 0.12
-                PaintQuotaDeckLayer(frame, g, item, layout.maxT, layout.activeIdx)
-            else {
-                pos := moving.Length + 1
-                while pos > 1 && moving[pos - 1].t > item.t
-                    pos -= 1
-                moving.InsertAt(pos, item)
-            }
-        }
-        if layout.activeIdx && layout.items[layout.activeIdx].e > 0.04
-            PaintQuotaDeckFloorShadow(frame, g, layout.items[layout.activeIdx])
-        for item in moving
-            PaintQuotaDeckLayer(frame, g, item, layout.maxT, layout.activeIdx)
-    } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
-    for item in layout.items
-        PaintQuotaDeckPill(frame, g, item, layout.activeIdx)
 }
 
 StepRouteSpring(value, velocity, desired, dtMs, stiffness := 210.0, damping := 26.0) {
@@ -917,11 +772,6 @@ PaintRouteButtons(frame, g) {
             PaintRouteButton(frame, g, rect, labels[i], accents[i], i = selected, down, hot, depth)
         }
     } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
-}
-
-PaintPopoverOverlay(frame, g) {
-    PaintQuotaDeck(frame, g)
-    PaintRouteButtons(frame, g)
 }
 
 RenderDeckPreviews(outDir) {

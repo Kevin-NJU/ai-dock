@@ -5573,7 +5573,7 @@ class AIDock {
     }
 
     MaybeRefreshQuotaOnDemand(now) {
-        if now - this.lastQuotaRefresh >= 25000
+        if now - this.lastQuotaRefresh >= this.quotaPeriod
             this.RefreshQuota(false)
     }
 
