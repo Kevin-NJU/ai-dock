@@ -3266,8 +3266,12 @@ SetDeckTubeBlend(brush, colors, positions) {
     Gp("SetLinePresetBlend", "Ptr", brush, "Ptr", stops, "Ptr", offsets, "Int", colors.Length)
 }
 
+DeckGlassModulePath() {
+    return A_ScriptDir "\quota-glass15.dll"
+}
+
 PaintDeckGlassTube(g, r, start, sweep, stroke, color, progress, context) {
-    static module := DllCall("LoadLibraryW", "Str", A_ScriptDir "\quota-glass15.dll", "Ptr")
+    static module := DllCall("LoadLibraryW", "Str", DeckGlassModulePath(), "Ptr")
     static render := module ? DllCall("GetProcAddress", "Ptr", module, "AStr", "RenderTube", "Ptr") : 0
     if render {
         scale := context.scale, xf := context.xf
@@ -4037,6 +4041,9 @@ RenderBorderComparison(outDir, png) {
 
 RunGlassRenderingChecks() {
     checks := {failures: 0}, wa := {l: 0, t: 0, r: 1920, b: 1080}
+    module := DllCall("LoadLibraryW", "Str", DeckGlassModulePath(), "Ptr")
+    Check(checks, module && DllCall("GetProcAddress", "Ptr", module, "AStr", "RenderTube", "Ptr"),
+        "native glass module loads and exports RenderTube")
     for edge in ["left", "right", "top", "bottom"] {
         full := ComputeDockedRect(edge, true, wa, 2, 7)
         for index in [1, 7] {

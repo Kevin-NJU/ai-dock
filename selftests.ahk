@@ -30,7 +30,8 @@ RunSelfTest() {
     Check(checks, drag8 > 0 && drag8 < drag16
         && Abs(ApplyDragDamping(drag8, 100, 100, 30, 20, 8.0) - drag16) < 0.0001,
         "two 8 ms drag steps match one 16 ms step")
-    apps := LoadApps(A_ScriptDir "\apps.ini")
+    appsPath := FileExist(A_ScriptDir "\apps.ini") ? A_ScriptDir "\apps.ini" : A_ScriptDir "\apps.example.ini"
+    apps := LoadApps(appsPath)
     expected := ["ChatGPT", "Codex", "Gemini", "Antigravity", "Claude", "Qoder CN", "Doubao"]
     Check(checks, apps.Length = expected.Length, "load all seven apps")
     for idx, app in apps {
