@@ -391,7 +391,6 @@ PaintQuotaDeckStage(frame, g) {
     area := QuotaDeckArea(frame), scale := frame.scale
     S(px) => Round(px * scale)
     full := frame.HasOwnProp("full") ? frame.full : frame.rect
-    PaintEtchedDivider(g, S(14), area.y - S(2), full.w - S(28), scale, SurfaceDepthMode(frame))
     cx := area.x + area.w / 2, cy := area.y + area.h * 0.48
     rx := area.w * 0.44, ry := area.h * 0.42
     path := 0
@@ -702,6 +701,35 @@ PaintRouteButtons(frame, g) {
     } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
 }
 
+GlassTextFixture(light, g) {
+    GlassShape(g, 0, 0, 880, 644, 0, light ? 0xFFF7F8FB : 0xFF111215)
+    GlassShape(g, 390, 38, 514, 86, 12, light ? 0xFF519CFF : 0xFF2D538C)
+    GlassShape(g, 435, 76, 362, 12, 3, 0xC8FFFFFF)
+    for i, width in [154, 444, 878, 867, 466] {
+        Loop Floor(width / 24)
+            GlassShape(g, (A_Index - 1)*24, 231+(i-1)*57, 18, 19, 2, light ? 0xDC14181C : 0xA0F4F6FA)
+    }
+}
+
+PreviewGlassText(frame, outDir, png) {
+    for theme in ["dark", "light"] {
+        scene := LayeredSurface(), hd := frame.Clone(), hd.scale := 2, hd.surfaceDepth := 0
+        hd.rect := hd.full := {x:0, y:0, w:880, h:644}
+        hd.backdrop := NewBackdrop()
+        try {
+            scene.RenderToSelf(880, 644, GlassTextFixture.Bind(theme = "light"))
+            if !BackdropCapture(hd.backdrop, hd.rect, scene.dc)
+                throw Error("Missing fixture backdrop")
+            bmp := RenderToCachedBitmap(880, 644, PaintQuotaPopover.Bind(hd))
+            try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\glass-" theme ".png", "Ptr", png, "Ptr", 0)
+            finally DisposeCachedBitmap(&bmp)
+        } finally {
+            FreeBackdrop(hd.backdrop)
+            scene.Dispose()
+        }
+    }
+}
+
 RenderDeckPreviews(outDir) {
     Row(label, pct, value, reset, timePct, source, group, window := "single") => {label: label, pct: pct,
         value: value, reset: reset, timePct: timePct, source: source, group: group, window: window}
@@ -749,6 +777,8 @@ RenderDeckPreviews(outDir) {
                 routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
             for view in app.views {
                 frame.deck := {layers: layers, values: view[2], reveal: 1.0, hover: view[3]}
+                if view[1] = "ag-rest"
+                    PreviewGlassText(frame, outDir, png)
                 if view.Length > 3
                     frame.deck.elapsedMs := view[4]
                 bmp := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(frame))

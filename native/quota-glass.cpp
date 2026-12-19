@@ -157,3 +157,79 @@ extern "C" __declspec(dllexport) void RenderTube(uint32_t* dst,int n,double r,do
     }
 }
 
+
+#include <vector>
+namespace {
+// Four separable running averages approximate a Gaussian. Reflect at the
+// boundaries so a bright glyph touching an edge cannot smear into a stripe.
+struct GlassRGB {
+    float b,g,r;
+    GlassRGB operator+(GlassRGB v)const{return {b+v.b,g+v.g,r+v.r};}
+    GlassRGB operator-(GlassRGB v)const{return {b-v.b,g-v.g,r-v.r};}
+    GlassRGB operator*(float t)const{return {b*t,g*t,r*t};}
+};
+void diffuse(const GlassRGB* src,GlassRGB* out,int len,int count,int step,int advance,int radius){
+    radius=std::min(radius,len-1);
+    float inv=1.f/(2*radius+1);
+    for(int row=0;row<count;++row,src+=advance,out+=advance){
+        GlassRGB sum=src[0];
+        for(int k=1;k<=radius;++k) sum=sum+src[k*step]*2.f;
+        out[0]=sum*inv;
+        for(int x=1;x<len;++x){
+            int leave=std::abs(x-1-radius), enter=x+radius;
+            if(enter>=len) enter=2*len-2-enter;
+            sum=sum+(src[enter*step]-src[leave*step]);
+            out[x*step]=sum*inv;
+        }
+    }
+}
+struct GlassAxis {int i; float f;};
+std::vector<GlassAxis> glassAxis(int size,int n,float band){
+    std::vector<GlassAxis> table(size);
+    for(int i=0;i<size;++i){
+        float d=std::min(i,size-1-i)+.5f;
+        float t=std::max(0.f,1-d/band);
+        // Subtle inward refraction confined to the curved lip.
+        float coord=i+.5f+(2*i<size?1:-1)*band*.27f*t*t;
+        float u=std::clamp(coord*n/size-.5f,0.f,float(n-1));
+        int left=std::min(int(u),n-2);
+        table[i]={left,u-left};
+    }
+    return table;
+}
+}
+// Top-down BGR24 DIBs, rows aligned to four bytes. No frame-to-frame history.
+extern "C" __declspec(dllexport) int DiffuseGlass(const uint8_t* src,int w,int h,uint8_t* dst,int W,int H) noexcept {
+    if(!src || !dst || w<2 || h<2 || W<8 || H<8 || W>16384 || H>16384 || w>W || h>H || w*h>16000000) return 0;
+    try {
+        std::vector<GlassRGB> a(w*h),tmp(w*h);
+        for(int y=0;y<h;++y){
+            auto p=src+y*((w*3+3)&~3);
+            for(int x=0;x<w;++x,p+=3) a[y*w+x]={float(p[0]),float(p[1]),float(p[2])};
+        }
+        int radius=std::clamp(int(std::min(w,h)*.095f+.5f),3,18);
+        for(int pass=0;pass<4;++pass){
+            diffuse(a.data(),tmp.data(),w,h,1,w,radius);
+            diffuse(tmp.data(),a.data(),h,w,w,1,radius);
+        }
+        float band=std::min(32.f,.16f*std::min(W,H));
+        auto xs=glassAxis(W,w,band),ys=glassAxis(H,h,band);
+        auto byte=[](float v){return uint8_t(std::clamp(v+.5f,0.f,255.f));};
+        for(int y=0;y<H;++y){
+            auto p=dst+y*((W*3+3)&~3);
+            auto top=a.data()+ys[y].i*w;
+            for(int x=0;x<W;++x,p+=3){
+                auto q=top+xs[x].i;
+                auto u=q[0]+(q[1]-q[0])*xs[x].f;
+                auto v=q[w]+(q[w+1]-q[w])*xs[x].f;
+                auto c=u+(v-u)*ys[y].f;
+                // Recover chroma lost to diffusion, keeping neutral text neutral.
+                float lum=.0722f*c.b+.7152f*c.g+.2126f*c.r;
+                p[0]=byte(c.b+.36f*(c.b-lum));
+                p[1]=byte(c.g+.36f*(c.g-lum));
+                p[2]=byte(c.r+.36f*(c.r-lum));
+            }
+        }
+        return 1;
+    }catch(...){return 0;}
+}

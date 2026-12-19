@@ -13,7 +13,7 @@ if not defined VCVARS (
 )
 call "%VCVARS%" >nul || exit /b 1
 pushd "%~dp0"
-cl /nologo /std:c++17 /O2 /fp:fast /MD /LD quota-glass.cpp /Fo:quota-glass.obj /link /OUT:quota-glass.dll /IMPLIB:quota-glass.lib
+cl /nologo /std:c++17 /EHsc /O2 /fp:fast /MD /LD quota-glass.cpp /Fo:quota-glass.obj /link /OUT:quota-glass.dll /IMPLIB:quota-glass.lib
 set "code=%errorlevel%"
 del /q quota-glass.obj quota-glass.lib quota-glass.exp 2>nul
 popd

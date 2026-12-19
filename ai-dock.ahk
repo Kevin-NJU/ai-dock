@@ -614,11 +614,14 @@ PaintQuotaPopoverStatic(frame, g) {
         try {
             PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5)
             PaintGlassPath(g, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
-                BackdropTint(0xFA20242E, 0.62), 0x48000000, 1, BackdropTint(0xFC0C1018, 0.76))
+                BackdropTint(0xFA1B202B, 0.71), 0x48000000, 1, BackdropTint(0xFC0C1019, 0.83))
+            ; A narrow stationary reflection along the lip. No bloom or sweep.
+            PaintLinearSweepStroke(g, shellPath, {x:0.75, y:0.75, w:full.w-1.5, h:full.h-1.5},
+                48.0, Max(1, 0.8 * frame.scale), [0x62F2F7FF, 0x16E9F3FF, 0x04DCE8FA, 0x34E0EBFF], [0, 0.26, 0.68, 1])
         } finally Gp("DeletePath", "Ptr", shellPath)
     }
-    GlassShape(g, 1.75, 1.75, full.w - 3.5, full.h - 3.5, radius - 1, 0, depth ? 0x10E4EEFF : 0x16E4EEFF)
-    PaintGlassRectDepth(g, 0.75, 0.75, full.w - 1.5, full.h - 1.5, radius, frame.scale, depth)
+
+    PaintGlassRectDepth(g, 0.75, 0.75, full.w - 1.5, full.h - 1.5, radius, frame.scale, depth, 0.64)
     if memoryDetail {
         PaintMemoryPopover(frame, g)
         return
@@ -3914,8 +3917,13 @@ BackdropCapture(store, rect, sourceDC := 0) {
     return true
 }
 
-; Blur at quarter resolution, then interpolate with mirrored edges to avoid dark seams.
+; Native two-axis diffusion. Retain a wider GDI+ fallback for portable installs.
 BlurGlassSample(src, dst) {
+    static module := DllCall("LoadLibraryW", "Str", DeckGlassModulePath(), "Ptr")
+    static filter := module ? DllCall("GetProcAddress", "Ptr", module, "AStr", "DiffuseGlass", "Ptr") : 0
+    if filter && DllCall(filter, "Ptr", src.bits, "Int", src.w, "Int", src.h,
+        "Ptr", dst.bits, "Int", dst.w, "Int", dst.h, "Int")
+        return
     static guid := Buffer(16, 0)
     if !NumGet(guid, 0, "UInt")
         DllCall("ole32\CLSIDFromString", "WStr", "{633C80A4-1843-482B-9EF2-BE2834C5FDD4}", "Ptr", guid)
@@ -3924,7 +3932,7 @@ BlurGlassSample(src, dst) {
         Gp("CreateBitmapFromHBITMAP", "Ptr", src.dib, "Ptr", 0, "Ptr*", &img)
         Gp("CreateEffect", "Ptr", guid, "Ptr*", &fx)
         params := Buffer(8, 0)
-        NumPut("Float", Min(10.0, Max(5.0, Min(src.w, src.h) * 0.38)), params)
+        NumPut("Float", Min(48.0, Max(9.0, Min(src.w, src.h) * 0.42)), params)
         Gp("SetEffectParameters", "Ptr", fx, "Ptr", params, "UInt", 8)
         Gp("BitmapApplyEffect", "Ptr", img, "Ptr", fx, "Ptr", 0, "Int", 0, "Ptr", 0, "Ptr", 0)
         Gp("CreateBitmapFromScan0", "Int", dst.w, "Int", dst.h, "Int", dst.stride, "Int", 0x21808, "Ptr", dst.bits, "Ptr*", &target)

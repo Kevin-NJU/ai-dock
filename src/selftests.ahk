@@ -2177,6 +2177,23 @@ TestBackdrop(checks, process) {
             prev := v
         }
         Check(checks, peak < 16 && levels > 28 && prev > 240, "Smooth glass step peak=" peak " levels=" levels)
+        ; Test repeated text rows on both themes at the same size as the live quota panel.
+        fixture := LayeredSurface()
+        try {
+            for light in [false, true] {
+                fixture.RenderToSelf(880, 644, GlassTextFixture.Bind(light))
+                BackdropCapture(store, {x:0, y:0, w:880, h:644}, fixture.dc)
+                ripple := 0
+                Loop 212 {
+                    offset := (240 + A_Index) * store.big.stride + 108 * 3
+                    mid := NumGet(store.big.bits, offset, "UChar")
+                    left := NumGet(store.big.bits, offset - 14 * store.big.stride, "UChar")
+                    right := NumGet(store.big.bits, offset + 14 * store.big.stride, "UChar")
+                    ripple := Max(ripple, Abs(mid - (left+right)/2))
+                }
+                Check(checks, ripple < 5, "Glass text row ripple light=" light " peak=" ripple)
+            }
+        } finally fixture.Dispose()
         ; Keep recordings functional: plain capture, every panel window
         ; layered, and no display affinity that would hide the app from the user's recordings.
         Check(checks, BackdropRop() = 0x00CC0020 && (BackdropRop() & 0x40000000) = 0,
