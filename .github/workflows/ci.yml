@@ -35,5 +35,5 @@ jobs:
             $ahk = (Get-ChildItem "C:\Program Files\AutoHotkey" -Recurse -Filter "AutoHotkey64.exe" | Select-Object -First 1).FullName
           }
           if (-not $ahk) { throw "AutoHotkey64.exe not found" }
-          & $ahk (Join-Path $PWD "ai-dock.ahk") --selftest
-          if ($LASTEXITCODE -ne 0) { throw "self-test failed with exit code $LASTEXITCODE" }
+          $p = Start-Process -FilePath $ahk -ArgumentList @((Join-Path $PWD "ai-dock.ahk"), "--selftest") -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "self-test failed with exit code $($p.ExitCode)" }

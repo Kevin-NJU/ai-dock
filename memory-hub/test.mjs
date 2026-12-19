@@ -43,12 +43,18 @@ async function cache(file = env.AMH_CACHE_FILE) {
 }
 
 async function testCoach() {
+  const source = process.env.AMH_COACH_DIR || join(homedir(),'.agents','coach');
+  const scripts = ['coach-monitor.mjs','lint-delivery.mjs'];
+  const present = await Promise.all(scripts.map(name => stat(join(source,name)).then(() => true, () => false)));
+  if (!present.every(Boolean)) {
+    process.stdout.write('skip coach integration, no coach scripts in ' + source + '\n');
+    return;
+  }
   const coachRoot = join(root,'coach-fixture'), playbook = join(coachRoot,'playbook');
   const coachDir = join(coachRoot,'coach'), adapters = join(coachRoot,'adapters');
   const cacheFile = join(coachRoot,'memory-cache.ini');
   for (const dir of [join(playbook,'staging'),coachDir,adapters]) await mkdir(dir,{recursive:true});
-  const source = process.env.AMH_COACH_DIR || join(homedir(),'.agents','coach');
-  for (const name of ['coach-monitor.mjs','lint-delivery.mjs']) await copyFile(join(source,name),join(coachDir,name));
+  for (const name of scripts) await copyFile(join(source,name),join(coachDir,name));
   const save = (file,value) => writeFile(file,JSON.stringify(value,null,2) + '\n');
   const files = Array.from('abcde',name => name + '.md');
   for (const name of files) await writeFile(join(playbook,name),'教材');
