@@ -1090,8 +1090,8 @@ TestLiveIconBreath(checks, probe, process) {
         Loop 8
             probe.RenderFrame(4, 900 + A_Index * 16)
         after := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-        ; An idle dock repaints on the glow quantum, so the last repaint is at most one quantum old.
-        Check(checks, before = after && frame.breathMs >= 1028 - GLOW_IDLE_MS && frame.breathMs <= 1028
+        ; An idle dock repaints on a 100 ms quantum, so the last repaint is at most one quantum old.
+        Check(checks, before = after && frame.breathMs >= 1028 - 100 && frame.breathMs <= 1028
             && probe.dockSurface.dib = dib
             && probe.dockCacheBmp = cached && probe.dockCacheKey = key, label " cache stable, GDI delta " (after - before))
     } finally {
@@ -1329,7 +1329,7 @@ TestMagnificationGlass(checks, apps, wa, quotas, process) {
                 apps: apps, scale: 2, icons: icons, windows: frame.windows, quotas: quotas, quotaMtime: "", allIcons: Map(),
                 targetApp: 0, activeApp: count, selection: count, highlightPos: count, lastFrame: "",
                 mag: NewMagState(count), magLayout: ComputeMagLayout(edge, full, count, 2), lastMagAt: 0,
-                magTargets: targets, magCanvas: canvas, magPainter: painter, magFrame: frame, iconBreathFade: 0.0, borderGlowFade: 0.0, stretchedRect: {},
+                magTargets: targets, magCanvas: canvas, magPainter: painter, magFrame: frame, iconBreathFade: 0.0, stretchedRect: {},
                 gui: testWindow, dockSurface: surface, dockCacheKey: "", dockCacheBmp: 0}
             try {
                 probe.RenderFrame(4)
@@ -1349,18 +1349,15 @@ TestMagnificationGlass(checks, apps, wa, quotas, process) {
                     && Lum(cached, rx, ry) > Lum(cached, Round(idleBar.dotX), Round(idleBar.dotY))
                     && Lum(cached, rx + 13 * along, ry + 13 * across) + 40 < Lum(cached, rx, ry),
                     "Active and running shelf bar pixels " edge)
-                probe.expandMotion := {to: 1}, probe.expandT := 0.25, probe.borderGlowFade := 0.3125
+                probe.expandMotion := {to: 1}, probe.expandT := 0.25
                 probe.winRect := InterpolateDockRect(ComputeDockedRect(edge, false, wa, 2, count), full, 0.25)
                 probe.RenderFrame(4, 250, full.x, full.y)
-                Check(checks, !surface.lastBmp && surface.lastW = probe.winRect.w && surface.lastH = probe.winRect.h
-                    && probe.dockCacheBmp = cached, "Dock glow at quarter expansion " edge)
+                Check(checks, surface.lastBmp = cached && surface.lastW = probe.winRect.w && surface.lastH = probe.winRect.h
+                    && probe.dockCacheBmp = cached, "Dock expands on the cached snapshot " edge)
                 probe.expandMotion := 0, probe.expandT := 1, probe.winRect := full
-                probe.borderGlowFade := 1.0
                 probe.RenderFrame(4, 500, full.x + 6, full.y + 50)
-                Check(checks, !surface.lastBmp && frame.glowMs = 500 && frame.glowStrength = 0.65
-                    && frame.pointerLocal.x = 6 && frame.pointerLocal.y = 50 && probe.dockCacheBmp = cached,
-                    "Dock glow preserves static cache " edge)
-                probe.borderGlowFade := 0.0
+                Check(checks, surface.lastBmp = cached && probe.dockCacheBmp = cached,
+                    "Dock at rest keeps the static cache " edge)
                 if edge = "left" || edge = "top"
                     TestLiveIconBreath(checks, probe, process)
                 center := DockCardCenter(vertical, 4, 2, edge)
@@ -1368,11 +1365,9 @@ TestMagnificationGlass(checks, apps, wa, quotas, process) {
                     probe.UpdateMagnification(A_Index * 8, full.x + center.x, full.y + center.y)
                 if edge = "left" || edge = "top"
                     TestLiveIconBreath(checks, probe, process)
-                probe.borderGlowFade := 1.0
                 probe.RenderFrame(4, 1600, full.x + center.x, full.y + center.y)
-                Check(checks, frame.canvas = canvas && frame.glowMs = 1600 && frame.pointerLocal.x = center.x
-                    && frame.pointerLocal.y = center.y, "Magnified glow uses full rectangle coordinates " edge)
-                probe.borderGlowFade := 0.0
+                Check(checks, frame.canvas = canvas && !surface.lastBmp,
+                    "Magnified frame paints the whole canvas " edge)
                 probe.RenderFrame(4)
                 probe.RenderFrame(4)
                 pop := probe.BuildPopoverSnapshot(4).fullRect
@@ -1457,30 +1452,18 @@ TestTelemetryGlow(checks, wa, ctx, q, process) {
             if A_Index = 1
                 islandBmp := probe.islandCacheBmp, popBmp := probe.popCacheBmp
             Check(checks, islandBmp && popBmp && islandBmp = probe.islandCacheBmp && popBmp = probe.popCacheBmp
-                && probe.islandSurface.lastBmp = (percent ? 0 : islandBmp) && probe.popSurface.lastBmp = (percent ? 0 : popBmp),
+                && probe.islandSurface.lastBmp = islandBmp && probe.popSurface.lastBmp = popBmp,
                 "Island and popover composite reuse at " percent "%")
         }
-        probe.settings.borderGlow := 100
-        for stamp in [410, 418, 450] {
-            probe.UpdateIsland(stamp, 0, 0, stamp = 450)
-            probe.UpdateQuotaPopover(-2, stamp, 0, 0, stamp = 450)
-        }
-        Check(checks, probe.lastIslandGlowAt = 410 && probe.lastPopGlowAt = 410,
-            "Idle telemetry glow throttles and pauses during Settings motion")
-        probe.settings.glowNeon := 80
-        probe.UpdateIsland(451, 0, 0, true)
-        probe.UpdateQuotaPopover(-2, 451, 0, 0, true)
-        Check(checks, probe.lastIslandGlowAt = 451 && probe.lastPopGlowAt = 451,
-            "Neon changes bypass idle telemetry throttle")
         probe.islandMotion := {from: 0.25, to: 1, start: 500}
         probe.popMotion := {from: 0.25, to: 1, start: 500}
         probe.UpdateIsland(500, 0, 0)
         probe.UpdateQuotaPopover(-2, 500, 0, 0)
         px := probe.popSurface.lastW // 2
         lit := TestPixelArgb(probe.popSurface.image, px, 1)
-        Check(checks, probe.islandT = 0.25 && probe.popT = 0.25 && !probe.islandSurface.lastBmp
+        Check(checks, probe.islandT = 0.25 && probe.popT = 0.25 && probe.islandSurface.lastBmp = islandBmp
             && !probe.popSurface.lastBmp && probe.islandCacheBmp = islandBmp && probe.popCacheBmp = popBmp,
-            "Island and popover glow at quarter expansion")
+            "Island and popover reveal at quarter expansion")
         probe.settings.borderGlow := 0
         probe.UpdateQuotaPopover(-2, 500, 0, 0)
         Check(checks, lit = TestPixelArgb(probe.popSurface.image, px, 1), "Popover rim stays put during reveal without glow")
@@ -1495,7 +1478,7 @@ TestTelemetryGlow(checks, wa, ctx, q, process) {
             if A_Index = 1
                 memBmp := probe.memIslandCacheBmp, popBmp := probe.popCacheBmp
             Check(checks, hovered && memBmp && popBmp && memBmp = probe.memIslandCacheBmp && popBmp = probe.popCacheBmp
-                && probe.memIslandSurface.lastBmp = (percent ? 0 : memBmp) && probe.popSurface.lastBmp = (percent ? 0 : popBmp)
+                && probe.memIslandSurface.lastBmp = memBmp && probe.popSurface.lastBmp = popBmp
                 && !DllCall("IsWindowVisible", "Ptr", memory.Hwnd) && !DllCall("IsWindowVisible", "Ptr", pop.Hwnd),
                 "Memory hover and hidden composite reuse at " percent "%")
         }

@@ -839,7 +839,6 @@ class DockContextMenu {
         this.gui := Gui("-Caption +AlwaysOnTop +ToolWindow +E0x80000 +E0x08000000 -DPIScale", "AI Dock Menu")
         this.surface := LayeredSurface()
         this.cache := LayeredSurface()
-        this.lastGlowAt := 0, this.lastGlowSig := ""
         this.opened := this.escapeBound := false
         this.motion := this.t := this.curRect := this.cacheBmp := 0
         this.cacheKey := this.hoverKey := this.pressKey := ""
@@ -878,7 +877,6 @@ class DockContextMenu {
         }
         this.cache.Dispose()
         this.cacheBmp := 0, this.cacheKey := ""
-        this.lastGlowAt := 0, this.lastGlowSig := ""
     }
 
     EnsureCache() {
@@ -955,33 +953,14 @@ class DockContextMenu {
                 }
                 if !this.opened && !this.motion && this.t <= 0.01
                     return this.Close(true)
-                glow := this.t > 0.06 && this.owner.settings.borderGlow > 0
                 rebuilt := this.EnsureCache()
                 if !this.opened && !this.motion && this.t <= 0.01
                     return this.Close(true)
-                glowSig := this.owner.settings.borderGlow "|" this.owner.settings.glowNeon
-                if !rebuilt && !moving {
-                    if !glow && this.surface.lastBmp = this.cacheBmp
-                        break
-                    if glow && !this.surface.lastBmp && glowSig = this.lastGlowSig && now - this.lastGlowAt < 28
-                        break
-                }
+                if !rebuilt && !moving && this.surface.lastBmp = this.cacheBmp
+                    break
                 this.curRect := ComputeContextMenuAnimatedRect(this.fullRect, this.scale, this.t)
                 alpha := Min(1.0, Max(0.0, this.t * 1.15))
-                if glow {
-                    pointer := IsSet(mx) && IsSet(my) ? {x: mx - this.curRect.x, y: my - this.curRect.y} : PointerInRect(this.curRect)
-                    strength := this.owner.settings.borderGlow * Min(1, this.t * 1.25)
-                    neon := this.owner.settings.glowNeon, pal := SurfaceGlowPalette("panel")
-                    if this.curRect.w = this.fullRect.w && this.curRect.h = this.fullRect.h
-                        this.surface.PresentCachedGlow(this.cache, this.curRect, this.scale, now, strength, neon,
-                            pointer, 16, pal, 1, this.gui.Hwnd, alpha)
-                    else {
-                        painter := PaintCachedGlass.Bind(this.cacheBmp, this.curRect, this.scale, now, strength, neon, pointer, 16, pal, 1)
-                        this.surface.PresentPainted(this.curRect, painter, this.gui.Hwnd, alpha, moving)
-                    }
-                    this.lastGlowAt := now, this.lastGlowSig := glowSig
-                } else
-                    this.surface.PresentBitmap(this.cacheBmp, this.curRect, this.gui.Hwnd, alpha, moving)
+                this.surface.PresentBitmap(this.cacheBmp, this.curRect, this.gui.Hwnd, alpha, moving)
                 if !this.stepPending
                     break
             }
@@ -1116,8 +1095,6 @@ class SettingsWindow {
         this.uiCache := LayeredSurface()
         this.uiCacheSig := ""
         this.uiCacheBmp := 0
-        this.glowTimer := ObjBindMethod(this, "StepGlow")
-        this.glowOnTick := false, this.lastGlowAt := 0
         this.animTimer := ObjBindMethod(this, "StepAnim")
         this.surface := LayeredSurface()
         this.gui := Gui("-Caption +E0x80000 -DPIScale", "AI Dock Settings")
@@ -1357,10 +1334,6 @@ class SettingsWindow {
         } else {
             this.Sync()
         }
-        ; A panel opened with glow disabled can use the dock tick if enabled live.
-        this.glowOnTick := this.owner.settings.borderGlow <= 0
-        if !this.animMotion && !this.glowOnTick
-            SetTimer(this.glowTimer, 28)
         try WinActivate(this.gui.Hwnd)
     }
 
@@ -1403,12 +1376,7 @@ class SettingsWindow {
         this.animMotion := 0
         this.animFramePending := false
         this.curRect := this.rect
-        if this.owner.settings.borderGlow > 0 {
-            this.StepGlow()
-            if !this.glowOnTick && DllCall("IsWindowVisible", "Ptr", this.gui.Hwnd)
-                SetTimer(this.glowTimer, 28)
-        } else
-            this.surface.PresentBitmap(this.uiCacheBmp, this.rect, this.gui.Hwnd)
+        this.surface.PresentBitmap(this.uiCacheBmp, this.rect, this.gui.Hwnd)
     }
 
     FxBounce() => this.owner.settings.jellyBounce
@@ -1443,20 +1411,11 @@ class SettingsWindow {
     }
 
     StartFxTimer() {
-        ; The fx frames come from the frame loop, so the idle glow timer has to stand down or it
-        ; presents the same surface underneath the animation.
-        SetTimer(this.glowTimer, 0)
         if this.owner.HasOwnProp("frameTimer") && this.owner.frameTimer {
             this.owner.SetFrameRate(8)
             return
         }
         SetTimer(this.fxTimer, 12)
-    }
-
-    ArmGlowTimer() {
-        if this.visible && !this.closing && !this.animMotion && !this.glowOnTick
-            && IsObject(this.owner) && this.owner.settings.borderGlow > 0
-            SetTimer(this.glowTimer, 28)
     }
 
     FxReady() => this.visible && !this.closing && !this.animMotion && this.FxMotionMode() > 0
@@ -1622,7 +1581,6 @@ class SettingsWindow {
             this.ClearFx()
             if this.visible
                 this.Paint()
-            this.ArmGlowTimer()
             return false
         }
         now := now ? now : NowMs()
@@ -1685,11 +1643,8 @@ class SettingsWindow {
         for _, key in done
             this.fxShape.Delete(key)
         this.Paint()
-        if !live {
+        if !live
             SetTimer(this.fxTimer, 0)
-            ; The animation is over, so the idle glow timer takes the surface back.
-            this.ArmGlowTimer()
-        }
         return live
     }
 
@@ -1784,27 +1739,6 @@ class SettingsWindow {
         this.uiCacheBmp := 0, this.uiCacheSig := ""
     }
 
-    StepGlow(pointer := 0) {
-        Critical(100)
-        if this.uiCache.painting || this.surface.painting
-            return
-        if !this.visible || this.animMotion || !this.uiCacheBmp || this.owner.settings.borderGlow <= 0
-            return
-        this.lastGlowAt := NowMs()
-        this.surface.PresentCachedGlow(this.uiCache, this.rect, this.scale, this.lastGlowAt, this.owner.settings.borderGlow,
-            this.owner.settings.glowNeon, IsObject(pointer) ? pointer : PointerInRect(this.rect),
-            24, SurfaceGlowPalette("panel"), 1, this.gui.Hwnd)
-    }
-
-    ; Shows the cache that was just repainted, without the glow pass. A live fx frame has already
-    ; paid for a whole-surface repaint, so presenting the same pixels a second time through the
-    ; eight inset strokes, the two sweeps and the pointer glow is what made a button click stutter.
-    PresentUiCache() {
-        this.lastGlowAt := NowMs()
-        this.surface.PresentCachedGlow(this.uiCache, this.rect, this.scale, this.lastGlowAt, 0, 0, 0,
-            24, SurfaceGlowPalette("panel"), 1, this.gui.Hwnd)
-    }
-
     Paint() {
         Critical(100)
         if this.inPaint || this.uiCache.painting || this.surface.painting {
@@ -1824,30 +1758,10 @@ class SettingsWindow {
                     this.PresentAnimFrame()
                 } else {
                     this.curRect := this.rect
-                    if this.owner.settings.borderGlow > 0 {
-                        ; RenderSnapshot keeps the cached bitmap when the signature is unchanged,
-                        ; so a steady panel only runs the glow step.
-                        this.RenderSnapshot()
-                        if this.FxLive()
-                            ; A live fx frame has just repainted the whole panel, so the glow pass
-                            ; would be a second full-surface present for the same pixels. The frame
-                            ; is shown without the rim glow until the animation settles.
-                            this.PresentUiCache()
-                        else
-                            this.StepGlow()
-                    } else {
-                        SetTimer(this.glowTimer, 0)
-                        this.glowOnTick := true
-                        ; The DIB is only a spare while the glow is off, and the panel size only
-                        ; changes on a display change, which releases it anyway. Tearing the whole
-                        ; surface down and reallocating it on every paint buys nothing.
-                        if this.uiCache.painting {
-                            this.paintPending := true
-                        } else {
-                            this.uiCacheBmp := 0, this.uiCacheSig := ""
-                        }
-                        this.surface.PresentPainted(this.rect, PaintSettingsGlass.Bind(this.BuildFrame()), this.gui.Hwnd)
-                    }
+                    ; RenderSnapshot keeps the cached bitmap when the signature is unchanged, so a
+                    ; steady panel repaints nothing and only presents the snapshot it already holds.
+                    this.RenderSnapshot()
+                    this.surface.PresentBitmap(this.uiCacheBmp, this.rect, this.gui.Hwnd)
                 }
                 if !this.paintPending
                     break
@@ -2276,7 +2190,6 @@ class SettingsWindow {
 
     Hide(*) {
         Critical(100)
-        SetTimer(this.glowTimer, 0)
         if !DllCall("IsWindowVisible", "Ptr", this.gui.Hwnd)
             return this.HideImmediate()
         if this.closing
@@ -2299,7 +2212,6 @@ class SettingsWindow {
     }
 
     HideImmediate() {
-        SetTimer(this.glowTimer, 0)
         SetTimer(this.animTimer, 0)
         this.ClearFx()
         this.ReleaseUiCache()
@@ -2316,7 +2228,6 @@ class SettingsWindow {
     }
 
     Dispose() {
-        SetTimer(this.glowTimer, 0)
         this.HideImmediate()
         this.BindEscape("Off")
         SetTimer(this.caretTimer, 0)
@@ -2331,7 +2242,7 @@ class SettingsWindow {
         for icon in this.handles
             DllCall("DestroyIcon", "Ptr", icon)
         this.handles := []
-        this.glowTimer := this.animTimer := this.caretTimer := this.saveTimer := this.keyHandler := this.mouseHandler := this.escape := 0
+        this.animTimer := this.caretTimer := this.saveTimer := this.keyHandler := this.mouseHandler := this.escape := 0
         this.owner := this.onApply := 0
     }
 }
@@ -2736,7 +2647,8 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 && popup.curRect.w < full.w && !DllCall("IsWindowVisible", "Ptr", popup.gui.Hwnd), "Hidden menu opening cache")
             popup.motion.from := 0.25
             popup.Step(100)
-            Check(checks, popup.t = 0.25 && !popup.surface.lastBmp && popup.cacheBmp = cached, "Menu glow during unfolding")
+            Check(checks, popup.t = 0.25 && popup.surface.lastBmp = cached && popup.cacheBmp = cached,
+                "Menu unfolding reuses the cached interior")
             owner.settings.borderGlow := 0
             popup.Step(1000)
             Check(checks, popup.IsVisible() && !popup.IsAnimating() && popup.curRect.w = full.w
@@ -2744,10 +2656,9 @@ TestSettingsAndUi(checks, apps, wa, process) {
             owner.settings.borderGlow := 65
             popup.Step(1024)
             popup.Step(1032)
-            Check(checks, popup.lastGlowAt = 1024, "Menu idle glow skips an 8 ms tick")
             popup.Step(1052)
-            Check(checks, popup.lastGlowAt = 1052, "Menu idle glow resumes at 28 ms")
-            Check(checks, popup.cacheBmp = cached && !popup.surface.lastBmp, "Menu glow reuses static interior")
+            Check(checks, popup.cacheBmp = cached && popup.surface.lastBmp = cached,
+                "Menu stays on the static interior with no idle repaint")
             ; Route the real action into a recorder so Show and WinActivate stay outside the test.
             owner.settingsWin := {Show: (self, pt) => self.origin := pt}
             owner.OpenSettings("Settings...", 2, 0)
@@ -3061,32 +2972,26 @@ TestSettingsAndUi(checks, apps, wa, process) {
         owner.settings.borderGlow := 65
         win.animMotion.start -= 1000
         win.StepAnim()
-        Check(checks, win.uiCacheBmp = cached && !win.animMotion && win.animT = 1 && !win.surface.lastBmp
+        Check(checks, win.uiCacheBmp = cached && !win.animMotion && win.animT = 1 && win.surface.lastBmp = cached
             && win.surface.lastW = win.rect.w, "Settings settles with original full resolution snapshot")
         layoutBefore := win.layout, sigBefore := win.uiCacheSig
-        glowAt := win.lastGlowAt, guardBase := GdiCount()
+        guardBase := GdiCount()
         try {
             win.inPaint := true, win.paintPending := false
             win.Paint()
             Check(checks, win.paintPending && win.inPaint && win.layout = layoutBefore
                 && win.uiCacheBmp = cached && win.uiCache.image = cached && win.uiCacheSig == sigBefore,
                 "Nested Settings paint requests a retry without rebuilding the snapshot")
-            win.inPaint := false, win.paintPending := false
-            win.lastGlowAt := -1, win.uiCache.painting := true
-            win.StepGlow()
-            Check(checks, win.lastGlowAt = -1 && win.uiCacheBmp = cached && win.uiCache.painting,
-                "Settings glow skips a busy snapshot")
         } finally {
-            win.uiCache.painting := false, win.lastGlowAt := glowAt
             win.inPaint := false, win.paintPending := false
         }
         Check(checks, GdiCount() = guardBase && !DllCall("IsWindowVisible", "Ptr", win.gui.Hwnd),
             "Settings paint guards stay hidden with zero GDI delta")
-        cached := win.uiCacheBmp, glowBefore := GdiCount()
+        cached := win.uiCacheBmp, repaintBefore := GdiCount()
         Loop 6
-            win.StepGlow()
-        Check(checks, cached && win.uiCacheBmp = cached && !win.surface.lastBmp && GdiCount() = glowBefore,
-            "Settings glow reuses UI cache and GDI handles")
+            win.Paint()
+        Check(checks, cached && win.uiCacheBmp = cached && GdiCount() = repaintBefore,
+            "Steady panel reuses the UI cache and GDI handles")
         ; A steady panel must not repaint: an unchanged signature keeps the cached snapshot.
         layoutRef := win.layout, sigRef := win.uiCacheSig
         win.Paint()
@@ -3201,7 +3106,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
         owner.edge := initialOwnerEdge
         owner.settings.borderGlow := 0
         win.Sync()
-        Check(checks, !win.uiCacheBmp && !win.surface.lastBmp && win.glowOnTick, "Settings glow disabled releases UI cache")
+        Check(checks, win.uiCacheBmp && win.surface.lastBmp = win.uiCacheBmp, "Settings panel stays on its snapshot")
         owner.settings.borderGlow := 65
         win.Sync()
         win.visible := false, win.closing := true

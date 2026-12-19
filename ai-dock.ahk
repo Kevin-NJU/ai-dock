@@ -12,9 +12,6 @@
 DirCreate(A_ScriptDir "\data")
 
 MAG_SPREAD_PX := 52.0
-; The rim breathes over 5.2 s and its sweep over 10.4 s, so an idle window does not need more than
-; ten full repaints a second to look alive.
-GLOW_IDLE_MS := 100
 FRAME_TARGET_MS := 16.667
 ; A frame that has something moving on screen is asked for every 8 ms; an idle frame keeps 60 Hz.
 FRAME_FAST_MS := 8.0
@@ -5039,8 +5036,6 @@ class AIDock {
         this.dockSurface := LayeredSurface()
         this.popSurface := LayeredSurface()
         this.popCache := LayeredSurface()
-        this.lastIslandGlowAt := this.lastPopGlowAt := 0
-        this.lastIslandGlowSig := this.lastPopGlowSig := ""
         this.islandSurface := LayeredSurface()
         this.pillCacheBmp := this.islandCacheBmp := 0
         this.pillCacheKey := this.islandCacheKey := this.islandDrawKey := this.islandPresentedKey := ""
@@ -5059,7 +5054,6 @@ class AIDock {
         this.breathAlpha := 0.76
         this.lastBreathAt := 0
         this.iconBreathFade := 0.0
-        this.borderGlowFade := 0.0
         this.focusedTelemetry := this.activeTelemetryApp := 0
         this.pillMorphT := this.pillMotion := this.islandT := this.islandMotion := 0
         this.islandDisplay := this.islandRect := 0
@@ -5108,7 +5102,6 @@ class AIDock {
         this.memIslandSurface := LayeredSurface()
         this.memIslandCacheBmp := this.memIslandT := this.memIslandMotion := this.memIslandRect := 0
         this.memIslandCacheKey := this.memIslandDrawKey := this.memIslandPresentedKey := ""
-        this.lastMemGlowAt := 0, this.lastMemGlowSig := ""
         this.contextPath := A_ScriptDir "\data\context-cache.ini"
         this.contextMtime := ""
         this.contexts := this.LoadCurrentContext()
@@ -5254,8 +5247,7 @@ class AIDock {
         this.ReleaseTelemetryCaches()
         this.HideMemoryIsland()
         this.pillCacheKey := this.islandCacheKey := this.islandDrawKey := this.islandPresentedKey := ""
-        this.lastFrame := this.lastIslandGlowSig := ""
-        this.lastIslandGlowAt := 0
+        this.lastFrame := ""
         this.drawnX := this.drawnY := this.drawnW := this.drawnH := 0
         this.drawnAlpha := -1
         this.HideQuotaPopover()
@@ -5493,7 +5485,6 @@ class AIDock {
             }
         }
         this.popCacheBmp := 0, this.popCacheKey := ""
-        this.lastPopGlowAt := 0, this.lastPopGlowSig := ""
     }
 
     SetHiResTimer(enabled) {
@@ -5828,19 +5819,9 @@ class AIDock {
         }
         alphaByte := Round(255 * Min(1, this.memIslandT))
         drawKey := key "|" r.x "|" r.y "|" r.w "|" r.h "|" alphaByte
-        glow := this.memIslandT > 0.06 && this.settings.borderGlow > 0
-        glowSig := this.settings.borderGlow "|" this.settings.glowNeon
-        repaint := glow ? this.memIslandMotion || this.memIslandSurface.lastBmp || !this.HasOwnProp("lastMemGlowSig")
-            || glowSig != this.lastMemGlowSig || (!settingsAnim && now - this.lastMemGlowAt >= GLOW_IDLE_MS)
-            : !this.memIslandSurface.lastBmp
+        repaint := !this.memIslandSurface.lastBmp
         if rebuilt || repaint || drawKey != this.memIslandDrawKey {
-            if glow {
-                glowStrength := this.settings.borderGlow * Min(1.0, this.memIslandT * 1.25)
-                painter := PaintCachedGlass.Bind(this.memIslandCacheBmp, r, this.scale, now, glowStrength, this.settings.glowNeon,
-                    {x: mx - r.x, y: my - r.y}, 23, SurfaceGlowPalette("memory", MemoryStatusState(frame.memory).key), 1.5)
-                this.memIslandSurface.PresentPainted(r, painter, this.memIslandGui.Hwnd, alphaByte / 255, !!this.memIslandMotion)
-                this.lastMemGlowAt := now, this.lastMemGlowSig := glowSig
-            } else if !this.memIslandSurface.lastBmp || key != this.memIslandPresentedKey || !this.memIslandSurface.SetAlpha(r, this.memIslandGui.Hwnd, alphaByte / 255)
+            if !this.memIslandSurface.lastBmp || key != this.memIslandPresentedKey || !this.memIslandSurface.SetAlpha(r, this.memIslandGui.Hwnd, alphaByte / 255)
                 this.memIslandSurface.PresentBitmap(this.memIslandCacheBmp, r, this.memIslandGui.Hwnd, alphaByte / 255, !!this.memIslandMotion)
             this.memIslandPresentedKey := key
             if !this.memIslandRect {
@@ -5922,19 +5903,9 @@ class AIDock {
         }
         alphaByte := Round(255 * Min(1, this.islandT))
         drawKey := key "|" r.x "|" r.y "|" r.w "|" r.h "|" alphaByte
-        glow := this.islandT > 0.06 && this.settings.borderGlow > 0
-        glowSig := this.settings.borderGlow "|" this.settings.glowNeon
-        repaint := glow ? this.islandMotion || this.islandSurface.lastBmp || !this.HasOwnProp("lastIslandGlowSig")
-            || glowSig != this.lastIslandGlowSig || (!settingsAnim && now - this.lastIslandGlowAt >= GLOW_IDLE_MS)
-            : !this.islandSurface.lastBmp
+        repaint := !this.islandSurface.lastBmp
         if rebuilt || repaint || drawKey != this.islandDrawKey {
-            if glow {
-                glowStrength := this.settings.borderGlow * Min(1.0, this.islandT * 1.25)
-                painter := PaintCachedGlass.Bind(this.islandCacheBmp, r, this.scale, now, glowStrength, this.settings.glowNeon,
-                    {x: mx - r.x, y: my - r.y}, 23, SurfaceGlowPalette("context", frame.context.tier), 1.5)
-                this.islandSurface.PresentPainted(r, painter, this.islandGui.Hwnd, alphaByte / 255, !!this.islandMotion)
-                this.lastIslandGlowAt := now, this.lastIslandGlowSig := glowSig
-            } else if !this.islandSurface.lastBmp || key != this.islandPresentedKey || !this.islandSurface.SetAlpha(r, this.islandGui.Hwnd, alphaByte / 255)
+            if !this.islandSurface.lastBmp || key != this.islandPresentedKey || !this.islandSurface.SetAlpha(r, this.islandGui.Hwnd, alphaByte / 255)
                 this.islandSurface.PresentBitmap(this.islandCacheBmp, r, this.islandGui.Hwnd, alphaByte / 255, !!this.islandMotion)
             this.islandPresentedKey := key
             if !this.islandRect {
@@ -6474,21 +6445,13 @@ class AIDock {
         }
         shapeKey := cacheKey "|" animRect.w "|" animRect.h "|" alphaByte
         key := shapeKey "|" animRect.x "|" animRect.y
-        glow := this.popT > 0.06 && this.settings.borderGlow > 0
-        glowSig := this.settings.borderGlow "|" this.settings.glowNeon
         if routeLive && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
             && this.HasOwnProp("lastRoutePaintAt") && now - this.lastRoutePaintAt < 30
             return this.MovePopover(animRect, alphaByte, key)
         if !routeLive && disp.deck && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
-            && this.HasOwnProp("lastPopGlowSig") && glowSig = this.lastPopGlowSig
-            && !glow && !this.deckActive && deckSig = this.lastPopDeckSig
+            && !this.deckActive && deckSig = this.lastPopDeckSig
             return this.MovePopover(animRect, alphaByte, key)
-        if !routeLive && glow && !this.popMotion && this.popT = 1 && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
-            && !this.deckActive && (!disp.deck || deckSig = this.lastPopDeckSig)
-            && this.HasOwnProp("lastPopGlowSig") && glowSig = this.lastPopGlowSig
-            && (settingsAnim || now - this.lastPopGlowAt < GLOW_IDLE_MS)
-            return this.MovePopover(animRect, alphaByte, key)
-        if disp.deck || routeLive || this.popMotion || glow || this.popT != 1 {
+        if disp.deck || routeLive || this.popMotion || this.popT != 1 {
             deckOverlay := 0
             if disp.deck || routeLive {
                 deck := disp.deck
@@ -6505,16 +6468,14 @@ class AIDock {
                     routeMix: this.RouteMix(now), routeBtn: this.routeBtn}
                 deckOverlay := PaintGlassPopoverOverlay.Bind(deckFrame)
             }
-            pointer := !glow ? 0 : IsSet(mx) && IsSet(my) ? {x: mx - animRect.x, y: my - animRect.y} : PointerInRect(animRect)
             radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
             this.popSurface.PresentUnfolding(this.popCache, animRect, disp.fullRect, disp.scale, this.popT,
-                now, glow ? this.settings.borderGlow : 0, this.settings.glowNeon, pointer, radius,
+                now, 0, this.settings.glowNeon, 0, radius,
                 0xFA17191F, 0xFC101217, 0x36FFFFFF, PopoverPalette(disp), 1.5, this.popGui.Hwnd, alphaByte / 255.0, depth, deckOverlay)
             if disp.deck
                 this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig
             if routeLive
                 this.lastRoutePaintAt := now
-            this.lastPopGlowAt := now, this.lastPopGlowSig := glowSig
         } else if shapeKey = this.popShapeKey && this.popSurface.lastBmp
             return this.MovePopover(animRect, alphaByte, key)
         else
@@ -6610,9 +6571,6 @@ class AIDock {
         if this.contextMenu && this.contextMenu.IsVisible()
             this.contextMenu.Step(now, mx, my)
         this.contextMenuOpen := !!(this.contextMenu && this.contextMenu.IsOpen())
-        if !settingsAnim && this.settingsWin && this.settingsWin.visible && this.settingsWin.glowOnTick
-            && this.settings.borderGlow > 0 && (!this.settingsWin.HasOwnProp("lastGlowAt") || now - this.settingsWin.lastGlowAt >= GLOW_IDLE_MS)
-            this.settingsWin.StepGlow({x: mx - this.settingsWin.rect.x, y: my - this.settingsWin.rect.y})
         if !settingsAnim && (!this.lastTopmostCheck || now - this.lastTopmostCheck >= 400) {
             this.lastTopmostCheck := now
             this.EnsureTopmost(false, now)
@@ -6750,9 +6708,6 @@ class AIDock {
             settled := this.dockState.expanded && this.expandT >= 0.99 && !this.expandMotion && !this.dragging && !this.snapMotion
             canBreatheIcons := settled && this.settings.breathLevel > 0 && this.HasRunningWindow()
             this.iconBreathFade := canBreatheIcons ? Min(1.0, this.iconBreathFade + breathDt / 260.0) : 0.0
-            this.borderGlowFade := !this.dragging && this.expandT > 0.04 && this.settings.borderGlow > 0
-                ? Min(1.0, this.expandT * 1.25) : 0.0
-            glowActive := this.borderGlowFade > 0.001
             pointerMoved := !this.HasOwnProp("lastFrameMouseX") || mx != this.lastFrameMouseX || my != this.lastFrameMouseY
             this.lastFrameMouseX := mx, this.lastFrameMouseY := my
             this.RenderFrame(hover, now, mx, my, settingsAnim)
@@ -6946,10 +6901,9 @@ class AIDock {
             contentKey .= this.DockQuotaKey() "|d" depth
             settled := this.expandT >= 0.99 && !this.expandMotion && !this.dragging && !this.snapMotion
             breathActive := settled && this.HasRunningWindow() && this.iconBreathFade > 0.001
-            glowActive := this.settings.borderGlow > 0 && this.borderGlowFade > 0.001
             magnified := this.CanMagnify() && this.mag.active
             indActive := this.HasOwnProp("indicators") && this.indicators && this.indicators.active
-            if magnified || breathActive || indActive || (glowActive && !this.expandMotion) {
+            if magnified || breathActive || indActive {
                 canvas := magnified ? this.magCanvas : full
                 if magnified
                     canvas.x := full.x - canvas.capX, canvas.y := full.y - canvas.capY
@@ -6959,18 +6913,18 @@ class AIDock {
                 pointerInside := hasPointer && (magnified
                     ? DockVisualContains(this.magLayout, full, mx, my) : DockContains(full, mx, my))
                 timeKey := ""
-                if breathActive || glowActive {
+                if breathActive {
                     idle := settled && !magnified && !indActive
                     if idle {
+                        ; The breathing repaint is quantised to 100 ms so an idle dock does not
+                        ; repaint the whole capsule on every 16.667 ms frame slot.
                         if !settingsAnim || !this.HasOwnProp("idleGlowKey")
-                            this.idleGlowKey := Round(now / GLOW_IDLE_MS) "|" this.iconBreathFade
+                            this.idleGlowKey := Round(now / 100) "|" this.iconBreathFade
                         timeKey := this.idleGlowKey
                     }
-                    if glowActive
-                        key .= "|glow|" (settingsAnim && this.HasOwnProp("idleGlowKey") ? this.idleGlowKey : Floor(now / GLOW_IDLE_MS))
-                    key .= "|" this.iconBreathFade "|" this.borderGlowFade "|" this.settings.borderGlow "|" this.settings.glowNeon
+                    key .= "|" this.iconBreathFade
                 }
-                if magnified || breathActive || glowActive
+                if magnified || breathActive
                     key := DockLiveFrameKey(key, now, timeKey, settled && pointerInside && !indActive,
                         hasPointer ? mx : 0, hasPointer ? my : 0)
                 if magnified {
@@ -6993,11 +6947,6 @@ class AIDock {
                 frame.breathStrength := breathActive ? this.iconBreathFade : 0.0
                 frame.breathLevel := this.settings.breathLevel
                 frame.breathScale := this.settings.breathScale
-                frame.glowMs := glowActive ? now : -1
-                frame.glowStrength := glowActive ? this.borderGlowFade * this.settings.borderGlow / 100.0 : 0.0
-                frame.neonPct := this.settings.glowNeon
-                frame.pointerLocal := !glowActive ? 0 : IsSet(mx) && IsSet(my)
-                    ? {x: mx - full.x, y: my - full.y} : PointerInRect(full)
                 frame.rect := frame.full := full
                 frame.canvas := magnified ? canvas : 0
                 frame.magLayout := (this.magLayout && this.magLayout.edge = this.edge
@@ -7023,19 +6972,6 @@ class AIDock {
                     highlight: this.highlightPos, hover: hover, snapHint: hint, dragging: this.dragging}
                 this.dockCacheBmp := RenderToCachedBitmap(full.w, full.h, PaintDockGlass.Bind(frame))
                 this.dockCacheKey := contentKey
-            }
-            if glowActive && this.expandMotion {
-                idx := hover > 0 ? hover : active
-                q := idx > 0 ? this.quotas.Get(this.apps[idx].name, 0) : 0
-                pal := SurfaceGlowPalette("dock", LowGlowQuota(q) ? "low" : "normal")
-                pointer := IsSet(mx) && IsSet(my) ? {x: mx - r.x, y: my - r.y} : PointerInRect(r)
-                painter := PaintCachedGlass.Bind(this.dockCacheBmp, r, this.scale, now,
-                    this.borderGlowFade * this.settings.borderGlow, this.settings.glowNeon, pointer, 26, pal, 1)
-                this.dockSurface.PresentPainted(r, painter, this.gui.Hwnd, alphaByte / 255.0, true)
-                this.lastFrame := "unfold|" contentKey
-                this.drawnX := r.x, this.drawnY := r.y
-                this.drawnW := r.w, this.drawnH := r.h, this.drawnAlpha := alphaByte
-                return
             }
         }
         ; Drag and snap can update position while the pixels stay identical.
