@@ -188,16 +188,15 @@ ComputeQuotaDeckLayout(frame) {
             restCy: restCy, r: r, coreR: coreR, restCoreR: rRest * appearScale,
             extractCoreR: rExtract * appearScale,
             rRest: rRest, t: t, e: e,
-            appear: appear, tiltFactor: 0.0,
-            xf: ComputeDiscTransform3D(0, 0, 0), yaw: 0.0, pitch: 0.0, roll: 0.0, rollDeg: 0.0, pill: 0})
-        return {area: area, items: items, maxT: maxT, activeIdx: activeIdx, tiltT: 0.0,
+            appear: appear,
+            xf: ComputeDiscTransform3D(0, 0, 0), roll: 0.0, rollDeg: 0.0, pill: 0})
+        return {area: area, items: items, maxT: maxT, activeIdx: activeIdx,
             targetCx: targetCx, targetCy: targetCy, splitBaseX: restCx, splitStepX: 0,
             ; The side extras park outside the fully extracted ring, so they stay put while the ring
             ; grows and shrinks underneath them.
             extrasSlot: {right: restCx - (rExtract + DeckOuterBand(1, scale)) - S(6), cy: restCy}}
     }
     ; Sources sit side by side and keep their slot; selecting one only grows it in place.
-    tiltT := deck.HasOwnProp("tiltT") ? Min(1.0, Max(0.0, deck.tiltT)) : (maxT > 0.05 ? 1.0 : 0.0)
     rRest := n <= 3 ? S(54) : Max(S(42), S(56 - n * 2)), rExtract := S(79)
     ; A source that grows in place still has to clear its neighbour, so the slot is wide enough for
     ; the extracted band and the resting one side by side.
@@ -222,9 +221,9 @@ ComputeQuotaDeckLayout(frame) {
         cx := restCx
         cy := restCy - wave * S(14)
         roll := wave * 36.0
-        tiltFactor := tiltT * (1.0 - e)
-        yaw := 26.0 * tiltFactor, pitch := 15.0 * tiltFactor
-        xf := ComputeDiscTransform3D(yaw, pitch, roll)
+        ; The deck never tilts any more, so the transform only carries the roll a layer makes while
+        ; it travels out of the stack.
+        xf := ComputeDiscTransform3D(0.0, 0.0, roll)
         appearScale := 0.84 + 0.16 * appear
         depthScale := 1.0 - Min(0.12, (index - 1) * 0.032) * (1.0 - e)
         coreR := (rRest * depthScale + (rExtract - rRest * depthScale) * e) * appearScale
@@ -234,10 +233,10 @@ ComputeQuotaDeckLayout(frame) {
             restCy: restCy, r: r, coreR: coreR,
             restCoreR: rRest * (1.0 - Min(0.12, (index - 1) * 0.032)) * appearScale,
             extractCoreR: rExtract * appearScale,
-            rRest: rRest, t: t, e: e, appear: appear, tiltFactor: tiltFactor,
-            xf: xf, yaw: yaw, pitch: pitch, roll: roll, rollDeg: roll, pill: pill})
+            rRest: rRest, t: t, e: e, appear: appear,
+            xf: xf, roll: roll, rollDeg: roll, pill: pill})
     }
-    return {area: area, items: items, maxT: maxT, activeIdx: activeIdx, tiltT: tiltT,
+    return {area: area, items: items, maxT: maxT, activeIdx: activeIdx,
         targetCx: targetCx, targetCy: targetCy, splitBaseX: splitBaseX, splitStepX: splitStepX, baseY: baseY,
         extrasSlot: 0}
 }
@@ -331,8 +330,7 @@ QuotaDeckHitTest(frame, x, y) {
     if active && active.t > 0.08 && PointInDisc3D(x, y, active)
         return active.index
     split := active && active.t > 0.08
-    tilt := layout.tiltT
-    rest := {xf: ComputeDiscTransform3D(26 * tilt, 15 * tilt, 0)}
+    rest := {xf: ComputeDiscTransform3D(0, 0, 0)}
     for item in layout.items {
         rest.r := item.rRest * (1.0 - Min(0.12, (item.index - 1) * 0.032)) + DeckOuterBand(0, frame.scale)
         if split {
@@ -788,23 +786,22 @@ RenderDeckPreviews(outDir) {
             Row("Gemini Weekly", 47, "47%", "Resets 12/21 13:38", 62, "antigravity", "gemini", "weekly"),
             Row("Claude/GPT 5h", 71, "71%", "Resets 13:20", 68, "antigravity", "claude-gpt", "5h"),
             Row("Claude/GPT Weekly", 94, "94%", "Resets 12/22 09:30", 74, "antigravity", "claude-gpt", "weekly")],
-            views: [["ag-rest", [0, 0], 0, 0], ["ag-entrance", [0, 0], 0, 0, 360],
-                ["ag-tilt", [0, 0], 1, 0], ["ag-extract-1", [1, 0], 1, 1], ["ag-extract-2", [0, 1], 1, 2]]},
+            views: [["ag-rest", [0, 0], 0], ["ag-entrance", [0, 0], 0, 360],
+                ["ag-extract-1", [1, 0], 1], ["ag-extract-2", [0, 1], 2]]},
         {name: "Qoder CN", badge: "QD", icon: A_ScriptDir "\assets\icons\qoder.png", lines: [
             Row("Primary", 68, "1448/2130", "Resets 01/01", 51, "qoder.primary", "primary"),
             Row("Org Shared", 92, "9204/10000", "Resets 01/01", 51, "qoder.org", "org"),
             Row("Qoder Bot", 100, "998/1000", "Exp 12/17", -1, "qoder.dedicated.bot", "dedicated.bot")],
-            views: [["qoder-rest", [0, 0, 0], 0, 0], ["qoder-tilt", [0, 0, 0], 1, 0],
-                ["qoder-extract-1", [1, 0, 0], 1, 1]]},
+            views: [["qoder-rest", [0, 0, 0], 0], ["qoder-extract-1", [1, 0, 0], 1]]},
         {name: "Codex", badge: "CX", icon: A_ScriptDir "\assets\icons\codex.png", lines: [
             Row("5h Window", 28, "28%", "Resets 00:07", 9, "codex", "core", "5h"),
             Row("7d Window", 85, "85%", "Resets 12/23 23:10", 85, "codex", "core", "weekly")],
-            views: [["codex-rest", [0], 0, 0], ["codex-extract-1", [1], 1, 1]]},
+            views: [["codex-rest", [0], 0], ["codex-extract-1", [1], 1]]},
         ; The live Qoder rows, whose long usage fractions are what the callout has to fit.
         {name: "Qoder CN", badge: "QL", icon: A_ScriptDir "\assets\icons\qoder.png", lines: [
             Row("Primary", 0, "0/2130", "Resets 12/31", 40, "qoder.primary", "primary"),
             Row("Org Shared", 45, "13602/30000", "Resets 12/31", 40, "qoder.org", "org")],
-            views: [["qoder-live-rest", [0, 0], 0, 0]]}]
+            views: [["qoder-live-rest", [0, 0], 0]]}]
     icons := LoadDockIcons(apps, 96)
     try {
         for i, app in apps {
@@ -822,9 +819,9 @@ RenderDeckPreviews(outDir) {
                 tangmao: routeUi ? {ok: true, stale: false, balance: 281.99982021, unit: "USD", updatedAt: "10:30"} : 0,
                 routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
             for view in app.views {
-                frame.deck := {layers: layers, values: view[2], reveal: 1.0, tiltT: view[3], hover: view[4]}
-                if view.Length > 4
-                    frame.deck.elapsedMs := view[5]
+                frame.deck := {layers: layers, values: view[2], reveal: 1.0, hover: view[3]}
+                if view.Length > 3
+                    frame.deck.elapsedMs := view[4]
                 bmp := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(frame))
                 try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\" view[1] ".png", "Ptr", png, "Ptr", 0)
                 finally DisposeCachedBitmap(&bmp)
@@ -835,8 +832,7 @@ RenderDeckPreviews(outDir) {
                     values := []
                     Loop layers.Length
                         values.Push(A_Index = hoverIndex ? 1.0 : 0.0)
-                    frame.deck := {layers: layers, values: values, reveal: 1.0,
-                        tiltT: layers.Length > 1 ? 1 : 0, hover: hoverIndex,
+                    frame.deck := {layers: layers, values: values, reveal: 1.0, hover: hoverIndex,
                         lifts: Map(hoverIndex "|" petal, 1.0), calloutKey: hoverIndex "|" petal}
                     bmp := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(frame))
                     try Gp("SaveImageToFile", "Ptr", bmp, "WStr",
@@ -845,7 +841,7 @@ RenderDeckPreviews(outDir) {
                 }
             }
             if routeUi {
-                frame.deck := {layers: layers, values: [0], reveal: 1.0, tiltT: 0, hover: 0}
+                frame.deck := {layers: layers, values: [0], reveal: 1.0, hover: 0}
                 hd := frame.Clone()
                 hd.scale := 2
                 hd.deck := frame.deck.Clone()
