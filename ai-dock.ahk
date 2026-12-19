@@ -1640,6 +1640,7 @@ StartDockGdi() {
 }
 
 StopDockGdi(token, module, blendModule, *) {
+    try ReleaseGlassStatics()
     try DllCall("gdiplus\GdiplusShutdown", "Ptr", token)
     finally {
         DllCall("FreeLibrary", "Ptr", blendModule)
@@ -1856,12 +1857,13 @@ class LayeredSurface {
             try Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 1)
             finally Gp("DeletePath", "Ptr", path)
             Gp("SetTextRenderingHint", "Ptr", g, "Int", 3)
-            ; Prepend the scale first and the offset second, so the overlay lands on the same
-            ; rect the content was drawn into.
-            if cs != 1.0
-                Gp("ScaleWorldTransform", "Ptr", g, "Float", cs, "Float", cs, "Int", 0)
+            ; GDI+ prepends onto the right of the current matrix, so the offset has to go on first
+            ; and the scale second: that is what leaves the overlay on the same rect the content was
+            ; drawn into (scaled about the origin, then moved by the offset).
             if dx || dy
                 Gp("TranslateWorldTransform", "Ptr", g, "Float", dx, "Float", dy, "Int", 0)
+            if cs != 1.0
+                Gp("ScaleWorldTransform", "Ptr", g, "Float", cs, "Float", cs, "Int", 0)
             painter.Call(g)
         } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
     }
@@ -1936,18 +1938,17 @@ class LayeredSurface {
             try {
                 PaintGlassPath(g, shellPath, p, p, w, h, fillTop, 0x5A000000, 1, fillBot, true)
                 Gp("Flush", "Ptr", g, "Int", 1)
-                ; The content fades in early and scales with the frame, so the card is never blank
-                ; for most of the expansion and the text is never cut by a frame that is still small.
-                contentA := Min(1.0, Max(0.0, (t - 0.14) / 0.55))
+                ; The content follows the frame that is on screen and fades in from the first frame, so
+                ; the card is never blank and the shell never crops it. One transform drives both the
+                ; static layer and the overlay painter, so the two cannot drift apart.
+                contentA := UnfoldContentAlpha(t)
                 if contentA > 0.01 {
-                    cs := UnfoldContentScale(t)
-                    drawW := fullRect.w * cs, drawH := fullRect.h * cs
-                    dx := (curRect.w - drawW) / 2, dy := (curRect.h - drawH) / 2
+                    xf := UnfoldContentTransform(curRect, fullRect, p)
                     Gp("SetClipPath", "Ptr", g, "Ptr", shellPath, "Int", 0)
                     try {
-                        GlassImage(g, srcSurface.image, dx, dy, drawW, drawH, contentA, true, fullRect.w, fullRect.h)
+                        GlassImage(g, srcSurface.image, xf.dx, xf.dy, xf.w, xf.h, contentA, true, fullRect.w, fullRect.h)
                         if overlayPainter
-                            this.PaintOverlay(overlayPainter, p, p, w, h, Max(1, r - 1), dx, dy, cs)
+                            this.PaintOverlay(overlayPainter, p, p, w, h, Max(1, r - 1), xf.dx, xf.dy, xf.cs)
                     } finally Gp("ResetClip", "Ptr", g)
                 }
                 GlassShape(g, p + 1, p + 1, w - 2, h - 2, Max(1, r - 1), 0, ScaleArgbAlpha(rimColor, 0.42))
@@ -2326,9 +2327,16 @@ PaintLinearSweepStroke(g, borderPath, bounds, angleDeg, strokeW, colors, positio
     }
 }
 
-PaintGlassBorderEffects(g, borderPath, bounds, nowMs, scale, intensity01, pointerLocal := 0, accentRgb := 0x38BDF8, tintStrength := 0.0, neon01 := 0.65, secondaryRgb := 0, geomKey := "") {
+PaintGlassBorderEffects(g, borderPath, bounds, nowMs, scale, intensity01, pointerLocal := 0, accentRgb := 0x38BDF8, tintStrength := 0.0, neon01 := 0.65, secondaryRgb := 0, geomKey := "", release := false) {
     static samples := [8, 7, 6, 5, 4, 3, 2, 1]
     static insetCache := Map(), insetOrder := []
+    if release {
+        ; The cached clones are GDI+ paths, so the shutdown path frees them before GDI+ goes away.
+        for key, path in insetCache
+            DllCall("gdiplus\GdipDeletePath", "Ptr", path)
+        insetCache.Clear(), insetOrder.Length := 0
+        return
+    }
     if !borderPath || intensity01 <= 0.005 || nowMs < 0
         return
     strength := Min(1.0, Max(0.0, intensity01)), tint := Min(1.0, Max(0.0, tintStrength))
@@ -2453,7 +2461,20 @@ PaintCachedGlass(bmp, rect, scale, now, percent, neonPct, pointer, radius, pal, 
     }
 }
 
-UnfoldContentScale(t) => 0.88 + 0.12 * Min(1.06, Max(0.0, t))
+; The fade starts with the motion, so the card is never blank for the first frames of an unfold.
+UnfoldContentAlpha(t) => Min(1.0, Max(0.0, t / 0.55))
+
+; The shell path clips whatever sticks out of the frame, so the content is scaled to the smaller of
+; the two rect ratios and stays inside the shell padding. Both the static layer and the overlay
+; painter are driven from this one transform, which is what keeps them from drifting apart.
+UnfoldContentTransform(curRect, fullRect, pad := 0) {
+    availW := Max(1.0, curRect.w - 2 * pad), availH := Max(1.0, curRect.h - 2 * pad)
+    if fullRect.w <= 0 || fullRect.h <= 0
+        return {cs: 1.0, dx: pad, dy: pad, w: availW, h: availH}
+    cs := Min(1.0, Min(availW / fullRect.w, availH / fullRect.h))
+    w := fullRect.w * cs, h := fullRect.h * cs
+    return {cs: cs, dx: pad + (availW - w) / 2, dy: pad + (availH - h) / 2, w: w, h: h}
+}
 
 PaintUnfoldingGlass(bmp, curRect, fullRect, scale, t, nowMs, glowPct, neonPct, pointer,
     radius, fillTop, fillBot, rimColor, pal, inset, g) {
@@ -2467,13 +2488,11 @@ PaintUnfoldingGlass(bmp, curRect, fullRect, scale, t, nowMs, glowPct, neonPct, p
     try {
         PaintGlassPath(g, shellPath, p, p, w, h, fillTop, 0x5A000000, 1, fillBot)
         GlassShape(g, p + 1, p + 1, w - 2, h - 2, Max(1, r - 1), 0, ScaleArgbAlpha(rimColor, 0.42))
-        contentA := Min(1.0, Max(0.0, (t - 0.14) / 0.55))
+        contentA := UnfoldContentAlpha(t)
         if contentA > 0.01 {
-            cs := UnfoldContentScale(t)
-            drawW := fullRect.w * cs, drawH := fullRect.h * cs
-            dx := (curRect.w - drawW) / 2, dy := (curRect.h - drawH) / 2
+            xf := UnfoldContentTransform(curRect, fullRect, p)
             Gp("SetClipPath", "Ptr", g, "Ptr", shellPath, "Int", 0)
-            try GlassImage(g, bmp, dx, dy, drawW, drawH, contentA, true)
+            try GlassImage(g, bmp, xf.dx, xf.dy, xf.w, xf.h, contentA, true)
             finally Gp("ResetClip", "Ptr", g)
         }
         if glowPct > 0 && t > 0.05
@@ -2483,8 +2502,15 @@ PaintUnfoldingGlass(bmp, curRect, fullRect, scale, t, nowMs, glowPct, neonPct, p
     } finally Gp("DeletePath", "Ptr", shellPath)
 }
 
-GlassTextFamily() {
+GlassTextFamily(release := false) {
     static family := 0
+    if release {
+        if family {
+            DllCall("gdiplus\GdipDeleteFontFamily", "Ptr", family)
+            family := 0
+        }
+        return 0
+    }
     if !family {
         if DllCall("gdiplus\GdipCreateFontFamilyFromName", "WStr", "Segoe UI Variable Text",
             "Ptr", 0, "Ptr*", &family)
@@ -2493,8 +2519,14 @@ GlassTextFamily() {
     return family
 }
 
-GlassTextFont(px, style) {
+GlassTextFont(px, style, release := false) {
     static fonts := Map(), order := []
+    if release {
+        for key, font in fonts
+            DllCall("gdiplus\GdipDeleteFont", "Ptr", font)
+        fonts.Clear(), order.Length := 0
+        return 0
+    }
     ; A font object is immutable, so every call at the same size and style can share one.
     size := Round(px * 8) / 8
     key := size "|" style
@@ -2516,8 +2548,14 @@ GlassTextFont(px, style) {
     return fonts[key]
 }
 
-GlassTextFormat(align) {
+GlassTextFormat(align := 0, release := false) {
     static formats := Map()
+    if release {
+        for key, format in formats
+            DllCall("gdiplus\GdipDeleteStringFormat", "Ptr", format)
+        formats.Clear()
+        return 0
+    }
     if !formats.Has(align) {
         format := 0
         Gp("CreateStringFormat", "Int", 0x1000, "UShort", 0, "Ptr*", &format)
@@ -2656,6 +2694,14 @@ DisposeDockIcons(icons, *) {
     }
 }
 
+; The attributes object is immutable between calls apart from its colour matrix, so one object serves
+; every fade instead of being created and disposed for each image. It lives on a holder because the
+; shutdown path has to be able to reach it and free it.
+class GlassFadeAttributes {
+    static attr := 0
+    static matrix := Buffer(100, 0)
+}
+
 GlassImage(g, bitmap, x, y, w, h, alpha := 1.0, fastMode := false, cropW := 0, cropH := 0) {
     if IsObject(bitmap) {
         dx := w * bitmap.pad / bitmap.size, dy := h * bitmap.pad / bitmap.size
@@ -2675,11 +2721,11 @@ GlassImage(g, bitmap, x, y, w, h, alpha := 1.0, fastMode := false, cropW := 0, c
         Gp("DrawImageRect", "Ptr", g, "Ptr", bitmap, "Float", x, "Float", y, "Float", w, "Float", h)
         return
     }
-    ; The attributes object is immutable between calls apart from its colour matrix, so one object
-    ; serves every fade instead of being created and disposed for each image.
-    static attr := 0, matrix := Buffer(100, 0)
-    if !attr
+    attr := GlassFadeAttributes.attr, matrix := GlassFadeAttributes.matrix
+    if !attr {
         Gp("CreateImageAttributes", "Ptr*", &attr)
+        GlassFadeAttributes.attr := attr
+    }
     NumPut("Float", 1, matrix, 0)
     NumPut("Float", 1, matrix, 24)
     NumPut("Float", 1, matrix, 48)
@@ -2691,6 +2737,18 @@ GlassImage(g, bitmap, x, y, w, h, alpha := 1.0, fastMode := false, cropW := 0, c
         "Float", x, "Float", y, "Float", w, "Float", h,
         "Float", 0.0, "Float", 0.0, "Float", srcW, "Float", srcH, "Int", 2,
         "Ptr", attr, "Ptr", 0, "Ptr", 0)
+}
+
+; Everything the renderer keeps for the whole process is freed here, before GDI+ is shut down.
+ReleaseGlassStatics() {
+    PaintGlassBorderEffects(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "", true)
+    GlassTextFont(0, 0, true)
+    GlassTextFormat(0, true)
+    GlassTextFamily(true)
+    if GlassFadeAttributes.attr {
+        DllCall("gdiplus\GdipDisposeImageAttributes", "Ptr", GlassFadeAttributes.attr)
+        GlassFadeAttributes.attr := 0
+    }
 }
 
 GlassRing(g, cx, cy, radius, stroke, pct, trackColor, arcColor) {
@@ -3370,9 +3428,16 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
     slot := slotId "|" Round(start * 2) / 2 "|" Round(sweep * 2) / 2 "|" Round(scale * 64) / 64
         . "|" Round(gap * 2) / 2 "|" Round(behind * 16) / 16 "|" Round(wall * 4) / 4
     rec := slots.Get(slot, 0)
+    ; The reused pixels have to come from the same geometry and from an equivalent animated state.
+    ; A petal that is being selected or lifted changes its radius and width, and handing back the
+    ; previous pixels there makes it jump, so any geometry change disables the skip outright.
     if rec && !rec.skipped && rec.ms != ms && Abs(ms - rec.ms) < 120
-        && Abs(progress - rec.progress) <= 0.12 && Abs(r - rec.r) <= 14 * scale
-        && Abs(width - rec.width) <= 8 * scale && DeckTubeColorDelta(color, rec.color) <= 120 {
+        && rec.r = r && rec.width = width && rec.start = start && rec.sweep = sweep && rec.scale = scale
+        && rec.gap = gap && rec.behind = behind && rec.wall = wall
+        && Abs(progress - rec.progress) <= 0.04 && Abs(opacity - rec.opacity) <= 0.03
+        && Abs(tick - rec.tick) <= 0.02 && Abs(strength - rec.strength) <= 0.05
+        && Abs(lx - rec.lx) <= 0.5 && Abs(ly - rec.ly) <= 0.5
+        && DeckTubeColorDelta(color, rec.color) <= 120 {
         rec.skipped := true
         return rec.pixels
     }
@@ -3388,7 +3453,9 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
     DllCall("kernel32\RtlMoveMemory", "Ptr", pixels, "Ptr", scratch, "Ptr", bytes)
     if slots.Count > 64
         slots.Clear()
-    slots[slot] := {pixels: pixels, ms: ms, skipped: false, progress: progress, r: r, width: width, color: color}
+    slots[slot] := {pixels: pixels, ms: ms, skipped: false, progress: progress, r: r, width: width, color: color,
+        start: start, sweep: sweep, scale: scale, gap: gap, behind: behind, wall: wall,
+        opacity: opacity, tick: tick, strength: strength, lx: lx, ly: ly}
     cache[key] := pixels, order.Push(key)
     if order.Length > 32 {
         Loop 8 {
@@ -5240,6 +5307,7 @@ class AIDock {
         this.stretchedRect := {}
         this.frameTimer := ObjBindMethod(this, "Tick")
         this.scanTimer := ObjBindMethod(this, "ScanWindowCandidates")
+        this.scanDeferred := false
         ; A frame paints without the message lock, so anything a handler releases during a paint is
         ; queued here and freed once the frame has finished with it.
         this.frameLocked := false
@@ -5494,6 +5562,10 @@ class AIDock {
         wasDepth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
         staticChanged := this.settings.glassOpacity != s.glassOpacity || wasDepth != depth
             || this.settings.showPaceTicks != s.showPaceTicks
+        ; The collapsed pill is cached at the largest rect the breath float can reach, and that rect
+        ; is derived from the breath settings, so a change to either of them has to drop the cache
+        ; key as well or the pill keeps the size it was baked at.
+        pillChanged := this.settings.breathScale != s.breathScale || this.settings.breathLevel != s.breathLevel
         this.settings := copy
         this.magFrame.glassOpacity := s.glassOpacity
         this.magFrame.showPaceTicks := s.showPaceTicks
@@ -5513,6 +5585,8 @@ class AIDock {
             this.ReleaseDockCache()
             this.popCacheKey := ""
         }
+        if pillChanged
+            this.pillCacheKey := ""
         this.lastFrame := ""
         this.SetFrameRate(8)
     }
@@ -5584,8 +5658,15 @@ class AIDock {
     }
 
     ReleasePopCache() {
-        if this.HasOwnProp("popCache") && this.popCache && !this.DeferSurface(this.popCache)
-            this.popCache.Dispose()
+        if this.HasOwnProp("popCache") && this.popCache {
+            if this.DeferSurface(this.popCache) {
+                ; The queued surface is destroyed when the frame ends, so the dock must not keep
+                ; drawing with it: it gets a fresh one right away and the bitmap pointer is dropped.
+                this.popCache := LayeredSurface()
+            } else {
+                this.popCache.Dispose()
+            }
+        }
         this.popCacheBmp := 0, this.popCacheKey := ""
         this.lastPopGlowAt := 0, this.lastPopGlowSig := ""
     }
@@ -6592,7 +6673,7 @@ class AIDock {
                 deck := disp.deck
                 if deck && this.popT < 0.995 {
                     deck := deck.Clone()
-                    deck.contentA := Min(1.0, Max(0.0, (this.popT - 0.14) / 0.55))
+                    deck.contentA := UnfoldContentAlpha(this.popT)
                     deck.reveal *= deck.contentA
                 }
                 deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
@@ -7389,8 +7470,26 @@ class AIDock {
         }
     }
 
+    ; Magnification, the indicator springs, the islands and the breathing pill all own the frame while
+    ; they run, so the window walk waits for them instead of stalling a paint.
+    IsWindowScanBusy() {
+        return this.dragging || this.expandMotion || this.snapMotion || this.popMotion
+            || (this.HasOwnProp("settingsWin") && this.settingsWin && this.settingsWin.animMotion)
+            || this.highlightMotion || this.magSpringStepped
+            || (this.HasOwnProp("indicators") && this.indicators && this.indicators.active)
+            || this.islandMotion || this.memIslandMotion || this.pillMotion
+            || (!this.dockState.expanded && this.breath.energy > 0.06)
+    }
+
     ScanWindowCandidates(*) {
-        ; The window walk costs tens of milliseconds, so it never runs inside a frame.
+        ; The window walk costs tens of milliseconds, so it never runs inside a frame, and while the
+        ; dock is animating it is skipped outright instead of enumerating and then waiting to be
+        ; consumed. The consumer re-runs it as soon as the dock has been starved for long enough.
+        if this.IsWindowScanBusy() {
+            this.scanDeferred := true
+            return
+        }
+        this.scanDeferred := false
         try this.windowCandidates := GetWindowCandidates(this.wantedExes)
     }
 
@@ -7398,21 +7497,15 @@ class AIDock {
         now := NowMs()
         if !force && now - this.lastScan < 250
             return
-        ; Magnification, the indicator springs, the islands and the breathing pill all own the frame
-        ; while they run, so the scan waits for them instead of stalling a paint. It still runs if
-        ; it has been starved for long enough to matter.
-        busy := this.dragging || this.expandMotion || this.snapMotion || this.popMotion
-            || (this.HasOwnProp("settingsWin") && this.settingsWin && this.settingsWin.animMotion)
-            || this.highlightMotion || this.magSpringStepped
-            || (this.HasOwnProp("indicators") && this.indicators && this.indicators.active)
-            || this.islandMotion || this.memIslandMotion || this.pillMotion
-            || (!this.dockState.expanded && this.breath.energy > 0.06)
-        if !force && busy && now - this.lastScan < 1500
+        if !force && this.IsWindowScanBusy() && now - this.lastScan < 1500
             return
         this.lastScan := now
-        ; The window walk is the expensive half and it runs on its own timer.
-        if force || !this.HasOwnProp("windowCandidates")
+        ; The window walk is the expensive half and it runs on its own timer, unless that timer
+        ; skipped it while the dock was animating.
+        if force || !this.HasOwnProp("windowCandidates") || (this.HasOwnProp("scanDeferred") && this.scanDeferred) {
             this.windowCandidates := GetWindowCandidates(this.wantedExes)
+            this.scanDeferred := false
+        }
         candidates := this.windowCandidates
         this.CapturePendingLaunch(candidates)
         foreground := WinExist("A")

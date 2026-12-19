@@ -1025,10 +1025,11 @@ TestQuotaDeckCache(checks, q, layers, layout) {
             probe.popMotion := {from: 0.75, to: direction, start: 3100}
             probe.popHover := direction
             probe.UpdateQuotaPopover(direction, 3100, 0, 0)
-            dx := cur.w // 2 - rect.w // 2, dy := cur.h // 2 - rect.h // 2
+            xf := UnfoldContentTransform(cur, rect, 1.5)
+            px := Round(xf.dx + icon.cx * xf.cs), py := Round(xf.dy + icon.cy * xf.cs)
             Check(checks, cache.renders = 2 && surface.lastW = cur.w && surface.lastH = cur.h
-                && TestPixelArgb(surface.image, icon.cx + dx, icon.cy + dy) != staticPixel
-                && !TestPixelAlpha(surface.image, 0, 0) && !TestPixelAlpha(surface.image, 0, icon.cy + dy),
+                && TestPixelArgb(surface.image, px, py) != staticPixel
+                && !TestPixelAlpha(surface.image, 0, 0) && !TestPixelAlpha(surface.image, 0, py),
                 "Deck respects the rounded shell during " (direction ? "opening" : "closing"))
         }
         probe.popMotion := 0, probe.popT := 1, probe.popHover := 1
@@ -1203,21 +1204,29 @@ TestUnfoldingGlass(checks, process) {
                     surface.PresentPainted(cur, painter, hidden.Hwnd, 1, t != 1)
                     stable := stable && surface.dib = dib && GdiCount() = baseline
                     cx := cur.w // 2, cy := cur.h // 2
+                    ; The content now follows the frame, so the probe offsets come from the same
+                    ; transform the renderer uses instead of from the frame size.
+                    xf := UnfoldContentTransform(cur, full, 1)
+                    half := 20 * xf.cs
+                    inside := Max(1, Round(half * 0.6)), outside := Round(half) + 3
+                    want := Round(255 * UnfoldContentAlpha(t))
                     if t = 0.1 || t = 0.25 || t = 0.5 {
                         center := TestPixelArgb(surface.image, cx, cy) & 255
-                        stable := stable && (t = 0.1 ? center = 0 : t = 0.25 ? center > 30 && center < 80
-                            : center > 140 && (TestPixelArgb(surface.image, cx + 16, cy) & 255) = center
-                                && (TestPixelArgb(surface.image, cx, cy + 16) & 255) = center)
+                        stable := stable && Abs(center - want) <= 1
+                            && (t = 0.5 ? center > 140
+                                && (TestPixelArgb(surface.image, cx + inside, cy) & 255) = center
+                                && (TestPixelArgb(surface.image, cx, cy + inside) & 255) = center
+                                && !(TestPixelArgb(surface.image, cx + outside, cy) & 255) : true)
                     }
                     surface.PresentUnfolding(cache, cur, full, 1, t, 0, glow, 100, 0, 14,
                         0xFF000000, 0xFF000000, 0x36FFFFFF, pal, 1, hidden.Hwnd)
                     center := TestPixelArgb(surface.image, cx, cy) & 255
-                    expected := Round(255 * Min(1, Max(0, (t - 0.14) / 0.55)))
+                    expected := Round(255 * UnfoldContentAlpha(t))
                     fastStable := fastStable && surface.dib = dib && cache.dib = sourceDib && cache.image = cached
                         && GdiCount() = baseline && Abs(center - expected) <= 1
-                        && (t < 0.25 || ((TestPixelArgb(surface.image, cx + 16, cy) & 255) = center
-                            && (TestPixelArgb(surface.image, cx, cy + 16) & 255) = center
-                            && !(TestPixelArgb(surface.image, cx + 22, cy) & 255)))
+                        && (t < 0.25 || ((TestPixelArgb(surface.image, cx + inside, cy) & 255) = center
+                            && (TestPixelArgb(surface.image, cx, cy + inside) & 255) = center
+                            && !(TestPixelArgb(surface.image, cx + outside, cy) & 255)))
                 }
             }
         }
