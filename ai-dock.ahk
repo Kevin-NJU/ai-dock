@@ -3812,7 +3812,7 @@ RenderDockPreviews(outDir) {
             icons: icons, iconsBaked: true, windows: [1, 1, 0, 1, 1, 1, 0], scale: scale, quotas: Map(),
             expandT: 1, sticky: false, active: 4, selection: 0, highlight: 0, hover: hoverIdx,
             snapHint: "", dragging: false, glowMs: IsSet(glowMs) ? glowMs : Max(0, ms), glowStrength: 1,
-            neonPct: s.glowNeon, pointerLocal: light, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
+            neonPct: 0, pointerLocal: light, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
             indicators: 0}
         bmp := RenderToCachedBitmap(canvas.w, canvas.h, PaintPreview.Bind(frame))
         try {
@@ -4084,7 +4084,7 @@ BenchDockFrames(outFile) {
         icons: icons, iconsBaked: true, windows: [1, 1, 0, 1, 1, 1, 0], scale: scale, quotas: Map(),
         expandT: 1, sticky: false, active: 4, selection: 0, highlight: 0, hover: 4,
         snapHint: "", dragging: false, glowMs: -1, glowStrength: 1.0,
-        neonPct: s.glowNeon, pointerLocal: 0, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
+        neonPct: 0, pointerLocal: 0, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
         indicators: 0}
     painter := PaintDockGlass.Bind(frame)
     report := "BENCH canvas=" canvas.w "x" canvas.h " scale=" scale " apps=" apps.Length "`n"
@@ -6240,7 +6240,7 @@ class AIDock {
             }
             radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
             this.popSurface.PresentUnfolding(this.popCache, animRect, disp.fullRect, disp.scale, this.popT,
-                now, 0, this.settings.glowNeon, 0, radius,
+                now, 0, 0, 0, radius,
                 0xFA17191F, 0xFC101217, 0x36FFFFFF, PopoverPalette(disp), 1.5, this.popGui.Hwnd, alphaByte / 255.0, depth, deckOverlay)
             if disp.deck
                 this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig

@@ -2,7 +2,6 @@
 SettingRanges() {
     static ranges := Map("magMaxScale", [1.15, 1.65, 2], "magLift", [0, 22, 0],
         "magRadius", [1.10, 2.20, 2], "glassOpacity", [55, 100, 0], "surfaceDepth", [0, 1, 0],
-        "borderGlow", [0, 100, 0], "glowNeon", [0, 100, 0], "breathLevel", [0, 2, 0], "breathScale", [0, 100, 0],
         "expandMs", [150, 800, 0], "collapseMs", [150, 800, 0], "jellyBounce", [0, 100, 0], "controlMotion", [0, 2, 0],
         "hideDelayMs", [100, 1200, 0], "popoverDelayMs", [0, 500, 0],
         "quotaRefreshSec", [30, 300, 0], "contextRefreshSec", [2, 30, 0],
@@ -23,7 +22,7 @@ SettingStepSize(key) {
     switch key {
         case "magMaxScale", "magRadius": return 0.05
         case "expandMs", "collapseMs", "hideDelayMs", "popoverDelayMs": return 10
-        case "warnTokensK", "critTokensK", "quotaRefreshSec", "jellyBounce", "breathScale", "borderGlow", "glowNeon": return 5
+        case "warnTokensK", "critTokensK", "quotaRefreshSec", "jellyBounce": return 5
         default: return 1
     }
 }
@@ -66,7 +65,7 @@ CodexRouteKeyAvailable(refresh := false) {
 DefaultSettings(fallbackEdge := "left") {
     edge := RegExMatch(fallbackEdge, "i)^(left|right|top|bottom)$") ? StrLower(fallbackEdge) : "left"
     return {edge: edge, magEnabled: true, magMaxScale: 1.44, magLift: 13, magRadius: 1.65,
-        glassOpacity: 88, surfaceDepth: 0, borderGlow: 65, glowNeon: 65, breathLevel: 1, breathScale: 40, hideDelayMs: 400, popoverDelayMs: 180,
+        glassOpacity: 88, surfaceDepth: 0, hideDelayMs: 400, popoverDelayMs: 180,
         expandMs: 420, collapseMs: 280, jellyBounce: 40, controlMotion: 2, controlMorph: true,
         showTelemetryPill: true, showSecondIsland: true, quotaRefreshSec: 60, contextRefreshSec: 5,
         codexCliRoute: "openai",
@@ -239,11 +238,7 @@ BuildSettingsLayout(tab, settings, appData, scale) {
             rows := [["edge", "Dock Edge", ["Left", "Right", "Top", "Bottom"]],
                 ["magEnabled", "Fisheye Magnification"], ["magMaxScale", "Peak Zoom", "x"],
                 ["magLift", "Inward Lift", " px"], ["magRadius", "Wave Reach", ""],
-                ["glassOpacity", "Glass Opacity", "%"], ["surfaceDepth", "Surface Depth", ["Liquid", "Sculpted"]],
-                ["borderGlow", "Border Glow", "%"],
-                ["glowNeon", "Neon Vividness", "%"],
-                ["breathLevel", "Collapsed Breathing", ["Off", "Subtle", "Vivid"]],
-                ["breathScale", "Breath Stretch", "%"]]
+                ["glassOpacity", "Glass Opacity", "%"], ["surfaceDepth", "Surface Depth", ["Liquid", "Sculpted"]]]
         case "Behavior":
             rows := [["expandMs", "Expand Duration", " ms"], ["collapseMs", "Collapse Duration", " ms"],
                 ["jellyBounce", "Spring Bounce", "%"], ["controlMotion", "Control Motion", ["Off", "Smooth", "Spring"]],
@@ -358,23 +353,11 @@ PaintSettingsClippedGradient(g, path, x, y, w, h, colorA, colorB) {
     } finally Gp("ResetClip", "Ptr", g)
 }
 
-PaintSettingsHalo(g, x, y, w, h, r, rgb, strength, spread := 6.0) {
-    strength := Min(1.5, Max(0.0, strength))
-    if strength <= 0.005
-        return
-    for layer in [[spread, 5], [spread * 0.78, 9], [spread * 0.58, 14], [spread * 0.38, 20], [spread * 0.20, 27], [0.9, 34]] {
-        pad := layer[1], alpha := layer[2] * strength
-        GlassShape(g, x - pad, y - pad, w + 2 * pad, h + 2 * pad, r + pad,
-            SettingsArgb(alpha, rgb))
-    }
-}
-
 PaintSettingsWell(g, x, y, w, h, r, topFill, botFill, depth, focusAlpha := 0, accentRgb := 0x4D94FF) {
     if w <= 0 || h <= 0
         return
     r := Min(r, w / 2, h / 2), focusAlpha := Min(255, Max(0, focusAlpha))
     if focusAlpha > 0 {
-        PaintSettingsHalo(g, x, y, w, h, r, accentRgb, focusAlpha / 255.0, 5.5)
         focusPath := CreateRoundedRectPath(x - 0.8, y - 0.8, w + 1.6, h + 1.6, r + 0.8)
         try PaintPresetGradientStroke(g, focusPath, {x: x - 0.8, y: y - 0.8, w: w + 1.6, h: h + 1.6}, 1.0,
             [SettingsArgb(focusAlpha * 0.72, accentRgb), SettingsArgb(focusAlpha * 0.46, 0xB9E7FF),
@@ -393,7 +376,7 @@ PaintSettingsWell(g, x, y, w, h, r, topFill, botFill, depth, focusAlpha := 0, ac
     } finally Gp("DeletePath", "Ptr", path)
 }
 
-PaintSettingsRaised(g, x, y, w, h, r, topFill, botFill, depth, pressed := 0.0, hover := 0.0, glowRgb := 0, pulse := 0.0) {
+PaintSettingsRaised(g, x, y, w, h, r, topFill, botFill, depth, pressed := 0.0, hover := 0.0, pulse := 0.0) {
     if w <= 0 || h <= 0
         return
     p := Min(1.15, Max(-0.62, pressed)), down := Max(0.0, p)
@@ -409,11 +392,6 @@ PaintSettingsRaised(g, x, y, w, h, r, topFill, botFill, depth, pressed := 0.0, h
         r + shadowSpread, SettingsArgb(12 + 10 * hov - 4 * down, 0x000000))
     GlassShape(g, x - 1.1, y + 1.3 + shadowY * 0.45, w + 2.2, h + 2.0, r + 1.2,
         SettingsArgb(30 + 10 * hov - 9 * down, 0x000000))
-    if glowRgb {
-        glowStrength := (0.72 + 0.38 * hov) * (1.0 - 0.58 * Min(1.0, down)) + 0.95 * pulse
-        PaintSettingsHalo(g, bx, by, bw, bh, r, glowRgb, glowStrength, 5.5 + 2.5 * pulse)
-    } else if pulse > 0.01
-        PaintSettingsHalo(g, bx, by, bw, bh, r, 0xB9E7FF, pulse, 5.0 + 3.0 * pulse)
     shade := 0.22 * Min(1.0, down)
     top := LerpArgb(topFill, topFill & 0xFF000000, shade)
     bot := LerpArgb(botFill, botFill & 0xFF000000, shade * 1.25)
@@ -448,14 +426,11 @@ PaintSettingsRaised(g, x, y, w, h, r, topFill, botFill, depth, pressed := 0.0, h
     } finally Gp("DeletePath", "Ptr", path)
 }
 
-PaintSettingsControlKnob(g, cx, cy, rx, ry, depth := 0, active := 0.0, grabbed := 0.0, pulse := 0.0, accentRgb := 0x4D94FF) {
+PaintSettingsControlKnob(g, cx, cy, rx, ry, depth := 0, active := 0.0, grabbed := 0.0, pulse := 0.0) {
     active := Min(1.0, Max(0.0, active)), grabbed := Min(1.0, Max(0.0, grabbed))
     pulse := Min(1.2, Max(0.0, pulse))
     GlassShape(g, cx - rx - 1.5, cy - ry + 2.0, 2 * rx + 3, 2 * ry + 2.5, ry + 1.2,
         SettingsArgb(38 + 12 * grabbed, 0x000000))
-    if active > 0.01 || grabbed > 0.01 || pulse > 0.01
-        PaintSettingsHalo(g, cx - rx, cy - ry, 2 * rx, 2 * ry, Min(rx, ry), accentRgb,
-            0.38 * active + 0.62 * grabbed + pulse, 3.2 + 2.8 * grabbed + 2.0 * pulse)
     top := LerpArgb(0xFFFDFFFF, 0xFFE5F4FF, 0.34 * grabbed)
     bot := LerpArgb(depth ? 0xFFC8D2E0 : 0xFFDCE5F0, 0xFFB9D7F2, 0.28 * grabbed)
     PaintSettingsGradient(g, cx - rx, cy - ry, 2 * rx, 2 * ry, Min(rx, ry), top, bot)
@@ -609,7 +584,7 @@ PaintSettingsGlass(frame, g) {
         ty := y + 2 + (baseH - th) / 2
         pressed := pressKey != "" && InStr(pressKey, grpKey ".") = 1 ? pressValue : 0.0
         PaintSettingsRaised(g, tx, ty, tw, th, Min(8, th / 2), 0xF25B9FFF, 0xF0245FD0, depth,
-            pressed, groupHot, 0x4D94FF, groupPulse)
+            pressed, groupHot, groupPulse)
         for _, cell in grp.cells {
             c := cell.c, hv := SettingsFxValue(fx, "hover", c.key, c.key = hoverKey ? 1.0 : 0.0)
             ink := c.locked ? 0x54FFFFFF : (c.selected || hv > 0.01 ? LerpArgb(0xFFC5D0DF, white, Max(c.selected, hv)) : 0xFFC5D0DF)
@@ -640,7 +615,7 @@ PaintSettingsGlass(frame, g) {
     tabHot := SettingsFxValue(fx, "hover", selectedTabKey, selectedTabKey = hoverKey ? 1.0 : 0.0)
     tabPulse := SettingsFxValue(fx, "pulse", selectedTabKey, 0.0)
     PaintSettingsRaised(g, tabX, tabY, tabW, tabH, 12, 0xF2579DFF, 0xF0255ECC, depth,
-        tabPressed, tabHot, 0x4D94FF, tabPulse)
+        tabPressed, tabHot, tabPulse)
     GlassShape(g, tabX + 5.5, tabY + 9, 5.0, tabH - 18, 2.5, 0x385FE7FF)
     PaintSettingsGradient(g, tabX + 7, tabY + 9, 2.4, tabH - 18, 1.2, 0xFFE9FFFF, 0xFF62D9FF)
     for key, c in layout.controls {
@@ -684,7 +659,7 @@ PaintSettingsGlass(frame, g) {
                 cx := x + h / 2 + kp * (w - h) + (kp < 0.5 ? 1 : -1) * 1.7 * down
                 cx := Max(x + rx + 1.5, Min(x + w - rx - 1.5, cx))
                 knobActive := Max(hot, k * 0.32) * (c.locked ? 0.45 : 1.0)
-                PaintSettingsControlKnob(g, cx, tcy, rx, ry, depth, knobActive, down, pulse, accent)
+                PaintSettingsControlKnob(g, cx, tcy, rx, ry, depth, knobActive, down, pulse)
                 if c.locked
                     GlassShape(g, cx - rx, tcy - ry, 2 * rx, 2 * ry, Min(rx, ry), SettingsArgb(30, 0x182026))
             case "slider":
@@ -743,9 +718,8 @@ PaintSettingsGlass(frame, g) {
                 hotTop := key = "close" ? 0xF5F58A96 : 0xF05A7190
                 hotBot := key = "close" ? 0xEBC43C5B : 0xEB2B405C
                 top := LerpArgb(restTop, hotTop, hot), bot := LerpArgb(restBot, hotBot, hot)
-                glow := key = "close" && hot > 0.01 ? 0xFF6688 : (pulse > 0.01 ? 0x7FB8FF : 0)
                 PaintSettingsRaised(g, x, y, w, h, key = "reset" ? 10 : Min(12, h / 2), top, bot, depth,
-                    pressed, hot, glow, pulse)
+                    pressed, hot, pulse)
                 GlassText(g, c.label, x, y - 1 + 0.9 * Max(0, pressed) - 0.30 * hot, w, h,
                     key = "reset" ? 12 : (h >= 22 ? 16 : Max(10, h * 0.72)), 1, ink, 1)
         }
@@ -1347,9 +1321,8 @@ class SettingsWindow {
         this.curRect := ComputeSettingsAnimatedRect(this.rect, this.scale, this.animT, this.animDockRect, this.animEdge)
         alpha := Min(1.0, Max(0.0, this.animT * 1.35))
         s := this.owner.settings
-        glow := this.animT > 0.06 ? s.borderGlow : 0
         return this.surface.PresentUnfolding(this.uiCache, this.curRect, this.rect, this.scale, this.animT,
-            now ? now : NowMs(), glow, s.glowNeon, 0, 24, SettingsShellFillTop(),
+            now ? now : NowMs(), 0, 0, 0, 24, SettingsShellFillTop(),
             SettingsShellFillBot(), 0x58FFFFFF, SurfaceGlowPalette("panel"), 1, this.gui.Hwnd, alpha, SurfaceDepthMode(s))
     }
 
@@ -2369,23 +2342,20 @@ TestSettingsAndUi(checks, apps, wa, process) {
     for item in [["expandMs", " 550 MS ", 550], ["magRadius", "1.57x", 1.57], ["magLift", "12 px", 12],
         ["contextRefreshSec", "10 s", 10], ["warnTokensK", "80K", 80], ["glassOpacity", "92%", 92],
         ["jellyBounce", "150", 100], ["jellyBounce", "-10", 0], ["jellyBounce", "65%", 65],
-        ["borderGlow", "65%", 65], ["borderGlow", "-5", 0], ["borderGlow", "150%", 100],
-        ["glowNeon", "85%", 85], ["glowNeon", "-5", 0], ["glowNeon", "130%", 100],
-        ["breathScale", "40%", 40], ["breathScale", "-5", 0], ["breathScale", "150", 100],
         ["expandMs", "-4", 150], ["expandMs", "9999", 800], ["magMaxScale", "1.456", 1.46]] {
         parsed := ParseAndClampSettingInput(item[1], item[2])
         Check(checks, parsed.ok && parsed.value = item[3], "Numeric input " item[2])
     }
     for invalid in ["", " ms ", "hello", "1.2.3", "55msx"]
         Check(checks, !ParseAndClampSettingInput("expandMs", invalid).ok, "Reject numeric input " invalid)
-    Check(checks, SettingStepSize("magRadius") = 0.05 && SettingStepSize("quotaRefreshSec") = 5 && SettingStepSize("jellyBounce") = 5 && SettingStepSize("breathScale") = 5
-        && SettingStepSize("borderGlow") = 5 && SettingStepSize("glowNeon") = 5 && SettingStepSize("expandMs") = 10 && SettingStepSize("warnPct") = 1, "Numeric step sizes")
+    Check(checks, SettingStepSize("magRadius") = 0.05 && SettingStepSize("quotaRefreshSec") = 5 && SettingStepSize("jellyBounce") = 5
+        && SettingStepSize("expandMs") = 10 && SettingStepSize("warnPct") = 1, "Numeric step sizes")
     for ext in ["ico", "png"]
         Check(checks, !!FileExist(A_ScriptDir "\assets\icons\ai-dock." ext), "Settings asset " ext)
     path := A_Temp "\ai-dock-settings-" DllCall("GetCurrentProcessId") ".tmp"
     s := DefaultSettings("right")
     Check(checks, s.edge = "right" && s.magEnabled && s.magMaxScale = 1.44 && s.magLift = 13
-        && s.magRadius = 1.65 && s.glassOpacity = 88 && !s.surfaceDepth && s.borderGlow = 65 && s.glowNeon = 65 && s.breathLevel = 1 && s.breathScale = 40 && s.hideDelayMs = 400
+        && s.magRadius = 1.65 && s.glassOpacity = 88 && !s.surfaceDepth && s.hideDelayMs = 400
         && s.expandMs = 420 && s.collapseMs = 280 && s.jellyBounce = 40 && s.controlMotion = 2 && s.controlMorph
         && s.popoverDelayMs = 180 && s.showTelemetryPill && s.showSecondIsland && s.quotaRefreshSec = 60
         && s.contextRefreshSec = 5 && s.showPaceTicks && s.warnTokensK = 150 && s.critTokensK = 250
@@ -2415,13 +2385,13 @@ TestSettingsAndUi(checks, apps, wa, process) {
         s.appOrder := ["codex", "unknown", "CODEX", "Gemini"]
         s.disabledApps["gEmInI"] := true
         s.magEnabled := false
-        s.expandMs := 510, s.collapseMs := 235, s.glowNeon := 80, s.breathScale := 65, s.borderGlow := 35, s.surfaceDepth := 1
+        s.expandMs := 510, s.collapseMs := 235, s.surfaceDepth := 1
         s.controlMotion := 1, s.controlMorph := false
         routed := CloneSettings(s), routed.codexCliRoute := "tangmao"
         SaveSettings(path, routed)
         copy := LoadSettings(path)
         Check(checks, copy.edge = "right" && !copy.magEnabled && copy.magMaxScale = 1.44
-            && copy.expandMs = 510 && copy.collapseMs = 235 && copy.glowNeon = 80 && copy.breathScale = 65 && copy.borderGlow = 35 && copy.surfaceDepth = 1
+            && copy.expandMs = 510 && copy.collapseMs = 235 && copy.surfaceDepth = 1
             && copy.controlMotion = 1 && !copy.controlMorph && copy.codexCliRoute = "tangmao"
             && copy.appOrder[4] = "Gemini" && copy.disabledApps.Has("GEMINI"), "Settings round trip")
         ini := FileRead(path)
@@ -2429,12 +2399,12 @@ TestSettingsAndUi(checks, apps, wa, process) {
             "Route stored in the Settings section")
         copy.critTokensK := 1, copy.warnTokensK := 999, copy.warnPct := 90, copy.critPct := 30
         copy.magMaxScale := 2, copy.magLift := -5, copy.hideDelayMs := 0, copy.contextRefreshSec := 90
-        copy.expandMs := 50, copy.collapseMs := 1200, copy.breathScale := 150, copy.surfaceDepth := 9, copy.controlMotion := 99
+        copy.expandMs := 50, copy.collapseMs := 1200, copy.surfaceDepth := 9, copy.controlMotion := 99
         copy.codexCliRoute := "weird"
         SaveSettings(path, copy)
         copy := LoadSettings(path)
         Check(checks, copy.warnTokensK = 300 && copy.critTokensK = 325 && copy.warnPct = 80 && copy.critPct = 85
-            && copy.expandMs = 150 && copy.collapseMs = 800 && copy.breathScale = 100 && copy.surfaceDepth = 1
+            && copy.expandMs = 150 && copy.collapseMs = 800 && copy.surfaceDepth = 1
             && copy.magMaxScale = 1.65 && !copy.magLift && copy.hideDelayMs = 100 && copy.contextRefreshSec = 30
             && copy.controlMotion = 2 && copy.codexCliRoute = "openai",
             "Settings clamp and replace")
@@ -2658,13 +2628,13 @@ TestSettingsAndUi(checks, apps, wa, process) {
             frame.glowMs := 1800, frame.pointerLocal := {x: 150, y: 6}
             valid := true
             if tab = "Appearance" {
-                Check(checks, layout.rows.Length = 11 && layout.rowStep = 36 && layout.rowBaseY = 56
-                    && layout.rowBaseY + layout.rows.Length * layout.rowStep = 452
-                    && layout.rows[7].label = "Surface Depth" && layout.rows[9].label = "Neon Vividness"
+                Check(checks, layout.rows.Length = 7 && layout.rowStep = 55 && layout.rowBaseY = 63
+                    && layout.rowBaseY + layout.rows.Length * layout.rowStep = 448
+                    && layout.rows[7].label = "Surface Depth"
                     && layout.controls["surfaceDepth.1"].label = "Liquid" && layout.controls["surfaceDepth.2"].label = "Sculpted"
-                    && layout.controls["surfaceDepth.1"].w = 84 && layout.controls["glowNeon"].unit = "%"
-                    && layout.controls["borderGlow"].unit = "%" && layout.controls["val.borderGlow"].label = "35%",
-                    "Surface Depth and Neon Vividness fit eleven appearance rows")
+                    && layout.controls["surfaceDepth.1"].w = 84 && layout.controls["glassOpacity"].unit = "%"
+                    && layout.controls["val.glassOpacity"].label = "88%",
+                    "Surface Depth fits seven appearance rows")
             } else if tab = "Behavior" {
                 Check(checks, layout.rows.Length = 11 && layout.rowStep = 36
                     && layout.controls["controlMotion.1"].label = "Off" && layout.controls["controlMotion.2"].label = "Smooth"
@@ -2755,22 +2725,22 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map("edge", 1.0), knob: Map(), thumb: Map(), morph: Map("edge", 1.0), pressKey: "", press: 0.0})))
             fxTab := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
                 FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map("tabs", 1.0), knob: Map(), thumb: Map(), morph: Map("tabs", 1.0), pressKey: "", press: 0.0})))
-            Check(checks, TestPixelArgb(fxBmp, 420, 74) = TestPixelArgb(fxBase, 420, 74)
-                && TestPixelArgb(fxBmp, 575, 110) = TestPixelArgb(fxBase, 575, 110)
-                && TestPixelArgb(fxCalm, 420, 74) = TestPixelArgb(fxBase, 420, 74)
-                && TestPixelArgb(fxCalm, 441, 74) = TestPixelArgb(fxBase, 441, 74),
+            Check(checks, TestPixelArgb(fxBmp, 420, 91) = TestPixelArgb(fxBase, 420, 91)
+                && TestPixelArgb(fxBmp, 575, 146) = TestPixelArgb(fxBase, 575, 146)
+                && TestPixelArgb(fxCalm, 420, 91) = TestPixelArgb(fxBase, 420, 91)
+                && TestPixelArgb(fxCalm, 441, 91) = TestPixelArgb(fxBase, 441, 91),
                 "Idle settings render matches settled fx")
-            Check(checks, TestPixelArgb(fxSlide, 420, 74) != TestPixelArgb(fxBase, 420, 74)
-                && TestPixelArgb(fxSlide, 470, 74) != TestPixelArgb(fxBase, 470, 74),
+            Check(checks, TestPixelArgb(fxSlide, 420, 91) != TestPixelArgb(fxBase, 420, 91)
+                && TestPixelArgb(fxSlide, 470, 91) != TestPixelArgb(fxBase, 470, 91),
                 "Segment pill slides off its settled cell")
-            Check(checks, TestPixelArgb(fxKnob, 575, 110) != TestPixelArgb(fxBase, 575, 110)
-                && TestPixelArgb(fxKnob, 557, 110) != TestPixelArgb(fxBase, 557, 110),
+            Check(checks, TestPixelArgb(fxKnob, 575, 146) != TestPixelArgb(fxBase, 575, 146)
+                && TestPixelArgb(fxKnob, 557, 146) != TestPixelArgb(fxBase, 557, 146),
                 "Toggle knob animates independently of the stored value")
-            Check(checks, TestPixelArgb(fxSquash, 547, 110) != TestPixelArgb(fxBase, 547, 110),
+            Check(checks, TestPixelArgb(fxSquash, 547, 146) != TestPixelArgb(fxBase, 547, 146),
                 "Press feedback compresses the toggle")
             morphDiff := false
             for px in [411, 412, 413, 469, 470, 471]
-                for py in [64, 70, 74, 80, 84]
+                for py in [84, 88, 91, 95, 100]
                     if TestPixelArgb(fxMorph, px, py) != TestPixelArgb(fxCalm, px, py)
                         morphDiff := true
             Check(checks, morphDiff, "Segment thumb morphs without changing its travel")
@@ -2813,10 +2783,10 @@ TestSettingsAndUi(checks, apps, wa, process) {
             linkedGrab := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(grabRich))
             Check(checks, TestPixelArgb(hoverTab, 80, 145) != TestPixelArgb(hoverRest, 80, 145),
                 "Unselected tab hover paints an independent glass capsule")
-            Check(checks, TestPixelArgb(hoverSeg, 557, 74) != TestPixelArgb(hoverRest, 557, 74),
+            Check(checks, TestPixelArgb(hoverSeg, 557, 91) != TestPixelArgb(hoverRest, 557, 91),
                 "Unselected segment hover paints its own glass capsule")
-            Check(checks, TestPixelArgb(linkedHover, 519, 218) != TestPixelArgb(hoverRest, 519, 218)
-                && TestPixelArgb(linkedGrab, 519, 218) != TestPixelArgb(hoverRest, 519, 218),
+            Check(checks, TestPixelArgb(linkedHover, 519, 311) != TestPixelArgb(hoverRest, 519, 311)
+                && TestPixelArgb(linkedGrab, 519, 311) != TestPixelArgb(hoverRest, 519, 311),
                 "Slider hover and grab illuminate the linked numeric well")
         } finally {
             for _, bmp in [hoverRest, hoverTab, hoverSeg, linkedHover, linkedGrab]
@@ -3127,7 +3097,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
         Check(checks, win.fxShape["magRadius"] > 1.5, "Slider velocity strengthens morph")
         ; The value mapping has to agree with the knob the panel actually draws.
         knobOk := true
-        for key in ["magMaxScale", "magLift", "magRadius", "glassOpacity", "borderGlow", "glowNeon", "breathScale"] {
+        for key in ["magMaxScale", "magLift", "magRadius", "glassOpacity"] {
             c := win.layout.controls[key]
             for pos in [0, 0.25, 0.5, 0.75, 1] {
                 knobX := (c.x + 10 + pos * (c.w - 20)) * win.scale
