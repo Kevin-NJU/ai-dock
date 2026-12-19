@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { applyRoute, buildEnv, resolveRoute, ROUTE_FALLBACK_WARNING } from '../codex-cli.mjs';
 
 function reject(message, status = 400) {
   throw Object.assign(new Error(message), { status });
@@ -57,25 +58,29 @@ function* reverseLines(file) {
   } finally { fs.closeSync(fd); }
 }
 
-export function resolveCodexEffort(sessionsDir = path.join(os.homedir(), '.codex', 'sessions')) {
+export function resolveCodexEffort(sessionsDir = path.join(os.homedir(), '.codex', 'sessions'), maxFiles = 5) {
   try {
-    let latest, modified = -Infinity;
+    const files = [];
     for (const entry of fs.readdirSync(sessionsDir, { recursive:true, withFileTypes:true })) {
       if (!entry.isFile() || !/^rollout-.*\.jsonl$/.test(entry.name)) continue;
       const file = path.join(entry.parentPath, entry.name);
-      const time = fs.statSync(file).mtimeMs;
-      if (time > modified) {
-        latest = file;
-        modified = time;
-      }
+      files.push({ file, time: fs.statSync(file).mtimeMs });
     }
-    if (!latest) return 'low';
-    for (const line of reverseLines(latest)) {
-      if (!/"rate_limits"\s*:/.test(line)) continue;
-      const row = JSON.parse(line);
-      const limits = row.payload?.rate_limits ?? row.rate_limits;
-      const used = [limits?.primary?.used_percent, limits?.secondary?.used_percent];
-      return used.every(n => Number.isFinite(n) && n >= 0) && Math.max(...used) < 60 ? 'medium' : 'low';
+    files.sort((a, b) => b.time - a.time);
+    // 第三方通道的 rollout 里 rate_limits 全为 null，需回退到最近一条可用记录。
+    for (const { file } of files.slice(0, maxFiles)) {
+      for (const line of reverseLines(file)) {
+        if (!/"rate_limits"\s*:/.test(line)) continue;
+        let limits;
+        try {
+          const row = JSON.parse(line);
+          limits = row.payload?.rate_limits ?? row.rate_limits;
+        } catch { break; }
+        const used = [limits?.primary?.used_percent, limits?.secondary?.used_percent];
+        if (used.every(n => Number.isFinite(n) && n >= 0))
+          return Math.max(...used) < 60 ? 'medium' : 'low';
+        break;
+      }
     }
   } catch { return 'low'; }
   return 'low';
@@ -87,17 +92,17 @@ function defaultNpmModules() {
   return path.join(appData, 'npm', 'node_modules');
 }
 
-export function buildCliArgs({ target, cwd, effort, modulesDir = defaultNpmModules() }) {
+export function buildCliArgs({ target, cwd, effort, modulesDir = defaultNpmModules(), route = 'openai' }) {
   return target === 'codex'
-    ? [process.env.AMH_CODEX_SCRIPT || path.join(modulesDir, '@openai', 'codex', 'bin', 'codex.js'), 'exec', '-c', 'model_reasoning_effort=' + effort,
-      '-s', 'workspace-write', '--skip-git-repo-check', '-C', cwd, '-']
+    ? applyRoute([process.env.AMH_CODEX_SCRIPT || path.join(modulesDir, '@openai', 'codex', 'bin', 'codex.js'), 'exec',
+      '-c', 'model_reasoning_effort=' + effort, '-s', 'workspace-write', '--skip-git-repo-check', '-C', cwd, '-'], route, 1)
     : [process.env.AMH_QODER_SCRIPT || path.join(modulesDir, '@qodercn-ai', 'qoderclicn', 'bundle', 'qoderclicn.js'), '-p', '-w', cwd,
       '-m', 'DeepSeek-V4-Pro', '--thinking', 'adaptive', '--reasoning-effort', 'high', '--permission-mode', 'auto'];
 }
 
-function runCli({ target, cwd, prompt, effort }) {
-  const args = buildCliArgs({ target, cwd, effort });
-  const child = spawn(process.execPath, args, { windowsHide:true, stdio:['pipe','pipe','pipe'] });
+function runCli({ target, cwd, prompt, effort, route = 'openai', key = '' }) {
+  const args = buildCliArgs({ target, cwd, effort, route });
+  const child = spawn(process.execPath, args, { windowsHide:true, stdio:['pipe','pipe','pipe'], env: buildEnv(process.env, key) });
   child.stdin.end(prompt, 'utf8');
   return child;
 }
@@ -114,7 +119,8 @@ function summary({ prompt, output, ...meta }) {
   return { ...meta, tail_output:Array.from(output.slice(-2400)).slice(-1200).join('') };
 }
 
-export function createDispatcher({ runner = runCli, sessionsDir, maxJobs = 30, onChange } = {}) {
+export function createDispatcher({ runner = runCli, sessionsDir, maxJobs = 30, onChange,
+  routeResolver = () => resolveRoute() } = {}) {
   function notifyChange() {
     try { onChange?.(); } catch {}
   }
@@ -160,7 +166,9 @@ export function createDispatcher({ runner = runCli, sessionsDir, maxJobs = 30, o
     }
     try {
       const effort = target === 'codex' ? resolveCodexEffort(sessionsDir) : 'high';
-      const child = slot.child = runner({ id, target, cwd, prompt, effort });
+      const resolved = target === 'codex' ? routeResolver() : { route: 'openai', key: '', fallback: false };
+      if (resolved.fallback) append(job, ROUTE_FALLBACK_WARNING + '\n');
+      const child = slot.child = runner({ id, target, cwd, prompt, effort, route: resolved.route, key: resolved.key });
       job.pid = child.pid ?? null;
       child.on('error', fail);
       child.stdin?.on('error', error => append(job, error.message));

@@ -1,7 +1,8 @@
 {
   "name": "共享记忆侧边栏",
   "short_name": "Memory Hub",
-  "start_url": "/",
+  "start_url": "/memory-hub",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#0b0c10",
   "theme_color": "#101217",

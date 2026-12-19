@@ -137,6 +137,27 @@ header,#stats,.card,aside,dialog,.dispatch{
 .paused,.handoff{color:var(--amber);background:#fbbf2414}
 .active.badge{color:var(--sky)}
 .done,.running,.qoder{background:#34d39916;color:var(--mint)}
+.badge.attention,.coach-outdated,.coach-unsynced{color:var(--amber);background:#fbbf2414}
+.badge.ok,.coach-synced,.coach-handbook-ref,.coach-ok{color:var(--mint);background:#34d39916}
+.badge.studying{color:var(--sky);background:#38bdf81a}
+.coach-missing{color:var(--red);background:#f8717114}
+.coach-budget{margin-top:10px}
+.coach-meter{height:7px;margin-top:5px;overflow:hidden;border:1px solid #ffffff12;border-radius:999px;background:#050608aa;box-shadow:inset 0 1px 3px #0008}
+.coach-fill{height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--sky),var(--mint));box-shadow:0 0 10px #38bdf855;transition:width .3s ease}
+.coach-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+.coach-grid>div{padding:9px 10px;border:1px solid #ffffff0d;border-radius:11px;background:#ffffff04}
+.coach-grid small,.coach-grid strong{display:block}
+.coach-grid strong{margin-top:2px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.coach-row{display:grid;grid-template-columns:minmax(64px,.8fr) minmax(0,1.3fr) 62px auto 44px;gap:7px;align-items:center;padding:9px 0;border-top:1px solid #ffffff0d;font-size:12px}
+.coach-row .badge{justify-self:start;padding-inline:5px}
+.coach-head{padding-top:3px;border-top:0;color:var(--dim);font-size:11px}
+.coach-file{display:flex;align-items:center;gap:8px;margin-top:8px}
+.coach-name{flex:1;text-align:left;overflow-wrap:anywhere}
+.coach-file>small{flex:none}
+.coach-history{margin-top:12px;border-top:1px solid var(--line)}
+.coach-history-row{display:flex;align-items:center;gap:7px;padding:6px 0;font-size:11px;color:var(--dim)}
+.coach-history-row time{flex:none}
+.coach-history-row>span:last-child{flex:1}
 .excerpt{color:#bdcadd;font-size:13px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap}
 .dispatch{margin-top:16px;padding:12px;--rim:linear-gradient(#818cf842,#818cf842);border-radius:12px}
 .dispatch h3{color:var(--sky)}
@@ -190,6 +211,8 @@ form>.primary{width:100%}
  #agents button,#tabs button{font-size:12px}
  #agents button,#agents [data-key=antigravity]{flex:auto}
  #tabs button{padding-inline:1px}
+ .coach-row{grid-template-columns:minmax(54px,.8fr) minmax(0,1.2fr) 54px auto 38px;gap:5px;font-size:11px}
+ .coach-row .badge{padding-inline:4px}
 }
 @media(max-width:859px){body:has(aside.active){overflow:hidden}}
 @media(min-width:860px){
@@ -204,7 +227,7 @@ form>.primary{width:100%}
  #close{display:none}
 }
 @media (prefers-reduced-motion: reduce){
- button,.card,.slider,.ripple{animation:none!important;transition:none!important}
+ button,.card,.slider,.ripple,.coach-fill{animation:none!important;transition:none!important}
  button,.card{transform:none!important}
  .ripple{display:none}
 }

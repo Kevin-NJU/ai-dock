@@ -7,12 +7,24 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { buildHandoffPrompt, createDispatcher, launchDesktopApp, validateApp } from './dispatch.mjs';
 
 const lib = process.env.AMH_BRIDGE_LIB ? pathToFileURL(path.resolve(process.env.AMH_BRIDGE_LIB) + path.sep) : new URL('./bridge/lib/', import.meta.url);
 const { listSharedMemory, getTimeline, readSharedMemory, writeSharedMemory, deleteSharedMemory, createHandoffFromSession } =
   await import(new URL('memory.mjs', lib));
 const { listRecentSessions, readSession } = await import(new URL('sessions.mjs', lib));
+const coachDir = process.env.AMH_COACH_DIR || path.join(os.homedir(), '.agents', 'coach');
+let coach = null, coachLint = null;
+try {
+  if (fs.existsSync(coachDir)) {
+    coach = await import(pathToFileURL(path.join(coachDir, 'coach-monitor.mjs')));
+    coachLint = await import(pathToFileURL(path.join(coachDir, 'lint-delivery.mjs')));
+  }
+} catch {
+  coach = null;
+  coachLint = null;
+}
 const defaultQuota = fileURLToPath(new URL('../quota-cache.ini', import.meta.url));
 const defaultCache = fileURLToPath(new URL('../memory-cache.ini', import.meta.url));
 const defaultAppsIni = fileURLToPath(new URL('../apps.ini', import.meta.url));
@@ -20,6 +32,8 @@ const defaultCwd = process.env.AMH_DEFAULT_CWD || os.homedir();
 const local = '127.0.0.1';
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/memory-hub', ['index.html', 'text/html; charset=utf-8']],
+  ['/memory-hub/', ['index.html', 'text/html; charset=utf-8']],
   ['/assets/app.css', ['app.css', 'text/css; charset=utf-8']],
   ['/assets/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/assets/icon-256.png', ['icon-256.png', 'image/png']],
@@ -74,7 +88,7 @@ function localDate(date) {
     .map(n => String(n).padStart(2, '0')).join('-');
 }
 
-async function overview({ q = '', agent = 'all' }, file, dispatcher) {
+async function overview({ q = '', agent = 'all' }, file, dispatcher, coachStatus = null) {
   agent = agent.toLowerCase() || 'all';
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   function matches(row) {
@@ -102,7 +116,7 @@ async function overview({ q = '', agent = 'all' }, file, dispatcher) {
   const jobs = dispatcher.list();
   return { default_cwd: defaultCwd, projects, handoffs, timelineGroups, sessions, quotas:quotaRows, pending, dispatches:jobs.slice(0,20),
     counts: { projects: projects.length, handoffs: handoffs.length, sessions: sessions.length, pending: pending.length,
-      ...jobCounts(jobs) } };
+      ...jobCounts(jobs) }, coach:coachStatus };
 }
 
 function check(condition, message, status = 400) {
@@ -152,8 +166,33 @@ function errorStatus(error) {
 export function createServer({ port = Number(process.env.AMH_PORT ?? 47891), host = local,
   dispatchRunner, appLauncher, appsIniPath, sessionsDir,
   cacheFile = process.env.AMH_CACHE_FILE ?? defaultCache,
-  quotaFile = process.env.AMH_QUOTA_FILE || defaultQuota } = {}) {
+  quotaFile = process.env.AMH_QUOTA_FILE || defaultQuota,
+  coachRoot = process.env.AMH_COACH_ROOT || path.join(os.homedir(), '.agents') } = {}) {
   const dispatcher = createDispatcher({ runner:dispatchRunner, sessionsDir, onChange:syncMemoryCache });
+  const manifestFile = path.join(coachRoot, 'playbook', 'manifest.json');
+  const coachAvailable = () => Boolean(coach && coachLint && fs.existsSync(manifestFile));
+  function safeCoachStatus(jobs = dispatcher.list()) {
+    if (!coachAvailable()) return null;
+    try {
+      return coach.collectCoachStatus({ root:coachRoot,
+        studying:jobs.some(job => job.status === 'running' && /coach|playbook|staging/i.test(job.title || '')) });
+    } catch { return null; }
+  }
+  function readCoachPreview() {
+    const preview = coach.readPlaybookPreview({ root:coachRoot });
+    const staging = path.join(coachRoot, 'playbook', 'staging');
+    return { ...preview, staging:preview.staging.map(item => ({ ...item,
+      content:fs.readFileSync(path.join(staging, item.name), 'utf8') })) };
+  }
+  function readCoachHistory() {
+    try {
+      const rows = JSON.parse(fs.readFileSync(path.join(coachRoot, 'coach', 'l0-history.json'), 'utf8'));
+      return Array.isArray(rows) ? rows.slice(-10).reverse() : [];
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+  }
   function syncMemoryCache() {
     if (!cacheFile) return;
     const temp = cacheFile + '.tmp.' + randomUUID();
@@ -173,7 +212,9 @@ export function createServer({ port = Number(process.env.AMH_PORT ?? 47891), hos
       };
       const clean = value => Array.from(String(value ?? '').replace(/[\r\n\u2028\u2029\0]+/g,' ').trim()).slice(0,120).join('');
       const lines = Object.entries(meta).map(([key,value]) => key + '=' + clean(value));
-      fs.writeFileSync(temp, ['[Meta]', ...lines, ''].join('\r\n'), {flag:'wx', encoding:'utf8'});
+      const coachStatus = safeCoachStatus(jobs);
+      const coachSection = coachStatus ? '\r\n' + coach.formatCoachIniSection(coachStatus) : '';
+      fs.writeFileSync(temp, ['[Meta]', ...lines, ''].join('\r\n') + coachSection, {flag:'wx', encoding:'utf8'});
       fs.renameSync(temp, cacheFile);
     } catch (error) {
       try { fs.rmSync(temp, {force:true}); } catch {}
@@ -203,7 +244,13 @@ export function createServer({ port = Number(process.env.AMH_PORT ?? 47891), hos
         }
         if (route === '/api/health') return json({ ok: true, pid: process.pid,
           port: server.address().port, updated_at: new Date().toISOString() });
-        if (route === '/api/overview') return json(await overview(args, quotaFile, dispatcher));
+        if (route === '/api/overview') return json(await overview(args, quotaFile, dispatcher, safeCoachStatus()));
+        if (route === '/api/coach') {
+          check(coachAvailable(), '督导未启用', 404);
+          const status = safeCoachStatus();
+          check(status, '督导状态不可用', 404);
+          return json({ ok:true, status, preview:readCoachPreview(), history:readCoachHistory() });
+        }
         if (route === '/api/dispatches') return json(dispatcher.list());
         if (route === '/api/dispatch') {
           check(args.id?.trim(), '缺少任务编号');
@@ -222,6 +269,29 @@ export function createServer({ port = Number(process.env.AMH_PORT ?? 47891), hos
           return json(readSession({ agent: args.agent.toLowerCase(), session_id: args.session_id,
             tail: Number(tail), max_chars: 12000 }));
         }
+      }
+      if (req.method === 'POST' && route === '/api/coach/lint') {
+        check(coachAvailable(), '督导未启用', 404);
+        await body(req);
+        const lint = coachLint.runQuickLint({ root:coachRoot, agent:'all', record:true,
+          playbook:path.join(coachRoot, 'playbook'), history:path.join(coachRoot, 'coach', 'l0-history.json') });
+        syncMemoryCache();
+        return json({ ok:true, lint, status:safeCoachStatus() });
+      }
+      if (req.method === 'POST' && route === '/api/coach/sync') {
+        check(coachAvailable(), '督导未启用', 404);
+        await body(req);
+        const output = execFileSync(process.execPath,
+          [path.join(coachRoot, 'adapters', 'sync-adapters.mjs'), 'sync'], { windowsHide:true, encoding:'utf8' });
+        syncMemoryCache();
+        return json({ ok:true, output, status:safeCoachStatus() });
+      }
+      if (req.method === 'POST' && route === '/api/coach/ack') {
+        check(coachAvailable(), '督导未启用', 404);
+        await body(req);
+        coach.ackWatchedSessions({ root:coachRoot });
+        syncMemoryCache();
+        return json({ ok:true, status:safeCoachStatus() });
       }
       if (req.method === 'POST' && route === '/api/dispatch/retry') {
         const { id } = await body(req);
@@ -293,28 +363,33 @@ export function createServer({ port = Number(process.env.AMH_PORT ?? 47891), hos
 if (import.meta.main) {
   const test = process.argv.includes('--selftest');
   const index = process.argv.indexOf('--port');
-  const server = createServer({ cacheFile: test ? null : undefined, port: test ? 0 : index < 0 ? undefined : Number(process.argv[index + 1]) });
+  const server = createServer({ cacheFile:test ? null : undefined,
+    coachRoot:test ? path.join(os.tmpdir(), 'amh-no-coach-' + randomUUID()) : undefined,
+    port:test ? 0 : index < 0 ? undefined : Number(process.argv[index + 1]) });
   await once(server, 'listening');
   const base = 'http://' + local + ':' + server.address().port;
   if (!test) console.log('listening ' + base);
   else {
     try {
-      async function get(route) {
+      async function get(route, expected = 200) {
         const [response] = await once(http.get(base + route), 'response');
         response.setEncoding('utf8');
         let body = '';
         for await (const chunk of response) body += chunk;
-        assert.equal(response.statusCode, 200, route);
+        assert.equal(response.statusCode, expected, route);
         return body;
       }
       const health = JSON.parse(await get('/api/health'));
       assert.ok(health.ok && health.pid === process.pid && health.port === server.address().port);
       assert.match(await get('/'), /<title>共享记忆侧边栏<\/title>/);
+      assert.match(await get('/memory-hub'), /<title>共享记忆侧边栏<\/title>/);
       const data = JSON.parse(await get('/api/overview'));
       for (const key of ['projects','handoffs','sessions','timelineGroups','quotas']) assert.ok(Array.isArray(data[key]));
       assert.ok(Number.isInteger(data.counts.pending));
       assert.deepEqual(data.dispatches, []);
       assert.equal(data.counts.running, 0);
+      assert.equal(data.coach, null);
+      assert.equal(JSON.parse(await get('/api/coach', 404)).error, '督导未启用');
     } finally { await new Promise(resolve => server.close(resolve)); }
     console.log('selftest passed');
   }

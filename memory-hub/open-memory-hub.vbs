@@ -7,7 +7,7 @@ dir = fso.GetParentFolderName(WScript.ScriptFullName)
 Err.Clear
 result = WshShell.Run("node.exe """ & dir & "\ensure-server.mjs"" --port 47891", 0, True)
 If Err.Number <> 0 Or result <> 0 Then WScript.Quit 1
-url = "http://127.0.0.1:47891"
+url = "http://127.0.0.1:47891/memory-hub"
 paths = Array("C:\Program Files\Google\Chrome\Application\chrome.exe", _
   "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe", _
   "%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe", _

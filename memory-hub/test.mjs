@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { once, EventEmitter } from 'node:events';
 import { buildCliArgs, createDispatcher, resolveCodexEffort, splitCommandLine, launchDesktopApp } from './dispatch.mjs';
-import { mkdir, mkdtemp, rm, writeFile, readFile, stat, utimes } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { routeOverrides } from '../codex-cli.mjs';
+import { copyFile, mkdir, mkdtemp, rm, writeFile, readFile, stat, utimes } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { Script } from 'node:vm';
@@ -29,7 +30,8 @@ async function request(path, status = 200, payload, headers = {}) {
 async function cache(file = env.AMH_CACHE_FILE) {
   const text = await readFile(file,'utf8');
   assert.match(text,/^\[Meta\]\r?\nok=1\r?\nupdated_at=\d\d:\d\d:\d\d\r?\n/);
-  const fields = Object.fromEntries(text.trimEnd().split(/\r?\n/).slice(1).map(line => {
+  const [meta] = text.trimEnd().split(/\r?\n\r?\n/);
+  const fields = Object.fromEntries(meta.split(/\r?\n/).slice(1).map(line => {
     const i = line.indexOf('=');
     assert.ok(i > 0 && Array.from(line.slice(i+1)).length <= 120);
     return [line.slice(0,i),line.slice(i+1)];
@@ -39,14 +41,87 @@ async function cache(file = env.AMH_CACHE_FILE) {
   return fields;
 }
 
+async function testCoach() {
+  const coachRoot = join(root,'coach-fixture'), playbook = join(coachRoot,'playbook');
+  const coachDir = join(coachRoot,'coach'), adapters = join(coachRoot,'adapters');
+  const cacheFile = join(coachRoot,'memory-cache.ini');
+  for (const dir of [join(playbook,'staging'),coachDir,adapters]) await mkdir(dir,{recursive:true});
+  const source = process.env.AMH_COACH_DIR || join(homedir(),'.agents','coach');
+  for (const name of ['coach-monitor.mjs','lint-delivery.mjs']) await copyFile(join(source,name),join(coachDir,name));
+  const save = (file,value) => writeFile(file,JSON.stringify(value,null,2) + '\n');
+  const files = Array.from('abcde',name => name + '.md');
+  for (const name of files) await writeFile(join(playbook,name),'教材');
+  await save(join(playbook,'manifest.json'),{files,playbook_version:'9.9.9-test',stage:2,stage_total:4,
+    stage_label:'隔离测试',max_total_chars:50,exemplar_count:0,sessions_studied:0});
+  await writeFile(join(playbook,'staging','draft.md'),'待审正文');
+  await save(join(adapters,'registry.json'),{agents:[{id:'qoder',role:'审查',enabled:true,sync_mode:'file'}]});
+  await save(join(adapters,'sync-state.json'),{agents:[{id:'qoder',status:'synced',synced_version:'9.9.9-test',entry_exists:true}]});
+  await save(join(coachDir,'watch-state.json'),{last_ack_at:null,studied_sessions:[]});
+  await save(join(coachDir,'l0-history.json'),Array.from({length:12},(_,i) => ({
+    id:'old-' + i,timestamp:'2026-01-01T00:00:' + String(i).padStart(2,'0') + 'Z',agent:'qoder',ok:true,summary:'PASS'})));
+  await writeFile(join(adapters,'sync-adapters.mjs'),"process.stdout.write('fixture sync\\n');\n");
+  const isolated = spawn(process.execPath,[server,'--port','0'],{...options,
+    env:{...env,AMH_CACHE_FILE:cacheFile,AMH_QUOTA_FILE:join(coachRoot,'quota-cache.ini'),
+      AMH_COACH_DIR:coachDir,AMH_COACH_ROOT:coachRoot},stdio:['ignore','pipe','inherit']});
+  const original = base;
+  try {
+    const [line] = await Promise.race([
+      once(isolated.stdout,'data'),
+      once(isolated,'exit').then(() => { throw Error('隔离督导服务提前退出'); }),
+    ]);
+    base = line.toString().trim().match(/^listening (http:\/\/127\.0\.0\.1:\d+)$/)[1];
+    const initial = await request('/api/coach');
+    assert.equal(initial.ok,true);
+    assert.equal(initial.status.playbook.playbook_version,'9.9.9-test');
+    assert.equal(initial.status.agents[0].id,'qoder');
+    assert.equal(initial.preview.books.length,5);
+    assert.equal(initial.preview.staging[0].content,'待审正文');
+    assert.equal(initial.history.length,10);
+    assert.deepEqual([initial.history[0].id,initial.history.at(-1).id],['old-11','old-2']);
+    assert.equal((await request('/api/overview')).coach.playbook.playbook_version,'9.9.9-test');
+    const lint = await request('/api/coach/lint',200,{});
+    assert.equal(lint.lint.ok,true);
+    assert.equal(lint.status.l0.total_runs,13);
+    const recent = (await request('/api/coach')).history;
+    assert.equal(recent.length,10);
+    assert.equal(recent[0].id,lint.lint.id);
+    const synced = await request('/api/coach/sync',200,{});
+    assert.equal(synced.output.trim(),'fixture sync');
+    const before = await stat(cacheFile,{bigint:true});
+    const ack = await request('/api/coach/ack',200,{});
+    assert.equal(ack.ok,true);
+    assert.ok(ack.status.updated_at);
+    assert.notEqual((await stat(cacheFile,{bigint:true})).ino,before.ino);
+    const text = await readFile(cacheFile,'utf8');
+    assert.match(text,/^\[Meta\][\s\S]*\r?\n\r?\n\[Coach\]\r?\nok=1\r?\n/);
+    assert.match(text,/\r?\nversion=9\.9\.9-test\r?\n/);
+    await cache(cacheFile);
+    assert.match(await readFile(join(coachDir,'watch-state.json'),'utf8'),/"last_ack_at": "20/);
+  } finally {
+    base = original;
+    if (isolated.exitCode === null && isolated.signalCode === null) {
+      const closed = once(isolated,'close');
+      isolated.kill();
+      await closed;
+    }
+  }
+}
+
 async function testDispatch() {
   const modulesDir = join(root, 'node_modules');
+  const codexScript = process.env.AMH_CODEX_SCRIPT || join(modulesDir,'@openai','codex','bin','codex.js');
+  const codexTail = ['-c', 'model_reasoning_effort=medium', '-s', 'workspace-write', '--skip-git-repo-check', '-C', root, '-'];
   const codexArgs = buildCliArgs({ target:'codex', cwd:root, effort:'medium', modulesDir });
-  assert.equal(codexArgs[0], process.env.AMH_CODEX_SCRIPT || join(modulesDir,'@openai','codex','bin','codex.js'));
-  assert.deepEqual(codexArgs.slice(1), ['exec', '-c', 'model_reasoning_effort=medium',
-    '-s', 'workspace-write', '--skip-git-repo-check', '-C', root, '-']);
+  assert.equal(codexArgs[0], codexScript);
+  assert.deepEqual(codexArgs.slice(1), ['exec', ...codexTail]);
 
-  const qoderArgs = buildCliArgs({ target:'qoder', cwd:root, effort:'medium', modulesDir });
+  const tangmaoArgs = buildCliArgs({ target:'codex', cwd:root, effort:'medium', modulesDir, route:'tangmao' });
+  assert.deepEqual(tangmaoArgs.slice(0, 2), [codexScript, 'exec']);
+  assert.deepEqual(tangmaoArgs.slice(2, -codexTail.length), routeOverrides('tangmao').flatMap(value => ['-c', value]));
+  assert.deepEqual(tangmaoArgs.slice(-codexTail.length), codexTail);
+  assert.ok(!tangmaoArgs.some(arg => /sk-[A-Za-z0-9]/.test(arg)), 'route arguments never carry a key');
+
+  const qoderArgs = buildCliArgs({ target:'qoder', cwd:root, effort:'medium', modulesDir, route:'tangmao' });
   assert.equal(qoderArgs[0], process.env.AMH_QODER_SCRIPT || join(modulesDir,'@qodercn-ai','qoderclicn','bundle','qoderclicn.js'));
   const enabled = qoderArgs.some((arg,i) => arg === '--thinking' && qoderArgs[i+1] === 'enabled');
   assert.ok(!enabled || qoderArgs.includes('--thinking-budget'));
@@ -57,14 +132,20 @@ async function testDispatch() {
   assert.equal(resolveCodexEffort(sessionsDir),'low');
   await mkdir(join(sessionsDir,'nested'),{recursive:true});
   const file = join(sessionsDir,'nested','rollout-latest.jsonl');
+  const old = join(sessionsDir,'rollout-old.jsonl');
   const rate = (a,b) => JSON.stringify({payload:{rate_limits:{primary:{used_percent:a},secondary:{used_percent:b}}}});
-  await writeFile(join(sessionsDir,'rollout-old.jsonl'),rate(90,5));
-  await utimes(join(sessionsDir,'rollout-old.jsonl'),1,1);
+  await writeFile(old,rate(90,5));
+  await utimes(old,1,1);
   await writeFile(file,'{"rate_limits":');
   assert.equal(resolveCodexEffort(sessionsDir),'low');
   await writeFile(file,rate(5,60));
   assert.equal(resolveCodexEffort(sessionsDir),'low');
   await writeFile(file,[rate(80,5),rate(5,59.9),JSON.stringify({text:'测'.repeat(21830)}),''].join('\n'));
+  assert.equal(resolveCodexEffort(sessionsDir),'medium');
+  await writeFile(file,JSON.stringify({payload:{rate_limits:{primary:null,secondary:null}}}));
+  assert.equal(resolveCodexEffort(sessionsDir),'low');
+  await writeFile(old,rate(5,10));
+  await utimes(old,1,1);
   assert.equal(resolveCodexEffort(sessionsDir),'medium');
   assert.deepEqual(splitCommandLine(' "C:\\Program Files\\App.exe" --name="A B" "" "& echo x" '),
     ['C:\\Program Files\\App.exe','--name=A B','','& echo x']);
@@ -180,7 +261,7 @@ async function testDispatch() {
     base = original;
     await new Promise(resolve => service.close(resolve));
   }
-  const jobs = createDispatcher({runner,sessionsDir,maxJobs:2});
+  const jobs = createDispatcher({runner,sessionsDir,maxJobs:2,routeResolver:() => ({route:'openai',key:'',fallback:false})});
   const input = {target:'codex',cwd:root,prompt:'测试'};
   const a = jobs.start(input);
   const b = jobs.start({...input,cwd:sessionsDir});
@@ -192,6 +273,28 @@ async function testDispatch() {
   assert.equal(jobs.get(b.id),null);
   assert.deepEqual(jobs.list().map(job => job.id),[c.id,a.id]);
   jobs.cancel(a.id);
+
+  const routed = [];
+  let current = {route:'openai',key:'',fallback:false};
+  const routeRunner = input => {
+    const mock = Object.assign(new EventEmitter(),{input,pid:200 + routed.length,
+      stdout:new EventEmitter(),stderr:new EventEmitter(),kill() { this.killed = true; }});
+    routed.push(mock);
+    return mock;
+  };
+  const routeJobs = createDispatcher({runner:routeRunner,sessionsDir,routeResolver:() => current});
+  routeJobs.start({target:'codex',cwd:root,prompt:'route a'});
+  current = {route:'tangmao',key:'route-key',fallback:false};
+  routeJobs.start({target:'codex',cwd:sessionsDir,prompt:'route b'});
+  assert.equal(routed[0].input.route,'openai');
+  assert.equal(routed[0].input.key,'');
+  assert.equal(routed[1].input.route,'tangmao');
+  assert.equal(routed[1].input.key,'route-key');
+  routed[1].emit('close',0);
+  current = {route:'openai',key:'',fallback:true};
+  const warned = routeJobs.start({target:'codex',cwd:sessionsDir,prompt:'route c'});
+  assert.match(routeJobs.get(warned.id).output,/TANGMAO key missing/);
+  routed[2].emit('close',0);
 }
 
 try {
@@ -271,6 +374,7 @@ try {
   assert.equal(start.sessions.length,2);
   assert.equal(start.counts.pending,1);
   assert.equal((await cache()).latest_title,'初始项目');
+  await testCoach();
   const memory = '/api/memory';
   const record = {scope:'project',name:'demo',author:'Codex',content:'测试正文',summary:'Alpha进展',next_step:'回归'};
   for (const headers of [{Origin:'https://evil.example'},{Origin:'null'},{Referer:'http://localhost.evil.example/'}])

@@ -3,11 +3,12 @@ const $ = selector => document.querySelector(selector);
 const agents = { all:'全部', antigravity:'Antigravity', codex:'Codex', qoder:'Qoder' };
 const types = { project:'项目', handoff:'交接单', session:'原生会话', global:'全局记忆' };
 const states = { active:'进行中', handoff:'待交接', blocked:'受阻', paused:'已挂起', canceled:'已作废', done:'已完成', session:'原生会话' };
-const tabs = { timeline:'时间线', projects:'项目', handoffs:'交接单', sessions:'原生会话', dispatches:'派发' };
+const tabs = { timeline:'时间线', projects:'项目', handoffs:'交接单', sessions:'原生会话', dispatches:'派发', coach:'督导' };
 const jobStates = { running:'运行中', done:'已完成', failed:'失败', canceled:'已终止' };
 let currentJob, pollTimer, outputRequest = 0;
 const labels = { pending:'待接续', projects:'项目', handoffs:'交接单', sessions:'原生会话' };
 let agent = 'all', tab = 'timeline', data, selected, request = 0, detailRequest = 0, timer, debounce;
+let coachData, coachRequest = 0;
 const editor = $('#editor'), preview = $('#preview'), detail = $('#detail');
 const title = row => row.first_heading || row.title || row.name || row.session_id;
 const author = row => row.last_author || row.agent || '未知';
@@ -153,6 +154,7 @@ function filters() {
   navigation('#tabs', tabs, tab, key => {
     tab = key;
     if (tab === 'dispatches') clearAlerts();
+    if (tab !== 'coach') coachRequest++;
     filters();
     renderList();
     if (tab === 'dispatches') refresh();
@@ -204,9 +206,11 @@ updateNotifyButton();
 function updateCount() {
   const running = data?.counts.running;
   const node = $('#tabs button[data-key="dispatches"]');
+  const coachNode = $('#tabs button[data-key="coach"]');
   document.title = (unreadAlerts ? '(' + unreadAlerts + ')' : '') + baseTitle;
   node.classList.toggle('unread',unreadAlerts > 0);
   node.firstChild.textContent = running ? '派发(' + running + ')' : tabs.dispatches;
+  coachNode.classList.toggle('unread',data?.coach?.overall?.status === 'attention');
   syncSlider($('#tabs'));
 }
 function stopButton(job, label) {
@@ -293,6 +297,141 @@ function card(row, pinned = false) {
   }
   return box;
 }
+function coachAction(label, route, message) {
+  return button(label, async btn => {
+    btn.disabled = true;
+    try {
+      const result = await api(route,{});
+      notify(typeof message === 'function' ? message(result) : message);
+      await refresh();
+    } catch (error) { notify(error.message); }
+    finally { btn.disabled = false; }
+  });
+}
+function showCoachDocument(item) {
+  detailRequest++;
+  outputRequest++;
+  currentJob = null;
+  selected = 'coach:' + item.kind + ':' + item.name;
+  const text = item.content ?? '';
+  const size = item.chars == null ? item.bytes + '字节' :
+    item.chars + '字符·' + new TextEncoder().encode(text).length + '字节';
+  const info = {类型:item.kind,规模:size,更新时间:item.updated_at && stamp(item.updated_at)};
+  const dl = el('dl');
+  for (const [key,value] of Object.entries(info)) dl.append(el('dt',key),el('dd',value || '—'));
+  const body = el('div',null,'body');
+  text.split(/^\x60{3}[^\r\n]*\r?\n?/gm).forEach((part,i) => body.append(el(i%2 ? 'pre' : 'span',part)));
+  const meta = el('div',null,'meta');
+  meta.append(el('span',item.kind,'badge'));
+  preview.replaceChildren(meta,el('h2',item.name),dl,body);
+  document.querySelectorAll('.card.selected').forEach(node => node.classList.remove('selected'));
+  detail.classList.add('active');
+  detail.scrollTop = 0;
+  if (matchMedia('(max-width:859px)').matches) {
+    $('.feed').inert = true;
+    $('#close').focus();
+  }
+}
+function coachOverview(result) {
+  const {status,history} = result, book = status.playbook;
+  const box = el('section',null,'card');
+  const meta = el('div',null,'meta');
+  const labels = {ok:'正常',attention:'需关注',studying:'学习中'};
+  meta.append(el('span',labels[status.overall.status] || status.overall.status,'badge ' + status.overall.status),
+    el('small',status.overall.note));
+  const budget = el('div',null,'coach-budget');
+  const meter = el('div',null,'coach-meter');
+  meter.setAttribute('role','progressbar');
+  meter.setAttribute('aria-label','教材字符预算');
+  meter.setAttribute('aria-valuemin','0');
+  meter.setAttribute('aria-valuemax',String(book.max_total_chars));
+  meter.setAttribute('aria-valuenow',String(book.total_chars));
+  const fill = el('div',null,'coach-fill');
+  const percent = book.max_total_chars ? Math.min(100,Math.max(0,book.total_chars / book.max_total_chars * 100)) : 0;
+  fill.style.width = percent + '%';
+  meter.append(fill);
+  budget.append(el('small','字符预算·' + book.total_chars + '/' + book.max_total_chars),meter);
+  const metrics = el('div',null,'coach-grid');
+  const values = {
+    教材版本:book.playbook_version, 当前阶段:'Stage ' + book.stage + '/' + book.stage_total,
+    L0通过率:status.l0.pass_rate + '%', 已同步Agent:status.synced + '/' + status.total_agents,
+    未阅新会话:status.watcher.new_sessions, 关注信号:status.watcher.attention_signals
+  };
+  for (const [label,value] of Object.entries(values)) {
+    const item = el('div');
+    item.append(el('small',label),el('strong',String(value)));
+    metrics.append(item);
+  }
+  const actions = el('div',null,'actions');
+  actions.append(
+    coachAction('运行L0体检','coach/lint',result => (result.lint.ok ? 'L0体检通过：' : 'L0体检未通过：') + result.lint.summary),
+    coachAction('同步全员教材','coach/sync','全员教材已同步'),
+    coachAction('标记已阅会话','coach/ack','会话已标记已阅')
+  );
+  box.append(el('h3','督导总览'),meta,budget,metrics,actions);
+  if (history.length) {
+    const recent = el('div',null,'coach-history');
+    recent.append(el('h3','最近L0体检'));
+    for (const row of history) {
+      const line = el('div',null,'coach-history-row');
+      line.append(el('time',row.timestamp ? stamp(row.timestamp) : '未知时间'),badge(row.agent || 'all'),
+        el('span',(row.ok ? '通过' : '未通过') + (row.summary ? '·' + row.summary : '')));
+      recent.append(line);
+    }
+    box.append(recent);
+  }
+  return box;
+}
+function coachAgents(status) {
+  const box = el('section',null,'card');
+  box.append(el('h3','多Agent适配名册'));
+  const head = el('div',null,'coach-row coach-head');
+  head.append(...['Agent','角色','同步版本','状态','L0'].map(text => el('span',text)));
+  box.append(head);
+  const labels = {synced:'已同步',handbook_ref:'手册引用',ok:'已同步',outdated:'版本过旧',missing:'入口缺失',unsynced:'未同步'};
+  for (const row of status.agents) {
+    const line = el('div',null,'coach-row');
+    const stats = status.l0.by_agent?.[row.id];
+    line.append(el('strong',row.id),el('span',row.role || '—'),el('span',row.synced_version || '—'),
+      el('span',labels[row.status] || row.status,'badge coach-' + row.status),
+      el('span',stats ? stats.pass_rate + '%' : '—'));
+    box.append(line);
+  }
+  if (!status.agents.length) box.append(el('p','暂无已启用Agent','empty'));
+  return box;
+}
+function coachBooks(bookPreview) {
+  const box = el('section',null,'card');
+  box.append(el('h3','中央教材与待审草稿'));
+  const documents = [
+    ...bookPreview.books.map(item => ({...item,kind:'正式教材'})),
+    ...bookPreview.staging.map(item => ({...item,kind:'待审草稿'}))
+  ];
+  for (const item of documents) {
+    const row = el('div',null,'coach-file');
+    row.append(button(item.name,() => showCoachDocument(item),'coach-name'),
+      el('small',item.kind + '·' + (item.chars == null ? item.bytes + '字节' : item.chars + '字符')));
+    box.append(row);
+  }
+  return box;
+}
+function renderCoachCards(result) {
+  if (tab !== 'coach') return;
+  $('#list').replaceChildren(coachOverview(result),coachAgents(result.status),coachBooks(result.preview));
+}
+async function loadCoach() {
+  const id = ++coachRequest;
+  try {
+    const result = await api('coach');
+    if (id !== coachRequest || tab !== 'coach') return;
+    coachData = result;
+    renderCoachCards(result);
+  } catch (error) {
+    if (id !== coachRequest || tab !== 'coach') return;
+    coachData = null;
+    $('#list').replaceChildren(el('p','督导加载失败：' + error.message,'empty'));
+  }
+}
 function renderList() {
   if (!data) return;
   const list = $('#list');
@@ -304,7 +443,11 @@ function renderList() {
       list.append(el('div',group.label,'date'),section);
     }
   } else if (tab === 'dispatches') list.append(...data.dispatches.map(jobCard));
-  else list.append(...data[tab].map(row => card(row)));
+  else if (tab === 'coach') {
+    if (coachData) renderCoachCards(coachData);
+    else list.append(el('p','正在加载督导数据','empty'));
+    loadCoach();
+  } else list.append(...data[tab].map(row => card(row)));
   if (!list.childElementCount) list.append(el('p','暂无匹配记录','empty'));
 }
 function schedule() {
