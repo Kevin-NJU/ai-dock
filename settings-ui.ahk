@@ -3,7 +3,7 @@ SettingRanges() {
     static ranges := Map("magMaxScale", [1.15, 1.65, 2], "magLift", [0, 22, 0],
         "magRadius", [1.10, 2.20, 2], "glassOpacity", [55, 100, 0], "surfaceDepth", [0, 1, 0],
         "borderGlow", [0, 100, 0], "glowNeon", [0, 100, 0], "breathLevel", [0, 2, 0], "breathScale", [0, 100, 0],
-        "expandMs", [150, 800, 0], "collapseMs", [150, 800, 0], "jellyBounce", [0, 100, 0],
+        "expandMs", [150, 800, 0], "collapseMs", [150, 800, 0], "jellyBounce", [0, 100, 0], "controlMotion", [0, 2, 0],
         "hideDelayMs", [100, 1200, 0], "popoverDelayMs", [0, 500, 0],
         "quotaRefreshSec", [30, 300, 0], "contextRefreshSec", [2, 30, 0],
         "warnTokensK", [50, 300, 0], "critTokensK", [100, 500, 0],
@@ -34,12 +34,34 @@ SettingsNameMap() {
     return names
 }
 
+NormalizeCodexRoute(value) {
+    return RegExMatch(Trim(String(value)), "i)^tangmao$") ? "tangmao" : "openai"
+}
+
+CodexRouteLabel(route) {
+    return NormalizeCodexRoute(route) = "tangmao" ? "TANGMAO" : "OpenAI"
+}
+
+SettingsCodexRoute(settings) {
+    return NormalizeCodexRoute(settings.HasOwnProp("codexCliRoute") ? settings.codexCliRoute : "openai")
+}
+
+CodexRouteKeyAvailable() {
+    try {
+        if Trim(RegRead("HKCU\Environment", "TANGMAO_API_KEY")) != ""
+            return true
+    } catch {
+    }
+    return Trim(EnvGet("TANGMAO_API_KEY")) != ""
+}
+
 DefaultSettings(fallbackEdge := "left") {
     edge := RegExMatch(fallbackEdge, "i)^(left|right|top|bottom)$") ? StrLower(fallbackEdge) : "left"
     return {edge: edge, magEnabled: true, magMaxScale: 1.44, magLift: 13, magRadius: 1.65,
         glassOpacity: 88, surfaceDepth: 0, borderGlow: 65, glowNeon: 65, breathLevel: 1, breathScale: 40, hideDelayMs: 400, popoverDelayMs: 180,
-        expandMs: 420, collapseMs: 280, jellyBounce: 40,
+        expandMs: 420, collapseMs: 280, jellyBounce: 40, controlMotion: 2, controlMorph: true,
         showTelemetryPill: true, showSecondIsland: true, quotaRefreshSec: 60, contextRefreshSec: 5,
+        codexCliRoute: "openai",
         showPaceTicks: true, warnTokensK: 150, critTokensK: 250, warnPct: 50, critPct: 75,
         appOrder: [], disabledApps: SettingsNameMap()}
 }
@@ -58,8 +80,9 @@ ClampSettings(s) {
         value := s.HasOwnProp(key) && IsNumber(s.%key%) ? Number(s.%key%) : defaults.%key%
         s.%key% := Round(Min(bounds[2], Max(bounds[1], value)), bounds[3])
     }
-    for key in ["magEnabled", "showTelemetryPill", "showSecondIsland", "showPaceTicks"]
+    for key in ["magEnabled", "showTelemetryPill", "showSecondIsland", "showPaceTicks", "controlMorph"]
         s.%key% := !RegExMatch(s.%key%, "i)^(0|false|off|no)$")
+    s.codexCliRoute := NormalizeCodexRoute(s.HasOwnProp("codexCliRoute") ? s.codexCliRoute : defaults.codexCliRoute)
     s.critTokensK := Max(s.critTokensK, s.warnTokensK + 25)
     s.critPct := Max(s.critPct, s.warnPct + 5)
     return s
@@ -205,9 +228,11 @@ BuildSettingsLayout(tab, settings, appData, scale) {
                 ["breathScale", "Breath Stretch", "%"]]
         case "Behavior":
             rows := [["expandMs", "Expand Duration", " ms"], ["collapseMs", "Collapse Duration", " ms"],
-                ["jellyBounce", "Spring Bounce", "%"], ["hideDelayMs", "Auto-Hide Delay", " ms"], ["popoverDelayMs", "Popover Delay", " ms"],
+                ["jellyBounce", "Spring Bounce", "%"], ["controlMotion", "Control Motion", ["Off", "Smooth", "Spring"]],
+                ["controlMorph", "Control Morph"], ["hideDelayMs", "Auto-Hide Delay", " ms"], ["popoverDelayMs", "Popover Delay", " ms"],
                 ["showTelemetryPill", "Collapsed Telemetry Bar"], ["showSecondIsland", "Expanded Context Island"],
-                ["startup", "Launch at Startup"]]
+                ["startup", "Launch at Startup"],
+                ["codexCliRoute", "CLI Route (New Tasks)", ["OpenAI", "TANGMAO"]]]
         case "Telemetry":
             rows := [["quotaRefreshSec", "Quota Refresh", " s"], ["contextRefreshSec", "Context Refresh", " s"],
                 ["showPaceTicks", "Reset-Time Pace Ticks"], ["warnTokensK", "High Context Tokens", "k"],
@@ -240,7 +265,7 @@ BuildSettingsLayout(tab, settings, appData, scale) {
             for j, label in row[3] {
                 x := 586 - (row[3].Length - j + 1) * w
                 part := Add(key "." j, "segment", x, y - segH / 2, w, segH, label)
-                part.value := key = "edge" ? StrLower(label) : j - 1
+                part.value := (key = "edge" || key = "codexCliRoute") ? StrLower(label) : j - 1
                 part.selected := settings.%key% = part.value
             }
         } else {
@@ -268,17 +293,182 @@ SettingsHitTest(layout, lx, ly) {
     return ""
 }
 
+SettingsFxValue(fx, table, key, fallback := 0.0) {
+    if fx && fx.HasOwnProp(table) && IsObject(fx.%table%) && fx.%table%.Has(key)
+        return fx.%table%[key]
+    return fallback
+}
+
+SettingsArgb(alpha, rgb) => (Round(Min(255, Max(0, alpha))) << 24) | (rgb & 0xFFFFFF)
+
+PaintSettingsGradient(g, x, y, w, h, r, colorA, colorB, mode := 1) {
+    if w <= 0 || h <= 0
+        return
+    path := CreateRoundedRectPath(x, y, w, h, r), brush := 0
+    try {
+        box := Buffer(16)
+        NumPut("Float", x, "Float", y, "Float", w, "Float", h, box)
+        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", colorA, "UInt", colorB,
+            "Int", mode, "Int", 3, "Ptr*", &brush)
+        try Gp("FillPath", "Ptr", g, "Ptr", brush, "Ptr", path)
+        finally Gp("DeleteBrush", "Ptr", brush)
+    } finally Gp("DeletePath", "Ptr", path)
+}
+
+PaintSettingsClippedGradient(g, path, x, y, w, h, colorA, colorB) {
+    if w <= 0 || h <= 0
+        return
+    Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 0)
+    brush := 0
+    try {
+        box := Buffer(16)
+        NumPut("Float", x, "Float", y, "Float", w, "Float", h, box)
+        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", colorA, "UInt", colorB,
+            "Int", 1, "Int", 3, "Ptr*", &brush)
+        try Gp("FillRectangle", "Ptr", g, "Ptr", brush, "Float", x, "Float", y, "Float", w, "Float", h)
+        finally Gp("DeleteBrush", "Ptr", brush)
+    } finally Gp("ResetClip", "Ptr", g)
+}
+
+PaintSettingsHalo(g, x, y, w, h, r, rgb, strength, spread := 6.0) {
+    strength := Min(1.5, Max(0.0, strength))
+    if strength <= 0.005
+        return
+    for layer in [[spread, 5], [spread * 0.78, 9], [spread * 0.58, 14], [spread * 0.38, 20], [spread * 0.20, 27], [0.9, 34]] {
+        pad := layer[1], alpha := layer[2] * strength
+        GlassShape(g, x - pad, y - pad, w + 2 * pad, h + 2 * pad, r + pad,
+            SettingsArgb(alpha, rgb))
+    }
+}
+
+PaintSettingsWell(g, x, y, w, h, r, topFill, botFill, depth, focusAlpha := 0, accentRgb := 0x4D94FF) {
+    if w <= 0 || h <= 0
+        return
+    r := Min(r, w / 2, h / 2), focusAlpha := Min(255, Max(0, focusAlpha))
+    if focusAlpha > 0 {
+        PaintSettingsHalo(g, x, y, w, h, r, accentRgb, focusAlpha / 255.0, 5.5)
+        focusPath := CreateRoundedRectPath(x - 0.8, y - 0.8, w + 1.6, h + 1.6, r + 0.8)
+        try PaintPresetGradientStroke(g, focusPath, {x: x - 0.8, y: y - 0.8, w: w + 1.6, h: h + 1.6}, 1.0,
+            [SettingsArgb(focusAlpha * 0.72, accentRgb), SettingsArgb(focusAlpha * 0.46, 0xB9E7FF),
+             SettingsArgb(focusAlpha * 0.26, accentRgb), SettingsArgb(focusAlpha * 0.62, accentRgb)],
+            [0.0, 0.28, 0.76, 1.0])
+        finally Gp("DeletePath", "Ptr", focusPath)
+    }
+    PaintSettingsGradient(g, x, y, w, h, r, topFill, botFill)
+    path := CreateRoundedRectPath(x, y, w, h, r)
+    try {
+        PaintSettingsClippedGradient(g, path, x, y - 0.5, w, h * 0.30 + 0.5,
+            depth ? 0x88000000 : 0x68000000, 0x00000000)
+        PaintPresetGradientStroke(g, path, {x: x, y: y, w: w, h: h}, depth ? 1.15 : 0.9,
+            [depth ? 0xA0000000 : 0x78000000, 0x36000000, 0x10151B24,
+             depth ? 0x4ACFE5FF : 0x30B8D4EC], [0.0, 0.30, 0.76, 1.0])
+    } finally Gp("DeletePath", "Ptr", path)
+}
+
+PaintSettingsRaised(g, x, y, w, h, r, topFill, botFill, depth, pressed := 0.0, hover := 0.0, glowRgb := 0, pulse := 0.0) {
+    if w <= 0 || h <= 0
+        return
+    p := Min(1.15, Max(-0.62, pressed)), down := Max(0.0, p)
+    hov := Min(1.0, Max(0.0, hover)), pulse := Min(1.2, Max(0.0, pulse))
+    r := Min(r, w / 2, h / 2)
+    dy := 1.45 * p - 0.65 * hov
+    squeeze := 1.0 - 0.024 * down + 0.005 * hov
+    bw := w * squeeze, bh := h * (1.0 - 0.010 * down)
+    bx := x + (w - bw) / 2, by := y + dy + (h - bh) / 2
+    shadowSpread := Max(0.7, 3.3 + 1.4 * hov - 2.1 * down)
+    shadowY := 2.0 + 0.8 * hov - 1.1 * down
+    GlassShape(g, x - shadowSpread, y + shadowY, w + 2 * shadowSpread, h + shadowSpread,
+        r + shadowSpread, SettingsArgb(12 + 10 * hov - 4 * down, 0x000000))
+    GlassShape(g, x - 1.1, y + 1.3 + shadowY * 0.45, w + 2.2, h + 2.0, r + 1.2,
+        SettingsArgb(30 + 10 * hov - 9 * down, 0x000000))
+    if glowRgb {
+        glowStrength := (0.72 + 0.38 * hov) * (1.0 - 0.58 * Min(1.0, down)) + 0.95 * pulse
+        PaintSettingsHalo(g, bx, by, bw, bh, r, glowRgb, glowStrength, 5.5 + 2.5 * pulse)
+    } else if pulse > 0.01
+        PaintSettingsHalo(g, bx, by, bw, bh, r, 0xB9E7FF, pulse, 5.0 + 3.0 * pulse)
+    shade := 0.22 * Min(1.0, down)
+    top := LerpArgb(topFill, topFill & 0xFF000000, shade)
+    bot := LerpArgb(botFill, botFill & 0xFF000000, shade * 1.25)
+    PaintSettingsGradient(g, bx, by, bw, bh, r, top, bot)
+    path := CreateRoundedRectPath(bx, by, bw, bh, r)
+    try {
+        domeAlpha := Min(42, Max(8, 18 + 7 * depth + 7 * hov - 16 * down + 9 * pulse))
+        PaintSettingsClippedGradient(g, path, bx, by, bw, bh * 0.46,
+            SettingsArgb(domeAlpha, 0xF4FAFF), 0x00F4FAFF)
+        if down > 0.01
+            PaintSettingsClippedGradient(g, path, bx, by, bw, bh * 0.22,
+                SettingsArgb(30 * Min(1.0, down), 0x000000), 0x00000000)
+        bevelTop := Min(220, 120 + 34 * depth + 42 * hov + 70 * pulse - 82 * down)
+        PaintPresetGradientStroke(g, path, {x: bx, y: by, w: bw, h: bh}, depth ? 1.15 : 0.95,
+            [SettingsArgb(bevelTop, 0xFFFFFF), SettingsArgb(48 + 28 * hov, 0xCDEBFF),
+             SettingsArgb(92 + 20 * down, 0x030710), SettingsArgb(30 + 18 * hov, 0x8CC9FF)],
+            [0.0, 0.26, 0.80, 1.0])
+        inset := Min(1.25, r * 0.18)
+        jewelPath := CreateRoundedRectPath(bx + inset, by + inset, bw - 2 * inset, bh - 2 * inset,
+            Max(1.0, r - inset))
+        try PaintPresetGradientStroke(g, jewelPath,
+            {x: bx + inset, y: by + inset, w: bw - 2 * inset, h: bh - 2 * inset}, 0.65,
+            [SettingsArgb(116 + 70 * hov + 60 * pulse - 88 * down, 0xFFFFFF),
+             SettingsArgb(30 + 20 * hov, 0xD6F2FF), 0x00FFFFFF, 0x00000000],
+            [0.0, 0.34, 0.78, 1.0])
+        finally Gp("DeletePath", "Ptr", jewelPath)
+        if pulse > 0.02 && bw > 2 * r + 8 {
+            sweepW := Min(bw * 0.32, 38), travel := Max(1, bw - 2 * r - sweepW)
+            sx := bx + r + travel * (1.0 - Min(1.0, pulse))
+            GlassShape(g, sx, by + 1.0, sweepW, 1.0, 0.5, SettingsArgb(190 * pulse, 0xFFFFFF))
+        }
+    } finally Gp("DeletePath", "Ptr", path)
+}
+
+PaintSettingsControlKnob(g, cx, cy, rx, ry, depth := 0, active := 0.0, grabbed := 0.0, pulse := 0.0, accentRgb := 0x4D94FF) {
+    active := Min(1.0, Max(0.0, active)), grabbed := Min(1.0, Max(0.0, grabbed))
+    pulse := Min(1.2, Max(0.0, pulse))
+    GlassShape(g, cx - rx - 1.5, cy - ry + 2.0, 2 * rx + 3, 2 * ry + 2.5, ry + 1.2,
+        SettingsArgb(38 + 12 * grabbed, 0x000000))
+    if active > 0.01 || grabbed > 0.01 || pulse > 0.01
+        PaintSettingsHalo(g, cx - rx, cy - ry, 2 * rx, 2 * ry, Min(rx, ry), accentRgb,
+            0.38 * active + 0.62 * grabbed + pulse, 3.2 + 2.8 * grabbed + 2.0 * pulse)
+    top := LerpArgb(0xFFFDFFFF, 0xFFE5F4FF, 0.34 * grabbed)
+    bot := LerpArgb(depth ? 0xFFC8D2E0 : 0xFFDCE5F0, 0xFFB9D7F2, 0.28 * grabbed)
+    PaintSettingsGradient(g, cx - rx, cy - ry, 2 * rx, 2 * ry, Min(rx, ry), top, bot)
+    path := CreateRoundedRectPath(cx - rx, cy - ry, 2 * rx, 2 * ry, Min(rx, ry))
+    try {
+        PaintSettingsClippedGradient(g, path, cx - rx, cy - ry, 2 * rx, ry * 0.92,
+            SettingsArgb(26 + 18 * grabbed, 0xFFFFFF), 0x00FFFFFF)
+        PaintPresetGradientStroke(g, path, {x: cx - rx, y: cy - ry, w: 2 * rx, h: 2 * ry}, 0.85,
+            [0xEFFFFFFF, SettingsArgb(120 + 40 * grabbed, 0xD5EDFF), 0x80546468, 0xB8F4FBFF],
+            [0.0, 0.32, 0.78, 1.0])
+    } finally Gp("DeletePath", "Ptr", path)
+    arc := 0, pen := 0
+    try {
+        Gp("CreatePath", "Int", 0, "Ptr*", &arc)
+        Gp("AddPathArc", "Ptr", arc, "Float", cx - rx * 0.76, "Float", cy - ry * 0.80,
+            "Float", rx * 1.52, "Float", ry * 1.45, "Float", 198, "Float", 142)
+        Gp("CreatePen1", "UInt", SettingsArgb(210 - 35 * grabbed + 30 * pulse, 0xFFFFFF),
+            "Float", Max(0.75, Min(1.25, ry * 0.12)), "Int", 2, "Ptr*", &pen)
+        Gp("DrawPath", "Ptr", g, "Ptr", pen, "Ptr", arc)
+    } finally {
+        if pen
+            Gp("DeletePen", "Ptr", pen)
+        if arc
+            Gp("DeletePath", "Ptr", arc)
+    }
+}
+
 PaintSettingsGlass(frame, g) {
     layout := frame.layout, tab := layout.tab
     depth := SurfaceDepthMode(frame)
     Gp("ResetWorldTransform", "Ptr", g)
     Gp("ScaleWorldTransform", "Ptr", g, "Float", layout.scale, "Float", layout.scale, "Int", 0)
-    white := 0xFFF6F8FF, muted := 0xFFB1BFD4
-    GlassShape(g, 1, 1, 618, 474, 24, 0xF3374258, 0x77FFFFFF, 1, 0xF3121621)
-    GlassShape(g, 4, 4, 612, 468, 21, 0, depth ? 0x10FFFFFF : 0x13FFFFFF)
-    PaintGlassRectDepth(g, 1, 1, 618, 474, 24, 1.0, depth)
-    PaintRecessedGroove(g, 168, 7, 445, 462, 19, 0x82101522, 1.0, depth)
-    GlassShape(g, 168, 7, 445, 462, 19, 0, depth ? 0x34FFFFFF : 0x23FFFFFF, 1)
+    white := 0xFFF7FAFF, muted := 0xFFADB9CA
+    hoverKey := frame.HasOwnProp("hoverKey") ? frame.hoverKey : ""
+    glassOpacity := frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88
+    op := Min(1.0, Max(0.55, glassOpacity / 100.0))
+    GlassShape(g, 1, 1, 618, 474, 24, ScaleArgbAlpha(0xF0272D38, op), 0x54DDEFFF, 0.9,
+        ScaleArgbAlpha(0xF60E141D, op))
+    GlassShape(g, 4, 4, 612, 468, 21, 0, depth ? 0x0AFFFFFF : 0x06D6EDFF, 0.8)
+    PaintGlassRectDepth(g, 1, 1, 618, 474, 24, 1.0, depth, 0.34)
+    PaintSettingsWell(g, 168, 7, 445, 462, 19, 0xB8141A24, 0xD00A111A, depth)
     if frame.badge
         GlassImage(g, frame.badge, 21, 24, 26, 26)
     else
@@ -286,10 +476,11 @@ PaintSettingsGlass(frame, g) {
     GlassText(g, "AI Dock", 56, 15, 105, 24, 16, 1, white)
     GlassText(g, "Settings", 56, 37, 100, 19, 12, 0, muted)
     GlassText(g, tab, 193, 12, 350, 36, 20, 1, white)
-    GlassText(g, frame.status, 12, 383, 144, 24, 11, 1, frame.status = "Saved" ? 0xFF66E8BA : muted, 1)
+    status := frame.HasOwnProp("status") ? frame.status : ""
+    GlassText(g, status, 12, 383, 144, 24, 11, 1, status = "Saved" ? 0xFF72EDCB : muted, 1)
     if tab = "Apps" {
         GlassText(g, "Dock Apps", 194, 56, 200, 24, 13, 1, muted)
-        PaintRecessedGroove(g, 186, 86, 410, 247, 15, 0x10FFFFFF, 1.0, depth)
+        PaintSettingsWell(g, 186, 86, 410, 247, 15, 0x6419232E, 0x780D151E, depth)
         for i, row in layout.rows {
             y := row.y, icon := frame.icons.Get(row.name, 0)
             if i > 1
@@ -298,20 +489,20 @@ PaintSettingsGlass(frame, g) {
                 GlassImage(g, icon, 202, y + 8, 18, 18, row.enabled ? 1 : 0.48)
             GlassText(g, row.name, 231, y, 132, 34, 13, 1, row.enabled ? white : muted)
             if IsTelemetryApp(row.name) {
-                PaintRaisedPill(g, 368, y + 7, 77, 20, 10, 0x2D41D8CB, 0x1E2CC7B9, 0x3652EBD1, 1.0, depth)
-                GlassText(g, "Telemetry", 368, y + 7, 77, 20, 10, 1, 0xFF8EEBD8, 1)
+                PaintSettingsRaised(g, 368, y + 7, 77, 20, 9, 0x8047CFC0, 0x641B857E, depth)
+                GlassText(g, "Telemetry", 368, y + 7, 77, 20, 10, 1, 0xFFB5F7E9, 1)
             }
         }
         GlassText(g, "Shortcuts (Read-Only)", 194, 341, 310, 24, 13, 1, muted)
         for i, pair in [["Previous AI", "PgUp"], ["Next AI", "PgDn"], ["Show / Hide Dock", "Home"], ["Switch Last Two", "End"]] {
             x := 189 + Mod(i - 1, 2) * 207, y := 373 + ((i - 1) // 2) * 40
             GlassText(g, pair[1], x, y, 98, 27, 10.5, 0, white)
-            PaintRaisedPill(g, x + 99, y, 99, 27, 8, 0x2CFFFFFF, 0x14FFFFFF, 0x3CFFFFFF, 1.0, depth)
+            PaintSettingsWell(g, x + 99, y, 99, 27, 8, 0x7A1B2530, 0x860F171F, depth)
             GlassText(g, "Ctrl+Alt+" pair[2], x + 99, y, 99, 27, 10.5, 1, white, 1)
         }
     } else {
         step := layout.rowStep, rowStart := layout.rowBaseY
-        PaintRecessedGroove(g, 186, rowStart, 410, layout.rows.Length * step, 16, 0x12FFFFFF, 1.0, depth)
+        PaintSettingsWell(g, 186, rowStart, 410, layout.rows.Length * step, 16, 0x5219232E, 0x680D151E, depth)
         for i, row in layout.rows {
             if i > 1 {
                 y := row.y - Round(step / 2)
@@ -320,41 +511,175 @@ PaintSettingsGlass(frame, g) {
             GlassText(g, row.label, 201, row.y - 15, 179, 30, 12.5, 1, white)
         }
     }
+    fx := frame.HasOwnProp("fx") ? frame.fx : 0
+    pressKey := fx && fx.HasOwnProp("pressKey") ? fx.pressKey : ""
+    pressValue := fx && fx.HasOwnProp("press") ? fx.press : 0.0
+    segGroups := []
     for key, c in layout.controls {
+        if c.kind != "segment"
+            continue
+        parts := StrSplit(key, "."), grpKey := parts[1], idx := Integer(parts[2])
+        grp := 0
+        for _, prev in segGroups {
+            if prev.name = grpKey {
+                grp := prev
+                break
+            }
+        }
+        if !IsObject(grp) {
+            grp := {name: grpKey, cells: [], sel: 1, x0: c.x - (idx - 1) * c.w, w: c.w}
+            segGroups.Push(grp)
+        }
+        grp.cells.Push({c: c, idx: idx})
+        if c.selected
+            grp.sel := idx
+        if c.x - (idx - 1) * c.w < grp.x0
+            grp.x0 := c.x - (idx - 1) * c.w
+    }
+    for _, grp in segGroups {
+        grpKey := grp.name, w := grp.w, h := grp.cells[1].c.h, y := grp.cells[1].c.y
+        totalW := w * grp.cells.Length
+        pos := Min(grp.cells.Length - 1, Max(0, SettingsFxValue(fx, "seg", grpKey, grp.sel - 1)))
+        PaintSettingsWell(g, grp.x0, y, totalW, h, 10, 0xD2151C26, 0xE60A111A, depth)
+        Loop grp.cells.Length - 1 {
+            sx := grp.x0 + A_Index * w
+            GlassShape(g, sx - 0.4, y + 6, 0.8, h - 12, 0.4, 0x58000000)
+            GlassShape(g, sx + 0.4, y + 6, 0.5, h - 12, 0.25, 0x20D6E9FF)
+        }
+        groupPulse := 0.0, groupHot := 0.0
+        for _, cell in grp.cells {
+            key := cell.c.key
+            hv := SettingsFxValue(fx, "hover", key, key = hoverKey ? 1.0 : 0.0)
+            pv := SettingsFxValue(fx, "pulse", key, 0.0)
+            groupPulse := Max(groupPulse, pv)
+            if cell.c.selected
+                groupHot := Max(groupHot, hv)
+            else if hv > 0.01 {
+                PaintSettingsRaised(g, cell.c.x + 3, cell.c.y + 3, cell.c.w - 6, cell.c.h - 6,
+                    Min(8, (cell.c.h - 6) / 2), 0x465A718C, 0x30344450, depth,
+                    pressKey = key ? pressValue : 0.0, hv)
+            }
+        }
+        morph := SettingsFxValue(fx, "morph", grpKey, 0.0)
+        baseW := w - 4, baseH := h - 4
+        tw := baseW * (1.0 + 0.13 * morph), th := baseH * (1.0 - 0.12 * morph)
+        tx := grp.x0 + 2 + pos * w - (tw - baseW) / 2
+        tx := Max(grp.x0 + 2, Min(grp.x0 + totalW - 2 - tw, tx))
+        ty := y + 2 + (baseH - th) / 2
+        pressed := pressKey != "" && InStr(pressKey, grpKey ".") = 1 ? pressValue : 0.0
+        PaintSettingsRaised(g, tx, ty, tw, th, Min(8, th / 2), 0xF25B9FFF, 0xF0245FD0, depth,
+            pressed, groupHot, 0x4D94FF, groupPulse)
+        for _, cell in grp.cells {
+            c := cell.c, hv := SettingsFxValue(fx, "hover", c.key, c.key = hoverKey ? 1.0 : 0.0)
+            ink := c.locked ? 0x54FFFFFF : (c.selected || hv > 0.01 ? LerpArgb(0xFFC5D0DF, white, Max(c.selected, hv)) : 0xFFC5D0DF)
+            GlassText(g, c.label, c.x, c.y + 0.7 * Max(0, pressKey = c.key ? pressValue : 0), c.w, c.h,
+                11.5, 1, ink, 1)
+        }
+    }
+    tabPos := 0
+    for i, title in SettingsTabs()
+        if title = tab
+            tabPos := i - 1
+    tabPos := Min(3, Max(0, SettingsFxValue(fx, "seg", "tabs", tabPos)))
+    tabMorph := SettingsFxValue(fx, "morph", "tabs", 0.0)
+    PaintSettingsWell(g, 8, 81, 152, 174, 18, 0xC0171D26, 0xD60A1119, depth)
+    for key, c in layout.controls {
+        if c.kind != "tab" || c.label = tab
+            continue
+        hv := SettingsFxValue(fx, "hover", key, key = hoverKey ? 1.0 : 0.0)
+        if hv > 0.01
+            PaintSettingsRaised(g, c.x + 2, c.y + 2, c.w - 4, c.h - 4, 11,
+                0x40536A84, 0x302D3B4D, depth, pressKey = key ? pressValue : 0.0, hv)
+    }
+    tabW := 144 * (1.0 - 0.09 * tabMorph), tabH := 37 * (1.0 + 0.16 * tabMorph)
+    tabX := Max(12, Min(156 - tabW, 12 - (tabW - 144) / 2))
+    tabY := Max(85, Min(251 - tabH, 85 + tabPos * 43 - (tabH - 37) / 2))
+    selectedTabKey := "tab." tab
+    tabPressed := pressKey = selectedTabKey ? pressValue : 0.0
+    tabHot := SettingsFxValue(fx, "hover", selectedTabKey, selectedTabKey = hoverKey ? 1.0 : 0.0)
+    tabPulse := SettingsFxValue(fx, "pulse", selectedTabKey, 0.0)
+    PaintSettingsRaised(g, tabX, tabY, tabW, tabH, 12, 0xF2579DFF, 0xF0255ECC, depth,
+        tabPressed, tabHot, 0x4D94FF, tabPulse)
+    GlassShape(g, tabX + 5.5, tabY + 9, 5.0, tabH - 18, 2.5, 0x385FE7FF)
+    PaintSettingsGradient(g, tabX + 7, tabY + 9, 2.4, tabH - 18, 1.2, 0xFFE9FFFF, 0xFF62D9FF)
+    for key, c in layout.controls {
+        if c.kind = "segment"
+            continue
         x := c.x, y := c.y, w := c.w, h := c.h, cy := y + h / 2
-        hot := key = frame.hoverKey
+        hot := Min(1.0, Max(0.0, SettingsFxValue(fx, "hover", key, key = hoverKey ? 1.0 : 0.0)))
+        pulse := SettingsFxValue(fx, "pulse", key, 0.0)
+        pressed := pressKey = key ? pressValue : 0.0
         ink := c.locked ? 0x54FFFFFF : white
         switch c.kind {
             case "tab":
-                selected := tab = c.label
-                if selected
-                    PaintRaisedPill(g, x, y, w, h, 11, 0xD64D94FF, 0xCF2462DA, 0x64FFFFFF, 1.0, depth)
-                else if hot
-                    PaintRaisedPill(g, x, y, w, h, 11, 0x22FFFFFF, 0x12FFFFFF, 0x2CFFFFFF, 1.0, depth)
+                selected := tab = c.label, textColor := selected || hot > 0.01 ? LerpArgb(muted, white, Max(selected, hot)) : muted
+                textY := y + 0.75 * Max(0, pressed) - 0.30 * hot
                 if c.label = "Appearance"
-                    DrawGearIcon(g, x + 17, cy, 7, selected ? white : muted)
+                    DrawGearIcon(g, x + 17, cy + 0.75 * Max(0, pressed) - 0.30 * hot, 7, textColor)
                 else
-                    GlassText(g, c.label = "Apps" ? "▦" : c.label = "Behavior" ? "↔" : "◴", x + 5, y, 24, h, 16, 0, selected ? white : muted, 1)
-                GlassText(g, c.label, x + 33, y, w - 34, h, 13, 1, selected || hot ? white : muted)
+                    GlassText(g, c.label = "Apps" ? "▦" : c.label = "Behavior" ? "↔" : "◴", x + 5, textY, 24, h, 16, 0, textColor, 1)
+                GlassText(g, c.label, x + 33, textY, w - 34, h, 13, 1, textColor)
             case "toggle":
-                trackFill := c.locked ? 0x5544DAAB : c.value ? 0xFF26C593 : 0x486F809F
-                PaintRecessedGroove(g, x, y, w, h, 11, trackFill, 1.0, depth)
-                GlassShape(g, x, y, w, h, 11, 0, hot ? 0xCCFFFFFF : (depth ? 0x52FFFFFF : 0x42FFFFFF))
-                PaintSculptedKnob(g, x + (c.value ? 29 : 11), cy, 8.5, ink, 1.0, depth)
-            case "slider":
-                pos := w * (c.value - c.lo) / (c.hi - c.lo)
-                PaintRecessedGroove(g, x, cy - 2, w, 4, 2, 0x42FFFFFF, 1.0, depth)
-                if pos > 0 {
-                    fillW := Max(4, pos)
-                    GlassShape(g, x, cy - 2, fillW, 4, 2, 0xFF69AEFF)
-                    GlassShape(g, x + 0.5, cy - 1.6, Max(2, fillW - 1), 1.6, 0.8, depth ? 0x60FFFFFF : 0x3CFFFFFF)
+                kp := Min(1.06, Max(-0.06, SettingsFxValue(fx, "knob", key, c.value ? 1.0 : 0.0)))
+                k := Min(1.0, Max(0.0, kp)), morph := SettingsFxValue(fx, "morph", key, 0.0)
+                down := Max(0.0, pressed), ty := y + down, th := h - 0.4 * down, tcy := ty + th / 2
+                topTrack := LerpArgb(0xF012171E, 0xF00B735B, k)
+                botTrack := LerpArgb(0xF0222A33, 0xF020C69A, k)
+                accent := LerpArgb(0x007C8DA4, 0x0034D399, k) & 0xFFFFFF
+                if c.locked {
+                    if c.value {
+                        topTrack := LerpArgb(topTrack, 0xC0182026, 0.55)
+                        botTrack := LerpArgb(botTrack, 0xD012181E, 0.55)
+                    } else {
+                        topTrack := 0xC0182026, botTrack := 0xD012181E
+                    }
+                    hot := 0, pulse := 0
                 }
-                PaintSculptedKnob(g, x + pos, cy, 7.5, white, 1.0, depth, hot ? 0x534696FF : 0x274696FF, hot ? 14 : 11)
+                PaintSettingsWell(g, x, ty, w, th, th / 2, topTrack, botTrack, depth,
+                    c.locked ? 0 : 38 * hot + 44 * k + 70 * pulse, accent)
+                baseRx := 8.5 * h / 22
+                rx := baseRx * (1.0 + 0.26 * down + 0.20 * morph)
+                ry := baseRx * Max(0.72, 1.0 - 0.10 * down - 0.12 * morph)
+                cx := x + h / 2 + kp * (w - h) + (kp < 0.5 ? 1 : -1) * 1.7 * down
+                cx := Max(x + rx + 1.5, Min(x + w - rx - 1.5, cx))
+                knobActive := Max(hot, k * 0.32) * (c.locked ? 0.45 : 1.0)
+                PaintSettingsControlKnob(g, cx, tcy, rx, ry, depth, knobActive, down, pulse, accent)
+                if c.locked
+                    GlassShape(g, cx - rx, tcy - ry, 2 * rx, 2 * ry, Min(rx, ry), SettingsArgb(30, 0x182026))
+            case "slider":
+                grab := Min(1.0, Max(0.0, SettingsFxValue(fx, "grab", key,
+                    frame.HasOwnProp("captureKey") && frame.captureKey = key ? 1.0 : 0.0)))
+                apos := Min(1.0, Max(0.0, SettingsFxValue(fx, "thumb", key, (c.value - c.lo) / (c.hi - c.lo))))
+                shape := SettingsFxValue(fx, "morph", key, 0.0), stretch := Max(0.0, shape - 1.0)
+                rx := 8.0 * (1.0 + 0.24 * grab + 0.30 * stretch)
+                ry := 8.0 * Max(0.76, 1.0 + 0.07 * grab - 0.09 * stretch)
+                travel := Max(1, w - 20), cx := x + 10 + apos * travel
+                activity := Max(hot, grab)
+                PaintSettingsWell(g, x, cy - 3.5, w, 7, 3.5, 0xE010151D, 0xF0080F17, depth,
+                    36 * activity + 48 * pulse, 0x4D94FF)
+                fillW := Max(0, Min(w - 2, cx - x - 1))
+                if fillW > 0.5 {
+                    if activity > 0.01 || pulse > 0.01
+                        GlassShape(g, x + 1, cy - 3.0, fillW, 6, 3, SettingsArgb(38 * activity + 42 * pulse, 0x4D94FF))
+                    PaintSettingsGradient(g, x + 1, cy - 2.5, fillW, 5, 2.5,
+                        LerpArgb(0xFF49C8E8, 0xFF75E8FF, 0.45 * activity),
+                        LerpArgb(0xFF3478E8, 0xFF5B9FFF, 0.55 * activity), 0)
+                    GlassDisc(g, x + 1 + fillW - 2.5, cy, 1.6, SettingsArgb(125 + 80 * activity, 0x9BEAFF))
+                }
+                PaintSettingsControlKnob(g, cx, cy, rx, ry, depth, activity, grab, pulse)
             case "value":
                 editing := frame.HasOwnProp("editKey") && frame.editKey = c.targetKey
+                targetHot := SettingsFxValue(fx, "hover", c.targetKey, c.targetKey = hoverKey ? 1.0 : 0.0)
+                targetGrab := SettingsFxValue(fx, "grab", c.targetKey, 0.0)
+                targetPulse := SettingsFxValue(fx, "pulse", c.targetKey, 0.0)
+                linked := Min(1.0, Max(hot * 0.72, targetHot, targetGrab, targetPulse))
+                focusAlpha := editing ? 235 : (linked > 0.01 ? 42 + 138 * linked : 0)
+                PaintSettingsWell(g, x, y, w, h, 8,
+                    LerpArgb(0xD8151C26, 0xE8182B45, linked), LerpArgb(0xE80A111A, 0xF0102038, linked),
+                    depth, focusAlpha, 0x4D94FF)
                 if editing {
-                    GlassShape(g, x - 2, y - 2, w + 4, h + 4, 10, 0x2A4696FF)
-                    GlassShape(g, x, y, w, h, 8, 0xE6141B2B, 0xEE69AEFF, 1.5)
+                    GlassShape(g, x - 2.2, y - 2.2, w + 4.4, h + 4.4, 10, 0, 0x704D94FF, 1.0)
+                    GlassShape(g, x - 0.6, y - 0.6, w + 1.2, h + 1.2, 8.6, 0, 0xE08ADCFF, 1.0)
                     text := frame.HasOwnProp("editText") ? frame.editText : ""
                     selected := frame.HasOwnProp("editSelectAll") && frame.editSelectAll
                     if selected && text != ""
@@ -364,26 +689,24 @@ PaintSettingsGlass(frame, g) {
                         cx := Min(x + w - 8, Max(x + 8, x + w / 2 + StrLen(text) * 3.5 + 1.5))
                         GlassShape(g, cx, y + 6, 1.5, h - 12, 0.75, white)
                     }
-                } else {
-                    PaintRecessedGroove(g, x, y, w, h, 8, hot ? 0x26FFFFFF : 0x16FFFFFF, 1.0, depth)
-                    GlassShape(g, x, y, w, h, 8, 0, hot ? 0x7269AEFF : (depth ? 0x34FFFFFF : 0x24FFFFFF), 1)
-                    GlassText(g, c.label, x + 2, y, w - 4, h, 12, 1, hot ? white : 0xFFBCDCFF, 1)
-                }
-            case "segment":
-                if c.selected
-                    PaintRaisedPill(g, x, y, w, h, 9, 0xEC4D94FF, 0xDC2A6CD8, 0x72FFFFFF, 1.0, depth)
-                else
-                    GlassShape(g, x, y, w, h, 9, hot ? 0x27FFFFFF : 0x12FFFFFF, hot ? 0x36FFFFFF : 0x15FFFFFF)
-                GlassText(g, c.label, x, y, w, h, 11.5, 1, ink, 1)
+                } else
+                    GlassText(g, c.label, x + 2, y, w - 4, h, 12, 1, LerpArgb(0xFFD0D9E5, white, linked), 1)
             case "close", "button":
-                if !c.locked && (hot || key = "reset")
-                    PaintRaisedPill(g, x, y, w, h, h / 2,
-                        hot ? (key = "close" ? 0xE6F46E6E : 0x48FFFFFF) : 0x22FFFFFF,
-                        hot ? (key = "close" ? 0xD4D44444 : 0x24FFFFFF) : 0x12FFFFFF,
-                        hot ? 0x58FFFFFF : 0x2EFFFFFF, 1.0, depth)
-                else
-                    GlassShape(g, x, y, w, h, h / 2, hot ? (key = "close" ? 0xDEEF6262 : 0x3FFFFFFF) : 0x16FFFFFF, 0x24FFFFFF)
-                GlassText(g, c.label, x, y - 1, w, h, key = "reset" ? 12 : 16, 1, ink, 1)
+                if c.locked {
+                    PaintSettingsWell(g, x + 1, y + 1, w - 2, h - 2, Min(8, h / 2), 0x9010151B, 0xA00A0F14, depth)
+                    GlassText(g, c.label, x, y, w, h, 16, 1, 0x50AAB5C2, 1)
+                    continue
+                }
+                restTop := key = "close" ? 0xE8394350 : 0xE83C4A5C
+                restBot := key = "close" ? 0xE81C242E : 0xE8202B3A
+                hotTop := key = "close" ? 0xF5F58A96 : 0xF05A7190
+                hotBot := key = "close" ? 0xEBC43C5B : 0xEB2B405C
+                top := LerpArgb(restTop, hotTop, hot), bot := LerpArgb(restBot, hotBot, hot)
+                glow := key = "close" && hot > 0.01 ? 0xFF6688 : (pulse > 0.01 ? 0x7FB8FF : 0)
+                PaintSettingsRaised(g, x, y, w, h, key = "reset" ? 10 : Min(12, h / 2), top, bot, depth,
+                    pressed, hot, glow, pulse)
+                GlassText(g, c.label, x, y - 1 + 0.9 * Max(0, pressed) - 0.30 * hot, w, h,
+                    key = "reset" ? 12 : 16, 1, ink, 1)
         }
     }
     if frame.HasOwnProp("glowMs") {
@@ -442,9 +765,10 @@ PaintContextMenuGlass(frame, g) {
     Gp("ScaleWorldTransform", "Ptr", g, "Float", layout.scale, "Float", layout.scale, "Int", 0)
     glassOpacity := frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88
     op := Min(1.0, Max(0.55, glassOpacity / 100.0))
-    GlassShape(g, 1, 1, 204, 160, 16, Argb(Round(236 * op), "2A3346"), 0x6AFFFFFF, 1, Argb(Round(244 * op), "111622"))
-    GlassShape(g, 3, 3, 200, 156, 14, 0, depth ? 0x14FFFFFF : 0x18FFFFFF, 1)
-    PaintGlassRectDepth(g, 1, 1, 204, 160, 16, 1.0, depth)
+    w := layout.w - 2, h := layout.h - 2
+    GlassShape(g, 1, 1, w, h, 16, Argb(Round(236 * op), "2A3346"), 0x6AFFFFFF, 1, Argb(Round(244 * op), "111622"))
+    GlassShape(g, 3, 3, w - 4, h - 4, 14, 0, depth ? 0x14FFFFFF : 0x18FFFFFF, 1)
+    PaintGlassRectDepth(g, 1, 1, w, h, 16, 1.0, depth)
     GlassShape(g, 18, 2, 170, 2, 1, 0x22FFFFFF)
     PaintEtchedDivider(g, 16, layout.dividerY, 174, 1.0, depth)
     for item in layout.items {
@@ -471,7 +795,7 @@ PaintContextMenuGlass(frame, g) {
     }
     if frame.HasOwnProp("glowMs") {
         Gp("ResetWorldTransform", "Ptr", g)
-        PaintPanelGlow(g, frame, 206 * layout.scale, 162 * layout.scale, layout.scale, 16, SurfaceGlowPalette("panel"), 1)
+        PaintPanelGlow(g, frame, layout.w * layout.scale, layout.h * layout.scale, layout.scale, 16, SurfaceGlowPalette("panel"), 1)
     }
 }
 
@@ -692,14 +1016,9 @@ ComputeSettingsFitScale(wa, scale) {
 }
 
 ComputeSettingsTargetRect(edge, dockRect, wa, scale, w, h) {
-    gap := Round(26 * scale), margin := Round(10 * scale)
-    if edge = "top" || edge = "bottom" {
-        x := dockRect.x + (dockRect.w - w) // 2
-        y := edge = "top" ? dockRect.y + dockRect.h + gap : dockRect.y - gap - h
-    } else {
-        x := edge = "left" ? dockRect.x + dockRect.w + gap : dockRect.x - gap - w
-        y := dockRect.y + (dockRect.h - h) // 2
-    }
+    margin := Round(10 * scale)
+    x := wa.l + (wa.r - wa.l - w) // 2
+    y := wa.t + (wa.b - wa.t - h) // 2
     x := Max(wa.l + margin, Min(x, wa.r - margin - w))
     y := Max(wa.t + margin, Min(y, wa.b - margin - h))
     return {x: x, y: y, w: w, h: h, edge: edge}
@@ -728,6 +1047,51 @@ ComputeSettingsYieldTarget(edge, baseRect, wa, scale, magBulgePx := 0, popRect :
     return Min(maxYield, Max(bulgeNeed, popNeed))
 }
 
+RectsOverlap(ax, ay, aw, ah, b, pad) => ax < b.x + b.w + pad && ax + aw > b.x - pad
+    && ay < b.y + b.h + pad && ay + ah > b.y - pad
+
+ComputeSettingsYieldOffset2D(edge, baseRect, wa, scale, magBulgePx := 0, popRect := 0, popVisible := false) {
+    primary := ComputeSettingsYieldTarget(edge, baseRect, wa, scale, magBulgePx, popRect, popVisible)
+    pdx := edge = "left" ? primary : edge = "right" ? -primary : 0
+    pdy := edge = "top" ? primary : edge = "bottom" ? -primary : 0
+    if !popVisible || !IsObject(popRect)
+        return {dx: pdx, dy: pdy, overlaps: false}
+    pad := Round(12 * scale), margin := Round(10 * scale)
+    if !RectsOverlap(baseRect.x + pdx, baseRect.y + pdy, baseRect.w, baseRect.h, popRect, pad)
+        return {dx: pdx, dy: pdy, overlaps: false}
+
+    bulgePrimary := ComputeSettingsYieldTarget(edge, baseRect, wa, scale, magBulgePx, 0, false)
+    bdx := edge = "left" ? bulgePrimary : edge = "right" ? -bulgePrimary : 0
+    bdy := edge = "top" ? bulgePrimary : edge = "bottom" ? -bulgePrimary : 0
+    candidates := []
+    if edge = "top" || edge = "bottom" {
+        candY := baseRect.y + bdy
+        for rawX in [popRect.x - pad - baseRect.w, popRect.x + popRect.w + pad]
+            candidates.Push({x: Max(wa.l + margin, Min(rawX, wa.r - margin - baseRect.w)), y: candY})
+    } else {
+        candX := baseRect.x + bdx
+        for rawY in [popRect.y - pad - baseRect.h, popRect.y + popRect.h + pad]
+            candidates.Push({x: candX, y: Max(wa.t + margin, Min(rawY, wa.b - margin - baseRect.h))})
+    }
+
+    clear := 0, clearDistance := 0, fallback := 0, fallbackArea := 0
+    for cand in candidates {
+        overlapW := Max(0, Min(cand.x + baseRect.w, popRect.x + popRect.w) - Max(cand.x, popRect.x))
+        overlapH := Max(0, Min(cand.y + baseRect.h, popRect.y + popRect.h) - Max(cand.y, popRect.y))
+        area := overlapW * overlapH
+        if !fallback || area < fallbackArea
+            fallback := cand, fallbackArea := area
+        if RectsOverlap(cand.x, cand.y, baseRect.w, baseRect.h, popRect, pad)
+            continue
+        distance := Abs(cand.x - baseRect.x) + Abs(cand.y - baseRect.y)
+        if !clear || distance < clearDistance
+            clear := cand, clearDistance := distance
+    }
+    if clear
+        return {dx: clear.x - baseRect.x, dy: clear.y - baseRect.y, overlaps: false}
+    return {dx: fallback.x - baseRect.x, dy: fallback.y - baseRect.y, overlaps: true}
+}
+
 StepSettingsYield(yieldState, targetPx, dtMs, bounce := 40) {
     dt := Min(0.025, Max(0.001, dtMs / 1000.0))
     steps := dt > 0.012 ? 2 : 1, stepDt := dt / steps
@@ -737,12 +1101,23 @@ StepSettingsYield(yieldState, targetPx, dtMs, bounce := 40) {
     pos := yieldState.pos, vel := yieldState.vel
     Loop steps {
         vel += (stiffness * (targetPx - pos) - damping * vel) * stepDt
-        pos := Max(-12.0, pos + vel * stepDt)
+        minPos := Min(0.0, pos, targetPx) - 12.0
+        maxPos := Max(0.0, pos, targetPx) + 12.0
+        pos := Max(minPos, Min(maxPos, pos + vel * stepDt))
     }
     yieldState.active := !(Abs(pos - targetPx) < 0.35 && Abs(vel) < 0.8)
     yieldState.pos := yieldState.active ? pos : targetPx
     yieldState.vel := yieldState.active ? vel : 0.0
     return yieldState.active
+}
+
+FxStepMotion(motion, now) {
+    progress := motion.dur > 0 ? Min(1.0, Max(0.0, (now - motion.start) / motion.dur)) : 1.0
+    if progress >= 1.0
+        return {v: motion.to, arc: 0.0, done: true}
+    bounce := motion.HasOwnProp("bounce") ? motion.bounce : 40
+    return {v: motion.from + (motion.to - motion.from) * EvalAppleSpring(progress, bounce),
+        arc: Sin(progress * 3.141592653589793), done: false}
 }
 
 ComputeSettingsAnimatedRect(fullRect, scale, t, dockAnchor := 0, edge := "") {
@@ -779,11 +1154,18 @@ class SettingsWindow {
         this.owner := owner, this.onApply := onApply
         this.scale := ComputeSettingsFitScale(owner.wa, owner.scale)
         this.tab := "Appearance", this.status := this.hoverKey := this.captureKey := ""
+        this.pressCaptureKey := "", this.pressInside := false, this.sliderDirect := false
         this.visible := this.closing := this.dirty := false
         this.animT := this.animMotion := this.animDockRect := 0
         this.baseRect := 0, this.lastYieldAt := 0, this.userDragged := false
         this.yieldState := {pos: 0.0, vel: 0.0, active: false}
+        this.yieldStateX := {pos: 0.0, vel: 0.0, active: false}
+        this.yieldStateY := {pos: 0.0, vel: 0.0, active: false}
         this.animEdge := ""
+        this.fxSeg := Map(), this.fxKnob := Map(), this.fxThumb := Map(), this.fxShape := Map(), this.fxPress := 0
+        this.fxHover := Map(), this.fxPulse := Map(), this.fxGrab := Map()
+        this.fxSigCache := ""
+        this.fxTimer := ObjBindMethod(this, "StepFx")
         this.uiCache := LayeredSurface()
         this.uiCacheSig := ""
         this.uiCacheBmp := 0
@@ -838,7 +1220,8 @@ class SettingsWindow {
 
     ComputeUiCacheSig() {
         sig := this.scale "|" this.tab "|" this.status "|" this.hoverKey "|" this.editKey "|" this.editText
-            . "|" this.editSelectAll "|" this.caretOn
+            . "|" this.editSelectAll "|" this.caretOn "|" this.captureKey
+            . "|" this.pressCaptureKey "|" this.pressInside
         if this.tab = "Behavior"
             sig .= "|" this.owner.IsStartupEnabled()
         for key, value in this.settings.OwnProps() {
@@ -849,6 +1232,8 @@ class SettingsWindow {
             sig .= "|order:" StrLen(name) ":" name
         for name, disabled in this.settings.disabledApps
             sig .= "|disabled:" StrLen(name) ":" name "=" disabled
+        if this.fxSigCache != ""
+            sig .= this.fxSigCache
         return sig
     }
 
@@ -888,7 +1273,31 @@ class SettingsWindow {
             SetTimer(this.animTimer, 14)
     }
 
+    SyncDockEdge() {
+        if !this.visible || this.closing || this.animEdge = this.owner.edge
+            return false
+        this.SetDockAnchor(true)
+        this.yieldState := {pos: 0.0, vel: 0.0, active: false}
+        this.yieldStateX := {pos: 0.0, vel: 0.0, active: false}
+        this.yieldStateY := {pos: 0.0, vel: 0.0, active: false}
+        this.lastYieldAt := 0
+        if this.userDragged {
+            this.baseRect := this.rect.Clone()
+        } else {
+            target := ComputeSettingsTargetRect(this.animEdge, this.animDockRect, this.owner.wa,
+                this.scale, this.rect.w, this.rect.h)
+            this.rect.x := target.x, this.rect.y := target.y, this.rect.edge := target.edge
+            this.baseRect := target
+            this.curRect := this.rect
+            if !this.animMotion
+                DllCall("SetWindowPos", "Ptr", this.gui.Hwnd, "Ptr", 0, "Int", target.x, "Int", target.y,
+                    "Int", 0, "Int", 0, "UInt", 0x15)
+        }
+        return true
+    }
+
     UpdateYield(now) {
+        this.SyncDockEdge()
         if !this.visible || this.closing || this.userDragged || this.captureKey = "drag"
             return false
         dtMs := this.lastYieldAt ? Min(40, Max(1, now - this.lastYieldAt)) : 8
@@ -897,16 +1306,14 @@ class SettingsWindow {
         magBulge := owner.CanMagnify() && owner.mag.active ? owner.magLayout.maxBulge : 0
         popActive := !!(owner.popDisplay && (owner.popVisible || (owner.popMotion && owner.popMotion.to = 1)))
         popRect := popActive ? owner.popDisplay.fullRect : 0
-        targetYield := ComputeSettingsYieldTarget(this.animEdge, baseRect, owner.wa, this.scale, magBulge, popRect, popActive)
-        active := StepSettingsYield(this.yieldState, targetYield, dtMs, owner.settings.jellyBounce)
-        off := Round(this.yieldState.pos)
-        x := baseRect.x, y := baseRect.y
-        switch this.animEdge {
-            case "top": y += off
-            case "bottom": y -= off
-            case "left": x += off
-            case "right": x -= off
-        }
+        target2D := ComputeSettingsYieldOffset2D(this.animEdge, baseRect, owner.wa, this.scale, magBulge, popRect, popActive)
+        activeX := StepSettingsYield(this.yieldStateX, target2D.dx, dtMs, owner.settings.jellyBounce)
+        activeY := StepSettingsYield(this.yieldStateY, target2D.dy, dtMs, owner.settings.jellyBounce)
+        primaryState := this.animEdge = "left" || this.animEdge = "right" ? this.yieldStateX : this.yieldStateY
+        primarySign := this.animEdge = "right" || this.animEdge = "bottom" ? -1 : 1
+        this.yieldState := {pos: primaryState.pos * primarySign, vel: primaryState.vel * primarySign,
+            active: primaryState.active}
+        x := baseRect.x + Round(this.yieldStateX.pos), y := baseRect.y + Round(this.yieldStateY.pos)
         if x != this.rect.x || y != this.rect.y {
             this.rect.x := x, this.rect.y := y
             if !this.animMotion {
@@ -914,7 +1321,7 @@ class SettingsWindow {
                 DllCall("SetWindowPos", "Ptr", this.gui.Hwnd, "Ptr", 0, "Int", x, "Int", y, "Int", 0, "Int", 0, "UInt", 0x15)
             }
         }
-        return active
+        return activeX || activeY
     }
 
     SetDockAnchor(opening) {
@@ -931,7 +1338,9 @@ class SettingsWindow {
         newScale := ComputeSettingsFitScale(this.owner.wa, ownerScale)
         scaleChanged := Abs(newScale - this.scale) > 0.001
         this.scale := newScale
+        this.pressCaptureKey := "", this.pressInside := false, this.sliderDirect := false
         this.EndCapture()
+        this.ClearFx()
         newW := Round(620 * this.scale), newH := Round(476 * this.scale)
         oldEdge := this.rect.HasOwnProp("edge") ? this.rect.edge : this.owner.edge
         this.rect := {x: this.rect.x, y: this.rect.y, w: newW, h: newH, edge: oldEdge}
@@ -960,6 +1369,8 @@ class SettingsWindow {
             this.rect.x := target.x, this.rect.y := target.y, this.rect.edge := target.edge
             this.baseRect := target
             this.yieldState := {pos: 0.0, vel: 0.0, active: false}
+            this.yieldStateX := {pos: 0.0, vel: 0.0, active: false}
+            this.yieldStateY := {pos: 0.0, vel: 0.0, active: false}
             this.lastYieldAt := NowMs()
         } else {
             margin := Round(10 * this.scale)
@@ -989,6 +1400,8 @@ class SettingsWindow {
                 this.baseRect := target
                 this.userDragged := false, this.lastYieldAt := NowMs()
                 this.yieldState := {pos: 0.0, vel: 0.0, active: false}
+                this.yieldStateX := {pos: 0.0, vel: 0.0, active: false}
+                this.yieldStateY := {pos: 0.0, vel: 0.0, active: false}
                 this.animT := 0
             }
             this.PrepareSnapshot()
@@ -998,6 +1411,7 @@ class SettingsWindow {
             this.PresentAnimFrame(now)
             r := this.curRect
             this.gui.Show("x" r.x " y" r.y " w" r.w " h" r.h)
+            this.owner.EnsureTopmost(true)
             this.StartAnimTimer()
         } else {
             this.Sync()
@@ -1016,9 +1430,10 @@ class SettingsWindow {
         alpha := Min(1.0, Max(0.0, this.animT * 1.35))
         s := this.owner.settings
         glow := this.animT > 0.06 ? s.borderGlow : 0
+        op := Min(1.0, Max(0.55, s.glassOpacity / 100.0))
         this.surface.PresentUnfolding(this.uiCache, this.curRect, this.rect, this.scale, this.animT,
-            now ? now : NowMs(), glow, s.glowNeon, 0, 24, 0xF3374258, 0xF3121621, 0x77FFFFFF,
-            SurfaceGlowPalette("panel"), 1, this.gui.Hwnd, alpha, SurfaceDepthMode(s))
+            now ? now : NowMs(), glow, s.glowNeon, 0, 24, ScaleArgbAlpha(0xEA292B30, op),
+            ScaleArgbAlpha(0xF216171B, op), 0x58FFFFFF, SurfaceGlowPalette("panel"), 1, this.gui.Hwnd, alpha, SurfaceDepthMode(s))
     }
 
     StepAnim(now := 0, *) {
@@ -1044,10 +1459,341 @@ class SettingsWindow {
             this.surface.PresentBitmap(this.uiCacheBmp, this.rect, this.gui.Hwnd)
     }
 
+    FxBounce() => this.owner.settings.jellyBounce
+
+    FxMotionMode() => this.owner.settings.HasOwnProp("controlMotion") ? Round(this.owner.settings.controlMotion) : 2
+
+    FxMorphOn() => !this.settings.HasOwnProp("controlMorph") || this.settings.controlMorph
+
+    FxDuration(base) => this.FxMotionMode() = 1 ? Round(base * 0.58) : base
+
+    FxLive() {
+        if this.fxPress || this.fxHover.Count || this.fxPulse.Count || this.fxGrab.Count
+            return true
+        for key, motion in this.fxSeg
+            return true
+        for key, motion in this.fxKnob
+            return true
+        for key, motion in this.fxThumb
+            return true
+        for key, motion in this.fxShape
+            if IsObject(motion)
+                return true
+        return false
+    }
+
+    ClearFx() {
+        this.fxSeg := Map(), this.fxKnob := Map(), this.fxThumb := Map(), this.fxShape := Map(), this.fxPress := 0
+        this.fxHover := Map(), this.fxPulse := Map(), this.fxGrab := Map()
+        this.fxSigCache := ""
+        SetTimer(this.fxTimer, 0)
+        return false
+    }
+
+    StartFxTimer() {
+        if this.owner.HasOwnProp("frameTimer") && this.owner.frameTimer {
+            this.owner.SetFrameRate(8)
+            return
+        }
+        SetTimer(this.fxTimer, 12)
+    }
+
+    FxReady() => this.visible && !this.closing && !this.animMotion && this.FxMotionMode() > 0
+
+    FxPressPos(now) {
+        if !this.fxPress
+            return 0.0
+        return FxStepMotion(this.fxPress, now).v
+    }
+
+    BeginPress(key) {
+        if !this.FxReady()
+            return
+        now := NowMs()
+        from := this.fxPress && this.fxPress.key = key ? this.FxPressPos(now) : 0.0
+        this.fxPress := {key: key, from: from, to: 1.0, start: now, dur: this.FxDuration(90), bounce: 0}
+        this.StartFxTimer()
+    }
+
+    EndPress() {
+        if !this.fxPress
+            return
+        now := NowMs()
+        key := this.fxPress.key
+        this.fxPress := {key: key, from: this.FxPressPos(now), to: 0.0, start: now,
+            dur: this.FxDuration(220), bounce: this.FxMotionMode() = 1 ? 0 : Min(55, this.FxBounce() + 10)}
+        this.StartFxTimer()
+    }
+
+    FxHoverTo(key, to, now := 0) {
+        if key = "" || !this.FxReady()
+            return
+        now := now ? now : NowMs()
+        from := this.fxHover.Has(key) ? FxStepMotion(this.fxHover[key], now).v : (to ? 0.0 : 1.0)
+        if Abs(from - to) < 0.005 {
+            this.fxHover.Delete(key)
+            return
+        }
+        this.fxHover[key] := {from: from, to: to, start: now, dur: this.FxDuration(to ? 100 : 170), bounce: 0}
+        this.StartFxTimer()
+    }
+
+    SetHover(key) {
+        if key = this.hoverKey
+            return
+        old := this.hoverKey, this.hoverKey := key
+        if this.FxReady() {
+            now := NowMs()
+            this.FxHoverTo(old, 0, now)
+            this.FxHoverTo(key, 1, now)
+        } else if this.FxMotionMode() = 0
+            this.fxHover := Map()
+        this.Paint()
+    }
+
+    TriggerPulse(key) {
+        if key = "" || !this.FxReady()
+            return
+        this.fxPulse[key] := {from: 1.0, to: 0.0, start: NowMs(), dur: this.FxDuration(280), bounce: 0}
+        this.StartFxTimer()
+    }
+
+    FxSegPos(group, now) {
+        if this.fxSeg.Has(group)
+            return FxStepMotion(this.fxSeg[group], now).v
+        if group = "tabs" {
+            for i, title in SettingsTabs()
+                if title = this.tab
+                    return i - 1
+            return 0
+        }
+        if !this.HasOwnProp("layout") || !this.layout
+            return 0
+        for key, c in this.layout.controls {
+            if c.kind = "segment" && InStr(key, group ".") = 1 && c.selected
+                return Integer(StrSplit(key, ".")[2]) - 1
+        }
+        return 0
+    }
+
+    FxSegMove(group, toIdx) {
+        if !this.FxReady()
+            return
+        now := NowMs()
+        from := this.FxSegPos(group, now)
+        if Abs(from - toIdx) < 0.001
+            return
+        this.fxSeg[group] := {from: from, to: toIdx, start: now, dur: this.FxDuration(320),
+            bounce: this.FxMotionMode() = 1 ? 0 : Min(32, 8 + this.FxBounce() * 0.35)}
+        this.StartFxTimer()
+    }
+
+    FxToggleFlip(key, cur) {
+        if !this.FxReady()
+            return
+        now := NowMs()
+        from := this.fxKnob.Has(key) ? FxStepMotion(this.fxKnob[key], now).v : (cur ? 1.0 : 0.0)
+        to := cur ? 0.0 : 1.0
+        if Abs(from - to) < 0.001
+            return
+        this.fxKnob[key] := {from: from, to: to, start: now, dur: this.FxDuration(280),
+            bounce: this.FxMotionMode() = 1 ? 0 : Min(30, 10 + this.FxBounce() * 0.25)}
+        this.StartFxTimer()
+    }
+
+    FxThumbMove(key, toValue, duration := 170) {
+        if !this.FxReady() || !SettingRanges().Has(key) || !this.settings.HasOwnProp(key)
+            return
+        bounds := SettingRanges()[key], span := bounds[2] - bounds[1]
+        if span <= 0
+            return
+        now := NowMs()
+        from := this.fxThumb.Has(key) ? FxStepMotion(this.fxThumb[key], now).v
+            : (this.settings.%key% - bounds[1]) / span
+        to := Min(1.0, Max(0.0, (toValue - bounds[1]) / span))
+        if Abs(from - to) < 0.0001
+            return
+        this.fxThumb[key] := {from: from, to: to, start: now, dur: this.FxDuration(duration), bounce: 0}
+        this.StartFxTimer()
+    }
+
+    FxThumbGrab(key) {
+        if this.fxThumb.Has(key)
+            this.fxThumb.Delete(key)
+        if !this.FxReady() || !this.FxMorphOn()
+            return
+        now := NowMs()
+        from := this.fxGrab.Has(key) ? FxStepMotion(this.fxGrab[key], now).v : 0.0
+        this.fxGrab[key] := {from: from, to: 1.0, start: now, dur: this.FxDuration(90), bounce: 0}
+        if this.fxShape.Has(key) && IsObject(this.fxShape[key])
+            this.fxShape[key] := Max(1.0, FxStepMotion(this.fxShape[key], now).v)
+        else if !this.fxShape.Has(key)
+            this.fxShape[key] := 1.0
+        this.StartFxTimer()
+        this.Paint()
+    }
+
+    FxThumbRelease(key) {
+        if !this.fxShape.Has(key) && !this.fxGrab.Has(key)
+            return
+        if !this.FxReady() || !this.FxMorphOn() {
+            if this.fxShape.Has(key)
+                this.fxShape.Delete(key)
+            if this.fxGrab.Has(key)
+                this.fxGrab.Delete(key)
+            return
+        }
+        now := NowMs()
+        if this.fxShape.Has(key) {
+            from := IsObject(this.fxShape[key]) ? FxStepMotion(this.fxShape[key], now).v : this.fxShape[key]
+            this.fxShape[key] := {from: from, to: 0.0, start: now, dur: this.FxDuration(280),
+                bounce: this.FxMotionMode() = 1 ? 0 : Min(52, 10 + this.FxBounce())}
+        }
+        fromGrab := this.fxGrab.Has(key) ? FxStepMotion(this.fxGrab[key], now).v : 1.0
+        this.fxGrab[key] := {from: fromGrab, to: 0.0, start: now, dur: this.FxDuration(180),
+            bounce: this.FxMotionMode() = 1 ? 0 : Min(28, this.FxBounce())}
+        this.StartFxTimer()
+    }
+
+    StepFx(now := 0, *) {
+        Critical(100)
+        if !this.FxReady() {
+            this.ClearFx()
+            if this.visible
+                this.Paint()
+            return false
+        }
+        now := now ? now : NowMs()
+        live := false
+        if this.fxPress {
+            if FxStepMotion(this.fxPress, now).done
+                this.fxPress := 0
+            else
+                live := true
+        }
+        for prop in ["fxHover", "fxPulse", "fxGrab"] {
+            table := this.%prop%, done := []
+            for key, motion in table {
+                if FxStepMotion(motion, now).done
+                    done.Push(key)
+                else
+                    live := true
+            }
+            for _, key in done
+                table.Delete(key)
+        }
+        done := []
+        for key, motion in this.fxSeg {
+            if FxStepMotion(motion, now).done
+                done.Push(key)
+            else
+                live := true
+        }
+        for key, motion in this.fxKnob {
+            if FxStepMotion(motion, now).done
+                done.Push(key)
+            else
+                live := true
+        }
+        for _, key in done {
+            if this.fxSeg.Has(key)
+                this.fxSeg.Delete(key)
+            if this.fxKnob.Has(key)
+                this.fxKnob.Delete(key)
+        }
+        done := []
+        for key, motion in this.fxThumb {
+            if FxStepMotion(motion, now).done
+                done.Push(key)
+            else
+                live := true
+        }
+        for _, key in done
+            if this.fxThumb.Has(key)
+                this.fxThumb.Delete(key)
+        done := []
+        for key, motion in this.fxShape {
+            if IsObject(motion) {
+                if FxStepMotion(motion, now).done
+                    done.Push(key)
+                else
+                    live := true
+            }
+        }
+        for _, key in done
+            this.fxShape.Delete(key)
+        this.Paint()
+        if !live
+            SetTimer(this.fxTimer, 0)
+        return live
+    }
+
     Sync() {
         Critical(100)
+        this.SyncDockEdge()
         this.settings := CloneSettings(this.owner.settings)
         this.Paint()
+    }
+
+    FxSig(fx) {
+        sig := ""
+        for key, v in fx.seg
+            sig .= "|s" key "=" Round(v * 100)
+        for key, v in fx.knob
+            sig .= "|k" key "=" Round(v * 100)
+        for key, v in fx.thumb
+            sig .= "|t" key "=" Round(v * 200)
+        for key, v in fx.morph
+            sig .= "|m" key "=" Round(v * 100)
+        for key, v in fx.hover
+            sig .= "|h" key "=" Round(v * 100)
+        for key, v in fx.pulse
+            sig .= "|u" key "=" Round(v * 100)
+        for key, v in fx.grab
+            sig .= "|g" key "=" Round(v * 100)
+        if fx.pressKey != ""
+            sig .= "|p" fx.pressKey "=" Round(fx.press * 100)
+        return sig
+    }
+
+    BuildFx() {
+        fx := {seg: Map(), knob: Map(), thumb: Map(), morph: Map(), hover: Map(), pulse: Map(), grab: Map(), pressKey: "", press: 0.0}
+        now := NowMs(), morphOn := this.FxMorphOn()
+        for key, motion in this.fxSeg {
+            step := FxStepMotion(motion, now)
+            fx.seg[key] := step.v
+            if morphOn
+                fx.morph[key] := step.arc
+        }
+        for key, motion in this.fxKnob {
+            step := FxStepMotion(motion, now)
+            fx.knob[key] := step.v
+            if morphOn
+                fx.morph[key] := step.arc
+        }
+        for key, motion in this.fxThumb {
+            step := FxStepMotion(motion, now)
+            fx.thumb[key] := step.v
+            if morphOn
+                fx.morph[key] := step.arc
+        }
+        if morphOn {
+            for key, motion in this.fxShape
+                fx.morph[key] := IsObject(motion) ? FxStepMotion(motion, now).v : motion
+        }
+        for key, motion in this.fxHover
+            fx.hover[key] := FxStepMotion(motion, now).v
+        for key, motion in this.fxPulse
+            fx.pulse[key] := FxStepMotion(motion, now).v
+        for key, motion in this.fxGrab
+            fx.grab[key] := FxStepMotion(motion, now).v
+        if this.fxPress
+            fx.pressKey := this.fxPress.key, fx.press := FxStepMotion(this.fxPress, now).v
+        else if this.pressCaptureKey != "" {
+            fx.pressKey := this.pressCaptureKey
+            fx.press := this.pressInside ? 1.0 : 0.0
+        }
+        return fx
     }
 
     BuildFrame() {
@@ -1055,8 +1801,11 @@ class SettingsWindow {
         this.layout := BuildSettingsLayout(this.tab, this.settings, this.appData, this.scale)
         if this.tab = "Behavior"
             this.layout.controls["startup"].value := this.owner.IsStartupEnabled()
+        fx := this.BuildFx()
+        this.fxSigCache := this.FxSig(fx)
         return {layout: this.layout, hoverKey: this.hoverKey, status: this.status,
             editKey: this.editKey, editText: this.editText, editSelectAll: this.editSelectAll, caretOn: this.caretOn,
+            captureKey: this.captureKey, fx: fx, glassOpacity: this.settings.glassOpacity,
             icons: this.owner.allIcons, badge: this.badge, surfaceDepth: SurfaceDepthMode(this.settings)}
     }
 
@@ -1194,7 +1943,10 @@ class SettingsWindow {
         parsed := editing ? ParseAndClampSettingInput(key, this.editText) : {ok: false}
         current := parsed.ok ? parsed.value : this.settings.%key%
         bounds := SettingRanges()[key]
-        this.settings.%key% := Round(Min(bounds[2], Max(bounds[1], current + dir * SettingStepSize(key))), bounds[3])
+        next := Round(Min(bounds[2], Max(bounds[1], current + dir * SettingStepSize(key))), bounds[3])
+        this.FxThumbMove(key, next)
+        this.settings.%key% := next
+        this.TriggerPulse(key)
         if !editing
             return this.Apply(false, true)
         ; Preview without saving so Escape also restores linked thresholds.
@@ -1291,6 +2043,11 @@ class SettingsWindow {
             case "val": return this.StartEdit(c.targetKey)
             case "close": return this.Hide()
             case "tab":
+                for i, title in SettingsTabs()
+                    if title = c.label {
+                        this.FxSegMove("tabs", i - 1)
+                        break
+                    }
                 this.tab := c.label
                 return this.Paint()
             case "reset":
@@ -1301,6 +2058,7 @@ class SettingsWindow {
                     this.status := "Startup failed"
                     return this.Paint()
                 }
+                this.FxToggleFlip("startup", c.value)
                 return this.Apply()
             case "app":
                 name := this.appData.orderedAll[parts[2]].name
@@ -1308,6 +2066,7 @@ class SettingsWindow {
                     s.disabledApps[name] := true
                 else
                     s.disabledApps.Delete(name)
+                this.FxToggleFlip(key, c.value)
                 return this.Apply(true)
             case "up", "down":
                 order := this.appData.orderedAll.Clone()
@@ -1317,25 +2076,56 @@ class SettingsWindow {
                 for app in order
                     s.appOrder.Push(app.name)
                 return this.Apply(true)
+            case "codexCliRoute":
+                if c.value = "tangmao" && !CodexRouteKeyAvailable() {
+                    this.status := "Key missing"
+                    return this.Paint()
+                }
+                this.FxSegMove(parts[1], Integer(parts[2]) - 1)
+                s.codexCliRoute := c.value
+                return this.Apply()
             default:
                 key := parts[1]
+                if c.kind = "segment"
+                    this.FxSegMove(key, Integer(parts[2]) - 1)
+                else
+                    this.FxToggleFlip(key, c.value)
                 s.%key% := c.kind = "segment" ? c.value : !c.value
                 this.Apply()
         }
     }
 
+    SliderValueAt(c, x) {
+        t := Max(0, Min(1, (x / this.scale - c.x) / c.w))
+        return Round(c.lo + (c.hi - c.lo) * t, c.digits)
+    }
+
     Slide(x) {
         key := this.captureKey, c := this.layout.controls[key]
-        t := Max(0, Min(1, (x / this.scale - c.x) / c.w))
-        value := Round(c.lo + (c.hi - c.lo) * t, c.digits)
+        if this.fxThumb.Has(key)
+            this.fxThumb.Delete(key)
+        morphed := false
+        if this.fxShape.Has(key) && !IsObject(this.fxShape[key]) {
+            now := NowMs(), dx := this.HasOwnProp("grabX") ? Abs(x - this.grabX) : 0
+            dt := this.HasOwnProp("grabAt") ? Max(8, now - this.grabAt) : 16
+            nextMorph := 1.0 + Min(0.75, dx / 28.0 + (dx / dt) * 0.22)
+            morphed := Abs(nextMorph - this.fxShape[key]) > 0.02
+            this.fxShape[key] := nextMorph
+            this.grabX := x, this.grabAt := now
+        }
+        value := this.SliderValueAt(c, x)
         if value != this.settings.%key% {
             this.settings.%key% := value
             this.Apply(false, true)
-        }
+        } else if morphed
+            this.Paint()
     }
 
     EndCapture() {
+        key := this.captureKey
         this.captureKey := ""
+        if key != "" && key != "drag"
+            this.FxThumbRelease(key)
         if DllCall("GetCapture", "Ptr") = this.gui.Hwnd
             DllCall("ReleaseCapture")
         this.Flush()
@@ -1351,26 +2141,68 @@ class SettingsWindow {
             return
         Critical(100)
         if msg = 0x215 {
+            if this.pressCaptureKey != "" {
+                this.pressCaptureKey := "", this.pressInside := false
+                this.EndPress()
+                this.Paint()
+            }
             if this.captureKey != ""
                 this.EndCapture()
             return
         }
         if msg = 0x2A3 {
-            this.hoverKey := ""
-            this.Paint()
+            this.SetHover("")
             return
         }
         x := (lParam << 48) >> 48, y := (lParam << 32) >> 48
         if this.animMotion {
-            if msg = 0x200 && this.captureKey = ""
+            if msg = 0x200 && this.captureKey = "" && this.pressCaptureKey = ""
                 return
             this.MapUnfoldPoint(&x, &y)
         }
+        hit := SettingsHitTest(this.layout, x, y)
         if msg = 0x202 {
+            if this.pressCaptureKey != "" {
+                key := this.pressCaptureKey, inside := this.pressInside && hit = key
+                c := this.layout.controls.Get(key, 0)
+                this.pressCaptureKey := "", this.pressInside := false
+                if DllCall("GetCapture", "Ptr") = hwnd
+                    DllCall("ReleaseCapture")
+                this.EndPress()
+                if inside && c {
+                    this.TriggerPulse(key)
+                    this.Click(c)
+                } else
+                    this.Paint()
+                return 0
+            }
             if this.captureKey != "" {
-                if this.captureKey != "drag"
-                    this.Slide(x)
+                key := this.captureKey
+                if key != "drag" {
+                    if this.sliderDirect
+                        this.Slide(x)
+                    this.TriggerPulse(key)
+                }
+                this.sliderDirect := false
                 this.EndCapture()
+                this.Paint()
+            }
+            this.EndPress()
+            return 0
+        }
+        if this.pressCaptureKey != "" {
+            if msg = 0x200 {
+                if hit != this.hoverKey
+                    this.SetHover(hit)
+                inside := hit = this.pressCaptureKey
+                if inside != this.pressInside {
+                    this.pressInside := inside
+                    if inside
+                        this.BeginPress(this.pressCaptureKey)
+                    else
+                        this.EndPress()
+                    this.Paint()
+                }
             }
             return 0
         }
@@ -1385,29 +2217,51 @@ class SettingsWindow {
             return 0
         }
         if this.captureKey != "" {
-            this.Slide(x)
+            if msg = 0x200 {
+                if !this.sliderDirect && Abs(x - this.grabX) > 2 * this.scale
+                    this.sliderDirect := true
+                if this.sliderDirect
+                    this.Slide(x)
+            }
             return 0
         }
-        hit := SettingsHitTest(this.layout, x, y)
         if msg = 0x201 && this.editKey != "" && hit != "val." this.editKey
             this.CommitEdit()
         if msg = 0x200 {
             track := Buffer(16 + A_PtrSize, 0)
             NumPut("UInt", track.Size, "UInt", 2, "Ptr", hwnd, track)
             DllCall("TrackMouseEvent", "Ptr", track)
-            if hit != this.hoverKey {
-                this.hoverKey := hit
-                this.Paint()
-            }
-        } else if hit != "" {
+            if hit != this.hoverKey
+                this.SetHover(hit)
+        } else if msg = 0x201 && hit != "" {
             c := this.layout.controls[hit]
             if hit = "drag" || c.kind = "slider" {
-                this.captureKey := hit, this.grabX := x, this.grabY := y
+                this.captureKey := hit, this.grabX := x, this.grabY := y, this.grabAt := NowMs()
                 DllCall("SetCapture", "Ptr", hwnd)
-                if hit != "drag"
-                    this.Slide(x)
-            } else
+                if hit != "drag" {
+                    pos := (this.settings.%hit% - c.lo) / (c.hi - c.lo)
+                    knobX := c.x + 10 + pos * (c.w - 20)
+                    this.sliderDirect := Abs(x / this.scale - knobX) <= 13
+                    this.FxThumbGrab(hit)
+                    if this.sliderDirect {
+                        this.Slide(x)
+                    } else {
+                        value := this.SliderValueAt(c, x)
+                        this.FxThumbMove(hit, value, 110)
+                        if value != this.settings.%hit% {
+                            this.settings.%hit% := value
+                            this.Apply(false, true)
+                        }
+                    }
+                }
+            } else if c.kind = "value" {
                 this.Click(c)
+            } else {
+                this.pressCaptureKey := hit, this.pressInside := true
+                DllCall("SetCapture", "Ptr", hwnd)
+                this.BeginPress(hit)
+                this.Paint()
+            }
             return 0
         }
     }
@@ -1419,11 +2273,13 @@ class SettingsWindow {
             return this.HideImmediate()
         if this.closing
             return true
-        refresh := this.hoverKey != "" || this.editKey != "" || this.dirty
+        refresh := this.hoverKey != "" || this.editKey != "" || this.dirty || this.fxSigCache != ""
         this.visible := false
         this.hoverKey := ""
+        this.pressCaptureKey := "", this.pressInside := false, this.sliderDirect := false
         this.CommitEdit()
         this.EndCapture()
+        this.ClearFx()
         this.closing := true
         this.SetDockAnchor(false)
         if refresh || !this.uiCacheBmp
@@ -1436,11 +2292,13 @@ class SettingsWindow {
     HideImmediate() {
         SetTimer(this.glowTimer, 0)
         SetTimer(this.animTimer, 0)
+        this.ClearFx()
         this.ReleaseUiCache()
         this.visible := this.closing := false
         this.animMotion := this.animDockRect := this.animT := 0
         this.curRect := this.rect
         this.hoverKey := ""
+        this.pressCaptureKey := "", this.pressInside := false, this.sliderDirect := false
         this.CommitEdit()
         this.EndCapture()
         this.gui.Hide()
@@ -1468,6 +2326,98 @@ class SettingsWindow {
     }
 }
 
+RenderSettingsPreviews(outDir) {
+    DirCreate(outDir)
+    StartDockGdi()
+    png := Buffer(16)
+    if DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", png)
+        throw Error("Invalid PNG encoder")
+    scale := 1.5, apps := LoadApps(A_ScriptDir "\apps.ini")
+    icons := 0, badgeIcons := 0, iconMap := Map()
+    EmptyFx() => {seg: Map(), knob: Map(), thumb: Map(), morph: Map(), hover: Map(), pulse: Map(), grab: Map(), pressKey: "", press: 0.0}
+    PaintPreview(frame, g) {
+        Gp("GraphicsClear", "Ptr", g, "UInt", 0xFF090E16)
+        PaintSettingsGlass(frame, g)
+    }
+    SavePreview(name, frame) {
+        bmp := RenderToCachedBitmap(Round(620 * scale), Round(476 * scale), PaintPreview.Bind(frame))
+        try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\" name ".png", "Ptr", png, "Ptr", 0)
+        finally DisposeCachedBitmap(&bmp)
+        FileAppend("SETTINGS_PREVIEW " name "`n", "*")
+    }
+    try {
+        icons := LoadDockIcons(apps)
+        badgeIcons := LoadDockIcons([{icon: A_ScriptDir "\icons\ai-dock.png"}])
+        for i, app in apps
+            iconMap[app.name] := icons[i]
+        MakeFrame(tab, settings, appData, fx) => {layout: BuildSettingsLayout(tab, settings, appData, scale),
+            badge: badgeIcons[1], icons: iconMap, hoverKey: "", status: "Saved", surfaceDepth: settings.surfaceDepth,
+            glassOpacity: settings.glassOpacity, fx: fx}
+
+        liquid := DefaultSettings(), liquid.surfaceDepth := 0, liquid.glassOpacity := 55
+        appData := ResolveEffectiveApps(apps, liquid)
+        SavePreview("01-appearance-liquid-rest", MakeFrame("Appearance", liquid, appData, EmptyFx()))
+
+        interact := CloneSettings(liquid), interact.magRadius := 1.82
+        fx2 := EmptyFx()
+        fx2.hover["tab.Behavior"] := 0.90, fx2.hover["edge.3"] := 0.88
+        fx2.hover["magRadius"] := 1.0, fx2.grab["magRadius"] := 1.0, fx2.morph["magRadius"] := 1.62
+        fx2.knob["magEnabled"] := 0.56, fx2.morph["magEnabled"] := 0.72
+        fx2.pulse["edge.1"] := 0.85
+        frame2 := MakeFrame("Appearance", interact, ResolveEffectiveApps(apps, interact), fx2)
+        frame2.hoverKey := "magRadius", frame2.captureKey := "magRadius"
+        SavePreview("02-appearance-liquid-interact", frame2)
+
+        sculpted := CloneSettings(liquid), sculpted.surfaceDepth := 1, sculpted.glassOpacity := 88
+        fx3 := EmptyFx()
+        fx3.hover["reset"] := 1.0, fx3.hover["glassOpacity"] := 1.0
+        fx3.pressKey := "magEnabled", fx3.press := 1.0
+        frame3 := MakeFrame("Appearance", sculpted, ResolveEffectiveApps(apps, sculpted), fx3)
+        frame3.hoverKey := "reset"
+        SavePreview("03-appearance-sculpted-interact", frame3)
+
+        behavior := CloneSettings(liquid)
+        fx4 := EmptyFx()
+        fx4.hover["close"] := 1.0, fx4.pulse["controlMotion.3"] := 0.90
+        fx4.pressKey := "reset", fx4.press := 1.0
+        frame4 := MakeFrame("Behavior", behavior, ResolveEffectiveApps(apps, behavior), fx4)
+        frame4.hoverKey := "close", frame4.editKey := "expandMs", frame4.editText := "550"
+        frame4.editSelectAll := false, frame4.caretOn := true
+        SavePreview("04-behavior-edit-press", frame4)
+
+        appSettings := CloneSettings(liquid)
+        for i, app in apps
+            if i > 1
+                appSettings.disabledApps[app.name] := true
+        appData5 := ResolveEffectiveApps(apps, appSettings)
+        fx5 := EmptyFx()
+        fx5.hover["up.2"] := 1.0, fx5.pressKey := "down.3", fx5.press := 1.0
+        fx5.pulse["app.2"] := 0.75
+        frame5 := MakeFrame("Apps", appSettings, appData5, fx5)
+        frame5.hoverKey := "up.2"
+        SavePreview("05-apps-buttons-toggles", frame5)
+
+        routed := CloneSettings(liquid), routed.codexCliRoute := "tangmao"
+        fx6 := EmptyFx()
+        fx6.hover["codexCliRoute.2"] := 0.90
+        frame6 := MakeFrame("Behavior", routed, ResolveEffectiveApps(apps, routed), fx6)
+        frame6.hoverKey := "codexCliRoute.2"
+        SavePreview("06-behavior-route", frame6)
+
+        menuLayout := BuildContextMenuLayout(true, 1)
+        menuFrame := {layout: menuLayout, hoverKey: "refresh", surfaceDepth: 1, glassOpacity: 88}
+        menuBmp := RenderToCachedBitmap(menuLayout.w, menuLayout.h, PaintContextMenuGlass.Bind(menuFrame))
+        try Gp("SaveImageToFile", "Ptr", menuBmp, "WStr", outDir "\07-context-menu.png", "Ptr", png, "Ptr", 0)
+        finally DisposeCachedBitmap(&menuBmp)
+        FileAppend("SETTINGS_PREVIEW 07-context-menu`n", "*")
+    } finally {
+        if IsObject(icons)
+            DisposeDockIcons(icons)
+        if IsObject(badgeIcons)
+            DisposeDockIcons(badgeIcons)
+    }
+}
+
 TestSettingsAndUi(checks, apps, wa, process) {
     GdiCount() => DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     ; Reading status interrupts PaintSettingsGlass after scaling and before the tab controls.
@@ -1483,6 +2433,16 @@ TestSettingsAndUi(checks, apps, wa, process) {
             probe.scaled := NumGet(elements, 0, "Float") = 2.0 && NumGet(elements, 12, "Float") = 2.0
         } finally Gp("DeleteMatrix", "Ptr", matrix)
         return "Saved"
+    }
+
+    FxSampleFrame(layout, badge, icons, fx) {
+        return {layout: layout, badge: badge, icons: icons, hoverKey: "tab.Behavior",
+            status: "Saved", surfaceDepth: 0, fx: fx}
+    }
+
+    RichFxSampleFrame(layout, badge, icons) {
+        fx := {seg: Map(), knob: Map(), thumb: Map(), morph: Map(), hover: Map(), pulse: Map(), grab: Map(), pressKey: "", press: 0.0}
+        return {layout: layout, badge: badge, icons: icons, hoverKey: "", status: "Saved", surfaceDepth: 0, fx: fx}
     }
 
     for item in [["expandMs", " 550 MS ", 550], ["magRadius", "1.57x", 1.57], ["magLift", "12 px", 12],
@@ -1505,10 +2465,14 @@ TestSettingsAndUi(checks, apps, wa, process) {
     s := DefaultSettings("right")
     Check(checks, s.edge = "right" && s.magEnabled && s.magMaxScale = 1.44 && s.magLift = 13
         && s.magRadius = 1.65 && s.glassOpacity = 88 && !s.surfaceDepth && s.borderGlow = 65 && s.glowNeon = 65 && s.breathLevel = 1 && s.breathScale = 40 && s.hideDelayMs = 400
-        && s.expandMs = 420 && s.collapseMs = 280 && s.jellyBounce = 40
+        && s.expandMs = 420 && s.collapseMs = 280 && s.jellyBounce = 40 && s.controlMotion = 2 && s.controlMorph
         && s.popoverDelayMs = 180 && s.showTelemetryPill && s.showSecondIsland && s.quotaRefreshSec = 60
         && s.contextRefreshSec = 5 && s.showPaceTicks && s.warnTokensK = 150 && s.critTokensK = 250
         && s.warnPct = 50 && s.critPct = 75 && !s.appOrder.Length && !s.disabledApps.Count, "Settings defaults")
+    Check(checks, s.codexCliRoute = "openai" && NormalizeCodexRoute("TANGMAO") = "tangmao"
+        && NormalizeCodexRoute(" tangmao ") = "tangmao" && NormalizeCodexRoute("weird") = "openai"
+        && NormalizeCodexRoute("") = "openai" && CodexRouteLabel("tangmao") = "TANGMAO"
+        && CodexRouteLabel("openai") = "OpenAI" && SettingsCodexRoute({}) = "openai", "Codex route helpers")
     durs := ComputeAnimDurations({expandMs: 320, collapseMs: 190})
     Check(checks, durs.islandOpenMs = 240 && durs.islandCloseMs = 150 && durs.popOpenMs = 220
         && durs.popCloseMs = 140, "Legacy animation durations")
@@ -1531,19 +2495,27 @@ TestSettingsAndUi(checks, apps, wa, process) {
         s.disabledApps["gEmInI"] := true
         s.magEnabled := false
         s.expandMs := 510, s.collapseMs := 235, s.glowNeon := 80, s.breathScale := 65, s.borderGlow := 35, s.surfaceDepth := 1
-        SaveSettings(path, s)
+        s.controlMotion := 1, s.controlMorph := false
+        routed := CloneSettings(s), routed.codexCliRoute := "tangmao"
+        SaveSettings(path, routed)
         copy := LoadSettings(path)
         Check(checks, copy.edge = "right" && !copy.magEnabled && copy.magMaxScale = 1.44
             && copy.expandMs = 510 && copy.collapseMs = 235 && copy.glowNeon = 80 && copy.breathScale = 65 && copy.borderGlow = 35 && copy.surfaceDepth = 1
+            && copy.controlMotion = 1 && !copy.controlMorph && copy.codexCliRoute = "tangmao"
             && copy.appOrder[4] = "Gemini" && copy.disabledApps.Has("GEMINI"), "Settings round trip")
+        ini := FileRead(path)
+        Check(checks, RegExMatch(ini, "m)^\[Settings\]$") && RegExMatch(ini, "m)^codexCliRoute=tangmao$"),
+            "Route stored in the Settings section")
         copy.critTokensK := 1, copy.warnTokensK := 999, copy.warnPct := 90, copy.critPct := 30
         copy.magMaxScale := 2, copy.magLift := -5, copy.hideDelayMs := 0, copy.contextRefreshSec := 90
-        copy.expandMs := 50, copy.collapseMs := 1200, copy.breathScale := 150, copy.surfaceDepth := 9
+        copy.expandMs := 50, copy.collapseMs := 1200, copy.breathScale := 150, copy.surfaceDepth := 9, copy.controlMotion := 99
+        copy.codexCliRoute := "weird"
         SaveSettings(path, copy)
         copy := LoadSettings(path)
         Check(checks, copy.warnTokensK = 300 && copy.critTokensK = 325 && copy.warnPct = 80 && copy.critPct = 85
             && copy.expandMs = 150 && copy.collapseMs = 800 && copy.breathScale = 100 && copy.surfaceDepth = 1
-            && copy.magMaxScale = 1.65 && !copy.magLift && copy.hideDelayMs = 100 && copy.contextRefreshSec = 30,
+            && copy.magMaxScale = 1.65 && !copy.magLift && copy.hideDelayMs = 100 && copy.contextRefreshSec = 30
+            && copy.controlMotion = 2 && copy.codexCliRoute = "openai",
             "Settings clamp and replace")
         copy.surfaceDepth := -2
         SaveSettings(path, copy)
@@ -1680,6 +2652,16 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 && ComputeSettingsYieldTarget(edge, box, bounds, 1, 140, pop, true) = 148,
                 "Settings overlap, bulge and margin " edge)
         }
+        for size in [[1920, 1080], [1366, 768]] {
+            bounds := {l: 0, t: 0, r: size[1], b: size[2]}
+            box := {x: (size[1] - 620) // 2, y: (size[2] - 476) // 2, w: 620, h: 476}
+            pop := {x: box.x + 270, y: box.y - 20, w: 440, h: 500}
+            result := ComputeSettingsYieldOffset2D("top", box, bounds, 1, 0, pop, true)
+            Check(checks, !result.overlaps && result.dx < 0 && result.dy = 0
+                && !RectsOverlap(box.x + result.dx, box.y + result.dy, box.w, box.h, pop, 0)
+                && box.x + result.dx >= bounds.l + 10 && box.x + result.dx + box.w <= bounds.r - 10,
+                "Settings 2D tall popover clearance " size[1] "x" size[2])
+        }
         for scale in [1, 1.25, 1.5, 2] {
             for edge in ["top", "bottom", "left", "right"] {
                 anchor := ComputeDockedRect(edge, true, wa, scale, apps.Length)
@@ -1687,19 +2669,20 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 start := ComputeSettingsAnimatedRect(target, scale, 0, anchor)
                 over := ComputeSettingsAnimatedRect(target, scale, peak, anchor, edge)
                 rest := ComputeSettingsAnimatedRect(target, scale, 1, anchor)
-                gap := Round(26 * scale)
+                centered := target.x = wa.l + (wa.r - wa.l - target.w) // 2
+                    && target.y = wa.t + (wa.b - wa.t - target.h) // 2
                 switch edge {
                     case "top":
-                        aligned := start.y + start.h = anchor.y + anchor.h && target.y = anchor.y + anchor.h + gap
+                        aligned := start.y + start.h = anchor.y + anchor.h && centered
                             && over.y > target.y && over.h > target.h
                     case "bottom":
-                        aligned := start.y = anchor.y && target.y + target.h = anchor.y - gap
+                        aligned := start.y = anchor.y && centered
                             && over.y < target.y && over.h > target.h
                     case "left":
-                        aligned := start.x + start.w = anchor.x + anchor.w && target.x = anchor.x + anchor.w + gap
+                        aligned := start.x + start.w = anchor.x + anchor.w && centered
                             && over.x > target.x && over.w > target.w
                     case "right":
-                        aligned := start.x = anchor.x && target.x + target.w = anchor.x - gap
+                        aligned := start.x = anchor.x && centered
                             && over.x < target.x && over.w > target.w
                 }
                 side := edge = "left" || edge = "right"
@@ -1711,6 +2694,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
             }
             layout := BuildContextMenuLayout(true, scale)
             valid := layout.items.Length = 4 && layout.items[2].checked && !BuildContextMenuLayout(false, scale).items[2].checked
+                && layout.items[4].label = "Hide Dock" && layout.h = 162
             for i, key in ["settings", "pin", "refresh", "hide"] {
                 cy := [25, 69, 103, 137][i]
                 valid := valid && ContextMenuHitTest(layout, 103 * scale, cy * scale) = key
@@ -1737,7 +2721,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 "Menu flips, springs and settles scale=" scale)
         }
         clamped := ComputeSettingsTargetRect("right", {x: -1200, y: -100, w: 92, h: 92}, area, 1, 620, 476)
-        Check(checks, clamped.x = -1190 && clamped.y = -90, "Settings clamp on negative monitor coordinates")
+        Check(checks, clamped.x = -910 && clamped.y = 112, "Settings centers on negative monitor coordinates")
         source := {x: -1000, y: 2000}
         pulled := ComputeSettingsAnimatedRect(win.rect, win.scale, 0, source)
         plain := ComputeSettingsAnimatedRect(win.rect, win.scale, 0)
@@ -1817,7 +2801,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
         delta := GdiCount() - baseline
         Check(checks, delta = 0 && foreground = DllCall("GetForegroundWindow", "Ptr"), "Menu lifecycle preserves focus, GDI delta " delta)
         Check(checks, win.badge && win.handles.Length = 2, "Settings PNG and both window icons loaded")
-        for tab in SettingsTabs() {
+    for tab in SettingsTabs() {
             layout := BuildSettingsLayout(tab, s, data, owner.scale)
             frame := {layout: layout, badge: win.badge, icons: owner.allIcons, hoverKey: "close", status: "Saved"}
             frame.glowMs := 1800, frame.pointerLocal := {x: 150, y: 6}
@@ -1830,6 +2814,14 @@ TestSettingsAndUi(checks, apps, wa, process) {
                     && layout.controls["surfaceDepth.1"].w = 84 && layout.controls["glowNeon"].unit = "%"
                     && layout.controls["borderGlow"].unit = "%" && layout.controls["val.borderGlow"].label = "35%",
                     "Surface Depth and Neon Vividness fit eleven appearance rows")
+            } else if tab = "Behavior" {
+                Check(checks, layout.rows.Length = 11 && layout.rowStep = 36
+                    && layout.controls["controlMotion.1"].label = "Off" && layout.controls["controlMotion.2"].label = "Smooth"
+                    && layout.controls["controlMotion.3"].label = "Spring" && layout.controls["controlMorph"].kind = "toggle"
+                    && layout.controls["codexCliRoute.1"].label = "OpenAI" && layout.controls["codexCliRoute.2"].label = "TANGMAO"
+                    && layout.controls["codexCliRoute.1"].value = "openai" && layout.controls["codexCliRoute.1"].selected
+                    && !layout.controls["codexCliRoute.2"].selected,
+                    "Control motion and CLI route settings fit Behavior")
             }
             for key, c in layout.controls {
                 hit := SettingsHitTest(layout, (c.x + c.w / 2) * layout.scale, (c.y + c.h / 2) * layout.scale)
@@ -1871,6 +2863,110 @@ TestSettingsAndUi(checks, apps, wa, process) {
         finally {
             DisposeCachedBitmap(&sb0)
             DisposeCachedBitmap(&sb1)
+        }
+        fxA := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1000)
+        fxMid := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1090)
+        fxB := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1400)
+        Check(checks, !fxA.done && fxA.v = 0 && !fxMid.done && fxMid.v > 1 && fxB.done && fxB.v = 3,
+            "Fx motion endpoints and mid-spring")
+        fxPeak := 0.0
+        Loop 40
+            fxPeak := Max(fxPeak, FxStepMotion({from: 0, to: 1, start: 0, dur: 240, bounce: 100}, A_Index * 6).v)
+        Check(checks, fxPeak > 1.02 && fxPeak < 1.7, "Fx spring overshoot " Round(fxPeak, 2))
+        thumbMin := 1.0, thumbPeak := 0.0, thumbArc := 0.0
+        Loop 40 {
+            step := FxStepMotion({from: 0, to: 1, start: 0, dur: 240, bounce: 0}, A_Index * 6)
+            thumbMin := Min(thumbMin, step.v), thumbPeak := Max(thumbPeak, step.v), thumbArc := Max(thumbArc, step.arc)
+        }
+        Check(checks, thumbMin >= 0 && thumbPeak <= 1.0 && thumbArc > 0.99,
+            "Slider transition has no position overshoot and separate morph arc")
+        fxBase := fxBmp := fxCalm := fxSlide := fxKnob := fxSquash := fxMorph := fxTab := 0
+        fxKnobOpp := sLayout.controls["magEnabled"].value ? 0.0 : 1.0
+        try {
+            fxBase := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf0))
+            fxBmp := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map(), knob: Map(), thumb: Map(), pressKey: "", press: 0.0})))
+            fxCalm := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map("edge", 1.0), knob: Map(), thumb: Map(), pressKey: "", press: 0.0})))
+            fxSlide := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map("edge", 1.5), knob: Map(), thumb: Map(), pressKey: "", press: 0.0})))
+            fxKnob := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map(), knob: Map("magEnabled", fxKnobOpp), thumb: Map(), pressKey: "", press: 0.0})))
+            fxSquash := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map(), knob: Map(), thumb: Map(), pressKey: "magEnabled", press: 1.0})))
+            fxMorph := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map("edge", 1.0), knob: Map(), thumb: Map(), morph: Map("edge", 1.0), pressKey: "", press: 0.0})))
+            fxTab := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map("tabs", 1.0), knob: Map(), thumb: Map(), morph: Map("tabs", 1.0), pressKey: "", press: 0.0})))
+            Check(checks, TestPixelArgb(fxBmp, 420, 74) = TestPixelArgb(fxBase, 420, 74)
+                && TestPixelArgb(fxBmp, 575, 110) = TestPixelArgb(fxBase, 575, 110)
+                && TestPixelArgb(fxCalm, 420, 74) = TestPixelArgb(fxBase, 420, 74)
+                && TestPixelArgb(fxCalm, 441, 74) = TestPixelArgb(fxBase, 441, 74),
+                "Idle settings render matches settled fx")
+            Check(checks, TestPixelArgb(fxSlide, 420, 74) != TestPixelArgb(fxBase, 420, 74)
+                && TestPixelArgb(fxSlide, 470, 74) != TestPixelArgb(fxBase, 470, 74),
+                "Segment pill slides off its settled cell")
+            Check(checks, TestPixelArgb(fxKnob, 575, 110) != TestPixelArgb(fxBase, 575, 110)
+                && TestPixelArgb(fxKnob, 557, 110) != TestPixelArgb(fxBase, 557, 110),
+                "Toggle knob animates independently of the stored value")
+            Check(checks, TestPixelArgb(fxSquash, 547, 110) != TestPixelArgb(fxBase, 547, 110),
+                "Press feedback compresses the toggle")
+            morphDiff := false
+            for px in [411, 412, 413, 469, 470, 471]
+                for py in [64, 70, 74, 80, 84]
+                    if TestPixelArgb(fxMorph, px, py) != TestPixelArgb(fxCalm, px, py)
+                        morphDiff := true
+            Check(checks, morphDiff, "Segment thumb morphs without changing its travel")
+            Check(checks, TestPixelArgb(fxTab, 80, 100) != TestPixelArgb(fxBase, 80, 100)
+                && TestPixelArgb(fxTab, 80, 145) != TestPixelArgb(fxBase, 80, 145),
+                "Settings tabs use one animated vertical thumb")
+        } finally {
+            if fxBase
+                DisposeCachedBitmap(&fxBase)
+            if fxBmp
+                DisposeCachedBitmap(&fxBmp)
+            if fxCalm
+                DisposeCachedBitmap(&fxCalm)
+            if fxSlide
+                DisposeCachedBitmap(&fxSlide)
+            if fxKnob
+                DisposeCachedBitmap(&fxKnob)
+            if fxSquash
+                DisposeCachedBitmap(&fxSquash)
+            if fxMorph
+                DisposeCachedBitmap(&fxMorph)
+            if fxTab
+                DisposeCachedBitmap(&fxTab)
+        }
+        hoverRest := hoverTab := hoverSeg := linkedHover := linkedGrab := 0
+        try {
+            restRich := RichFxSampleFrame(sLayout, win.badge, owner.allIcons)
+            tabRich := RichFxSampleFrame(sLayout, win.badge, owner.allIcons)
+            tabRich.hoverKey := "tab.Behavior", tabRich.fx.hover["tab.Behavior"] := 1.0
+            segRich := RichFxSampleFrame(sLayout, win.badge, owner.allIcons)
+            segRich.hoverKey := "edge.4", segRich.fx.hover["edge.4"] := 1.0
+            linkRich := RichFxSampleFrame(sLayout, win.badge, owner.allIcons)
+            linkRich.hoverKey := "magRadius", linkRich.fx.hover["magRadius"] := 1.0
+            grabRich := RichFxSampleFrame(sLayout, win.badge, owner.allIcons)
+            grabRich.captureKey := "magRadius", grabRich.fx.grab["magRadius"] := 1.0
+            hoverRest := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(restRich))
+            hoverTab := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(tabRich))
+            hoverSeg := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(segRich))
+            linkedHover := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(linkRich))
+            linkedGrab := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(grabRich))
+            Check(checks, TestPixelArgb(hoverTab, 80, 145) != TestPixelArgb(hoverRest, 80, 145),
+                "Unselected tab hover paints an independent glass capsule")
+            Check(checks, TestPixelArgb(hoverSeg, 557, 74) != TestPixelArgb(hoverRest, 557, 74),
+                "Unselected segment hover paints its own glass capsule")
+            Check(checks, TestPixelArgb(linkedHover, 519, 218) != TestPixelArgb(hoverRest, 519, 218)
+                && TestPixelArgb(linkedGrab, 519, 218) != TestPixelArgb(hoverRest, 519, 218),
+                "Slider hover and grab illuminate the linked numeric well")
+        } finally {
+            for _, bmp in [hoverRest, hoverTab, hoverSeg, linkedHover, linkedGrab]
+                if bmp {
+                    temp := bmp
+                    DisposeCachedBitmap(&temp)
+                }
         }
         mRect := {x: 0, y: 0, w: 206, h: 162}
         mf0 := {layout: BuildContextMenuLayout(true, 1), hoverKey: "settings", surfaceDepth: 0}
@@ -2004,8 +3100,8 @@ TestSettingsAndUi(checks, apps, wa, process) {
             win.StepGlow()
         Check(checks, cached && win.uiCacheBmp = cached && !win.surface.lastBmp && GdiCount() = glowBefore,
             "Settings glow reuses UI cache and GDI handles")
-        initialRect := win.rect.Clone(), initialEdge := win.animEdge
-        win.animEdge := "top"
+        initialRect := win.rect.Clone(), initialEdge := win.animEdge, initialOwnerEdge := owner.edge
+        win.animEdge := "top", owner.edge := "top"
         win.baseRect := {x: 100, y: 100, w: win.rect.w, h: win.rect.h}
         owner.popDisplay := {fullRect: {x: 140, y: 60, w: 80, h: 100}}
         owner.popMotion := {to: 1}
@@ -2027,7 +3123,83 @@ TestSettingsAndUi(checks, apps, wa, process) {
         Loop 120
             win.UpdateYield(3872 + A_Index * 16)
         Check(checks, win.rect.y = 100 && win.uiCacheBmp = cached, "Settings restores baseline")
+        yieldWa := owner.wa, yieldScale := win.scale
+        yieldRect := win.rect.Clone(), yieldBase := win.baseRect.Clone()
+        win.scale := 1, owner.wa := {l: 0, t: 0, r: 1366, b: 768}
+        win.baseRect := {x: 373, y: 146, w: 620, h: 476}
+        win.rect := win.baseRect.Clone(), win.curRect := win.rect, win.lastYieldAt := 0
+        tallPop := {x: 643, y: 126, w: 440, h: 500}
+        owner.popDisplay := {fullRect: tallPop}, owner.popMotion := {to: 1}
+        owner.mag.active := true, owner.magLayout.maxBulge := 20
+        Loop 8
+            win.UpdateYield(8000 + A_Index * 16)
+        glideRect := win.rect.Clone()
+        Loop 112
+            win.UpdateYield(8000 + (A_Index + 8) * 16)
+        expected2D := ComputeSettingsYieldOffset2D("top", win.baseRect, owner.wa, 1, 20, tallPop, true)
+        Check(checks, glideRect.x < 373 && glideRect.x > win.rect.x && glideRect.y > 146 && glideRect.y < win.rect.y
+            && win.rect.x = 373 + expected2D.dx && win.rect.y = 146 + expected2D.dy
+            && win.rect.x < 373 && win.rect.y > 146 && !win.yieldState.active
+            && !win.yieldStateX.active && !win.yieldStateY.active && win.yieldState.pos = expected2D.dy
+            && !RectsOverlap(win.rect.x, win.rect.y, win.rect.w, win.rect.h, tallPop, 0)
+            && win.curRect = win.rect && win.uiCacheBmp = cached, "Settings glides on both axes around a tall popover")
+        owner.popMotion := owner.popDisplay := 0
+        owner.mag.active := false, owner.magLayout.maxBulge := 0
+        Loop 8
+            win.UpdateYield(10000 + A_Index * 16)
+        restoreRect := win.rect.Clone()
+        Loop 112
+            win.UpdateYield(10000 + (A_Index + 8) * 16)
+        Check(checks, restoreRect.x > 11 && restoreRect.x < 340 && restoreRect.y < 174 && restoreRect.y > 146
+            && win.rect.x = 373 && win.rect.y = 146 && !win.yieldState.active
+            && !win.yieldStateX.active && !win.yieldStateY.active && win.uiCacheBmp = cached,
+            "Settings restores both axes without negative-position snapping")
+        owner.popDisplay := {fullRect: tallPop}, owner.popMotion := {to: 1}
+        owner.mag.active := true, owner.magLayout.maxBulge := 20
+        Loop 120
+            win.UpdateYield(12000 + A_Index * 16)
+        win.userDragged := true
+        owner.popMotion := owner.popDisplay := 0
+        owner.mag.active := false, owner.magLayout.maxBulge := 0
+        heldRect := win.rect.Clone()
+        Check(checks, !win.UpdateYield(14000) && win.rect.x = heldRect.x && win.rect.y = heldRect.y
+            && win.rect.x != 373 && win.rect.y != 146 && win.curRect = win.rect,
+            "Settings preserves 2D placement after manual dragging")
+        win.userDragged := false, win.scale := yieldScale, owner.wa := yieldWa
+        win.rect := yieldRect, win.baseRect := yieldBase, win.curRect := win.rect, win.lastYieldAt := 0
+        win.yieldState := {pos: 0.0, vel: 0.0, active: false}
+        win.yieldStateX := {pos: 0.0, vel: 0.0, active: false}
+        win.yieldStateY := {pos: 0.0, vel: 0.0, active: false}
+        manualRect := win.rect.Clone()
+        win.userDragged := true, owner.edge := "right"
+        win.SyncDockEdge()
+        Check(checks, win.animEdge = "right" && win.rect.x = manualRect.x && win.rect.y = manualRect.y
+            && win.baseRect.x = manualRect.x && win.baseRect.y = manualRect.y,
+            "Dock edge change preserves manual Settings placement")
+        win.userDragged := false, owner.edge := "bottom"
+        win.SyncDockEdge()
+        expectedRect := ComputeSettingsTargetRect("bottom", win.animDockRect, owner.wa, win.scale, win.rect.w, win.rect.h)
+        Check(checks, win.animEdge = "bottom" && win.rect.x = owner.wa.l + (owner.wa.r - owner.wa.l - win.rect.w) // 2
+            && win.rect.y = owner.wa.t + (owner.wa.b - owner.wa.t - win.rect.h) // 2
+            && win.rect.x = expectedRect.x && win.rect.y = expectedRect.y
+            && win.baseRect.x = expectedRect.x && win.baseRect.y = expectedRect.y,
+            "Dock edge change keeps automatic Settings centered")
+        owner.edge := "right"
+        win.SyncDockEdge()
+        win.baseRect := {x: 500, y: 200, w: win.rect.w, h: win.rect.h}
+        win.rect := win.baseRect.Clone(), win.curRect := win.rect
+        owner.popDisplay := {fullRect: {x: 440, y: 220, w: 90, h: 100}}, owner.popMotion := {to: 1}
+        Loop 120
+            win.UpdateYield(6000 + A_Index * 16)
+        expected2D := ComputeSettingsYieldOffset2D("right", win.baseRect, owner.wa, win.scale, 0,
+            owner.popDisplay.fullRect, true)
+        Check(checks, win.animEdge = "right" && win.rect.x = 500 + expected2D.dx && win.rect.y = 200 + expected2D.dy
+            && (expected2D.dx || expected2D.dy) && !win.yieldState.active && win.yieldState.pos >= 0
+            && !RectsOverlap(win.rect.x, win.rect.y, win.rect.w, win.rect.h, owner.popDisplay.fullRect, 0),
+            "Popover avoidance uses 2D clearance on the new dock edge")
+        owner.popMotion := owner.popDisplay := 0
         win.curRect := win.rect := initialRect, win.baseRect := initialRect.Clone(), win.animEdge := initialEdge
+        owner.edge := initialOwnerEdge
         owner.settings.borderGlow := 0
         win.Sync()
         Check(checks, !win.uiCacheBmp && !win.surface.lastBmp && win.glowOnTick, "Settings glow disabled releases UI cache")
@@ -2049,9 +3221,89 @@ TestSettingsAndUi(checks, apps, wa, process) {
         win.layout := BuildSettingsLayout("Appearance", win.settings, ResolveEffectiveApps(apps, win.settings), win.scale)
         win.captureKey := "magMaxScale"
         win.Slide(507 * win.scale)
-        Check(checks, owner.settings.magMaxScale = 1.65 && win.dirty && !FileExist(path), "Live slider before save")
+        Check(checks, owner.settings.magMaxScale = 1.65 && win.dirty && !FileExist(path)
+            && !win.fxThumb.Has("magMaxScale"), "Live slider before save tracks directly")
         win.EndCapture()
         Check(checks, !win.dirty && LoadSettings(path).magMaxScale = 1.65, "Slider release flush")
+        fxWin := win.visible
+        win.visible := true
+        win.Click(win.layout.controls["surfaceDepth.1"])
+        Check(checks, !win.fxSeg.Has("surfaceDepth"), "No-op segment click arms no slide")
+        win.FxSegMove("surfaceDepth", 1)
+        win.FxSegMove("tabs", 1)
+        win.FxToggleFlip("magEnabled", true)
+        win.FxThumbMove("magRadius", 1.55)
+        win.BeginPress("reset"), win.EndPress()
+        Check(checks, win.fxSeg.Has("surfaceDepth") && win.fxSeg.Has("tabs") && win.fxKnob.Has("magEnabled")
+            && win.fxThumb.Has("magRadius") && !!win.fxPress && win.FxLive(), "Settings fx armed")
+        win.StepFx(NowMs() + 1500)
+        Check(checks, !win.FxLive() && !win.fxSeg.Has("surfaceDepth")
+            && !win.fxKnob.Has("magEnabled") && !win.fxThumb.Has("magRadius") && !win.fxPress,
+            "Settings fx settles and releases")
+        win.FxThumbMove("magRadius", 1.55)
+        win.captureKey := "magRadius"
+        win.FxThumbGrab("magRadius")
+        Check(checks, !win.fxThumb.Has("magRadius") && win.fxShape.Has("magRadius")
+            && !win.BuildFx().thumb.Has("magRadius"), "Slider grab cancels position animation")
+        fxSlider := win.layout.controls["magRadius"]
+        win.grabX := (fxSlider.x + fxSlider.w * 0.20) * win.scale, win.grabAt := NowMs() - 16
+        slideExpected := Round(fxSlider.lo + (fxSlider.hi - fxSlider.lo) * 0.50, fxSlider.digits)
+        win.Slide(win.grabX + fxSlider.w * 0.30 * win.scale)
+        Check(checks, win.settings.magRadius = slideExpected, "Fast slider drag preserves direct value mapping")
+        Check(checks, win.fxShape["magRadius"] > 1.5, "Slider velocity strengthens morph")
+        win.FxThumbRelease("magRadius"), win.captureKey := ""
+        win.StepFx(NowMs() + 1500)
+        Check(checks, !win.fxShape.Has("magRadius"), "Slider release settles shape only")
+        motionMode := owner.settings.controlMotion
+        win.FxSegMove("surfaceDepth", 1)
+        win.FxHoverTo("tab.Behavior", 1), win.TriggerPulse("reset"), win.FxThumbGrab("magRadius")
+        owner.settings.controlMotion := 0
+        win.StepFx(NowMs())
+        win.FxSegMove("surfaceDepth", 1), win.FxToggleFlip("magEnabled", true), win.FxThumbMove("magRadius", 1.6)
+        Check(checks, !win.FxLive() && !win.fxSeg.Count && !win.fxKnob.Count && !win.fxThumb.Count
+            && !win.fxHover.Count && !win.fxPulse.Count && !win.fxGrab.Count
+            && win.uiCacheSig == win.ComputeUiCacheSig(), "Control Motion Off disables animation and repaints")
+        owner.settings.controlMotion := motionMode
+        win.ClearFx()
+        win.visible := true, win.tab := "Appearance", win.hoverKey := ""
+        win.Sync()
+        win.SetHover("tab.Behavior")
+        hoverMotion := win.fxHover.Get("tab.Behavior", 0)
+        hoverMid := hoverMotion ? FxStepMotion(hoverMotion, hoverMotion.start + hoverMotion.dur * 0.45).v : 0
+        Check(checks, win.hoverKey = "tab.Behavior" && hoverMid > 0.05 && hoverMid < 0.95 && win.FxLive(),
+            "Hover arms a smooth 100 ms fade-in")
+        win.StepFx(NowMs() + 1500)
+        Check(checks, !win.fxHover.Count && !win.FxLive(), "Hover fade-in settles without residual animation")
+        win.SetHover("")
+        fadeMotion := win.fxHover.Get("tab.Behavior", 0)
+        Check(checks, fadeMotion && fadeMotion.to = 0 && fadeMotion.dur = win.FxDuration(170),
+            "Hover exit arms a smooth 170 ms fade-out")
+        win.StepFx(NowMs() + 1500)
+        Check(checks, !win.fxHover.Count && !win.FxLive(), "Hover fade-out returns to zero")
+        tabControl := win.layout.controls["tab.Behavior"]
+        tabPoint := Round((tabControl.x + tabControl.w / 2) * win.scale)
+            | (Round((tabControl.y + tabControl.h / 2) * win.scale) << 16)
+        win.Mouse(0, tabPoint, 0x201, win.gui.Hwnd)
+        Check(checks, win.pressCaptureKey = "tab.Behavior" && win.pressInside && win.tab = "Appearance" && !!win.fxPress,
+            "Press captures and sinks without activating early")
+        outsidePoint := Round(610 * win.scale) | (Round(460 * win.scale) << 16)
+        win.Mouse(0, outsidePoint, 0x200, win.gui.Hwnd)
+        Check(checks, !win.pressInside && win.tab = "Appearance", "Dragging outside releases the physical press")
+        win.Mouse(0, outsidePoint, 0x202, win.gui.Hwnd)
+        Check(checks, win.pressCaptureKey = "" && win.tab = "Appearance" && !win.fxPulse.Has("tab.Behavior"),
+            "Outside release cancels activation and confirmation pulse")
+        win.StepFx(NowMs() + 1500)
+        win.Mouse(0, tabPoint, 0x201, win.gui.Hwnd)
+        win.Mouse(0, tabPoint, 0x200, win.gui.Hwnd)
+        win.Mouse(0, tabPoint, 0x202, win.gui.Hwnd)
+        Check(checks, win.tab = "Behavior" && win.pressCaptureKey = "" && win.fxPulse.Has("tab.Behavior"),
+            "Inside release activates once and triggers a confirmation pulse")
+        win.StepFx(NowMs() + 1500)
+        win.tab := "Appearance", win.hoverKey := ""
+        win.ClearFx()
+        win.Sync()
+        win.ReleaseUiCache()
+        win.visible := fxWin
         ; Exercise the visible paint path on the hidden layered window.
         editBefore := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
         win.visible := true, win.tab := "Behavior"

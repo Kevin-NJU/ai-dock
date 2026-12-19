@@ -9,3 +9,7 @@ state.ini
 .DS_Store
 Thumbs.db
 .env
+_perf/
+previews/
+backups/
+undefined/

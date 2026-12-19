@@ -2,10 +2,13 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 
 const names = ['Codex', 'Antigravity', 'Qoder CN'];
+const tangmaoSection = 'Tangmao';
+const tangmaoUsageUrl = 'https://ai.1343263.xyz/v1/usage';
+const tangmaoKeyName = 'TANGMAO_API_KEY';
 const home = os.homedir();
 const pad = n => String(n).padStart(2, '0');
 const clock = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
@@ -40,8 +43,10 @@ function monthlyWindowMs(resetMs, now) {
     return windowMs;
 }
 
-function line(label, pct, time, now, value = pct + '%', suffix, windowMs = null) {
-    return { label, pct, time, value, reset: reset(time, pct, now, suffix), timePct: calcTimePct(time, windowMs, now) };
+function line(label, pct, time, now, value = pct + '%', suffix, windowMs = null,
+    source = '', group = '', window = '') {
+    return { label, pct, time, value, reset: reset(time, pct, now, suffix),
+        timePct: calcTimePct(time, windowMs, now), source, group, window };
 }
 
 function summary(header, lines, resetLine, headline) {
@@ -66,26 +71,27 @@ function parseCodex(data, now) {
         || fallback?.codex || Object.values(buckets)[0]
         || (fallback?.primary || fallback?.secondary ? fallback : Object.values(fallback || {})[0]);
     const lines = [];
-    for (const [key, label, defaultMins] of [['primary', '5h Window', 300], ['secondary', '7d Window', 10080]]) {
+    for (const [key, label, defaultMins, windowId] of [['primary', '5h Window', 300, '5h'], ['secondary', '7d Window', 10080, 'weekly']]) {
         const window = bucket?.[key];
         const windowMs = (Number.isFinite(window?.windowDurationMins) && window.windowDurationMins > 0
             ? window.windowDurationMins : defaultMins) * 60000;
         if (Number.isFinite(window?.usedPercent))
             lines.push(line(label, percent(100 - window.usedPercent), timestamp(window.resetsAt * 1000),
-                now, undefined, undefined, windowMs));
+                now, undefined, undefined, windowMs, 'codex', 'core', windowId));
     }
     return summary('Codex · ChatGPT Plus', lines, earliest(lines, now.getTime()) || lowest(lines));
 }
 
 function parseAntigravity(data, now) {
     const lines = [];
-    for (const [name, label] of [['Gemini Models', 'Gemini'], ['Claude and GPT models', 'Claude/GPT']]) {
+    for (const [name, label, groupId] of [['Gemini Models', 'Gemini', 'gemini'], ['Claude and GPT models', 'Claude/GPT', 'claude-gpt']]) {
         const group = data.command.data.groups.find(item => (item.name ?? item.label ?? item.title) === name);
         for (const [window, suffix, minutes] of [['5h', '5h', 300], ['weekly', 'Weekly', 10080]]) {
             const bucket = group?.buckets.find(item => item.window === window);
             if (Number.isFinite(bucket?.remaining_fraction))
                 lines.push(line(label + ' ' + suffix, percent(bucket.remaining_fraction * 100),
-                    timestamp(bucket.reset_time), now, undefined, undefined, minutes * 60000));
+                    timestamp(bucket.reset_time), now, undefined, undefined, minutes * 60000,
+                    'antigravity', groupId, window));
         }
     }
     const low = lowest(lines);
@@ -95,21 +101,22 @@ function parseAntigravity(data, now) {
 
 function parseQoder(usage, account, now) {
     const lines = [];
-    function add(label, pkg, total, expiry, suffix, windowMs = null) {
+    function add(label, pkg, total, expiry, suffix, windowMs = null, source = '', group = '') {
         if (!(total > 0) || !Number.isFinite(pkg?.remaining)) return;
         const entry = line(label, percent(pkg.remaining / total * 100), timestamp(expiry), now,
-            pkg.remaining + '/' + total, suffix, windowMs);
+            pkg.remaining + '/' + total, suffix, windowMs, source, group, 'single');
         lines.push(entry);
         return entry;
     }
     const expiry = usage.expiresAt;
     const expMs = timestamp(expiry);
-    const user = add('Primary', usage.userQuota, usage.userQuota?.total, expiry, 'Resets', monthlyWindowMs(expMs, now));
+    const user = add('Primary', usage.userQuota, usage.userQuota?.total, expiry, 'Resets', monthlyWindowMs(expMs, now),
+        'qoder.primary', 'primary');
     const org = usage.orgResourcePackage;
     if (org?.available) {
         const expiry = org.expiresAt ?? usage.expiresAt;
         const expMs = timestamp(expiry);
-        add('Org Shared', org, org.cap, expiry, 'Resets', monthlyWindowMs(expMs, now));
+        add('Org Shared', org, org.cap, expiry, 'Resets', monthlyWindowMs(expMs, now), 'qoder.org', 'org');
     }
     for (const pkg of usage.dedicatedResourcePackages || []) {
         if (pkg.available !== true) continue;
@@ -117,7 +124,9 @@ function parseQoder(usage, account, now) {
         const rawTitle = i18n?.['en-US'] || i18n?.['en'] || i18n?.['zh-CN'] || '';
         const cleanTitle = rawTitle === 'Qoder Bot 专属积分' ? 'Qoder Bot'
             : /[^\x00-\x7F]/.test(rawTitle) || !rawTitle ? 'Dedicated Pack' : rawTitle;
-        add(Array.from(cleanTitle).slice(0, 16).join(''), pkg, pkg.total, pkg.expiresAt, 'Exp');
+        const sourceId = pkg.id ?? pkg.packageId ?? pkg.resourcePackageId ?? pkg.name ?? cleanTitle;
+        add(Array.from(cleanTitle).slice(0, 16).join(''), pkg, pkg.total, pkg.expiresAt, 'Exp', null,
+            'qoder.dedicated.' + sourceId, 'dedicated.' + sourceId);
     }
     return summary('Qoder CN · ' + (account.subscriptionType || 'Teams'),
         lines, (user?.time != null ? user : earliest(lines)) || user || lowest(lines), user);
@@ -262,6 +271,44 @@ function qoder(signal, now) {
     } });
 }
 
+function readUserEnvValue(name) {
+    if (process.platform !== 'win32') return '';
+    try {
+        const result = spawnSync('reg.exe', ['query', 'HKCU\\Environment', '/v', name],
+            { windowsHide: true, encoding: 'utf8', timeout: 5000 });
+        if (result.status !== 0 || !result.stdout) return '';
+        for (const line of result.stdout.split(/\r?\n/)) {
+            const field = /^\s*\S+\s+REG_(?:EXPAND_)?SZ\s+(.*)$/i.exec(line);
+            if (field) return field[1].trim();
+        }
+    } catch {}
+    return '';
+}
+
+function parseTangmao(data) {
+    const balance = Number(data?.balance ?? data?.remaining);
+    if (!Number.isFinite(balance)) return null;
+    const unit = /^[A-Z]{3}$/.test(String(data?.unit ?? '')) ? String(data.unit) : 'USD';
+    return { balance, unit };
+}
+
+async function tangmao(signal) {
+    const key = readUserEnvValue(tangmaoKeyName);
+    if (!key) return null;
+    const response = await fetch(tangmaoUsageUrl, { headers: { Authorization: 'Bearer ' + key }, signal });
+    if (!response.ok) return null;
+    return parseTangmao(await response.json());
+}
+
+function tangmaoEntry(result, previous, updatedAt) {
+    const known = previous && Number.isFinite(Number(previous.balance)) && previous.balance !== '';
+    if (!result) {
+        return known ? { ...previous, ok: 0, stale: 1 }
+            : { ok: 0, stale: 0, balance: '', unit: 'USD', updated_at: updatedAt };
+    }
+    return { ok: 1, stale: 0, balance: String(result.balance), unit: result.unit, updated_at: updatedAt };
+}
+
 function readCache(contents) {
     const sections = new Map();
     let entries;
@@ -272,7 +319,7 @@ function readCache(contents) {
             entries = {};
             sections.set(section[1], entries);
         } else {
-            const field = /^(ok|stale|pct|short|reset|header|updated_at|codex_exe|line_count|line[1-9]\d*)=(.*)$/.exec(row);
+            const field = /^(ok|stale|pct|short|reset|header|updated_at|codex_exe|balance|unit|line_count|line[1-9]\d*)=(.*)$/.exec(row);
             if (entries && field) entries[field[1]] = field[2];
         }
     }
@@ -285,18 +332,24 @@ function cacheEntry(result, previous, updatedAt) {
     const { pct, short, reset, header, lines } = result;
     const entries = { ok: 1, stale: 0, pct, short, reset, header, updated_at: updatedAt, line_count: lines.length };
     lines.forEach((entry, index) => {
-        entries['line' + (index + 1)] = [entry.label, entry.pct, entry.value, entry.reset, entry.timePct ?? -1]
+        entries['line' + (index + 1)] = [entry.label, entry.pct, entry.value, entry.reset, entry.timePct ?? -1,
+            entry.source ?? '', entry.group ?? '', entry.window ?? '']
             .map(value => String(value).replace(/[|\r\n]/g, ' ')).join('|');
     });
     return entries;
 }
 
-function serialize(entries, updatedAt, codexExe = '') {
+function serialize(entries, updatedAt, codexExe = '', tangmao = null) {
     const meta = '[Meta]\nupdated_at=' + updatedAt
         + (codexExe ? '\ncodex_exe=' + String(codexExe).replace(/[\r\n]/g, ' ') : '');
-    return [meta, ...names.map((name, index) =>
+    const sections = [meta, ...names.map((name, index) =>
         ['[' + name + ']', ...Object.entries(entries[index]).map(([key, value]) =>
-            key + '=' + String(value).replace(/[\r\n]/g, ' '))].join('\n'))].join('\n\n') + '\n';
+            key + '=' + String(value).replace(/[\r\n]/g, ' '))].join('\n'))];
+    if (tangmao) {
+        sections.push(['[' + tangmaoSection + ']', ...Object.entries(tangmao).map(([key, value]) =>
+            key + '=' + String(value).replace(/[\r\n]/g, ' '))].join('\n'));
+    }
+    return sections.join('\n\n') + '\n';
 }
 
 async function collect(output) {
@@ -307,14 +360,15 @@ async function collect(output) {
     const now = new Date();
     const meta = { codexExe: previous.get('Meta')?.codex_exe || '' };
     const results = await Promise.allSettled([signal => codex(signal, now, meta),
-        signal => antigravity(signal, now), signal => qoder(signal, now)]
+        signal => antigravity(signal, now), signal => qoder(signal, now), signal => tangmao(signal)]
         .map(provider => provider(AbortSignal.timeout(20000))));
     const updatedAt = clock(new Date());
-    const entries = results.map((result, index) =>
-        cacheEntry(result.value, previous.get(names[index]), updatedAt));
+    const entries = names.map((name, index) =>
+        cacheEntry(results[index].value, previous.get(name), updatedAt));
+    const wallet = tangmaoEntry(results[names.length].value, previous.get(tangmaoSection), updatedAt);
     const temp = output + '.' + randomUUID() + '.tmp';
     try {
-        fs.writeFileSync(temp, serialize(entries, updatedAt, meta.codexExe), { encoding: 'utf8', flag: 'wx' });
+        fs.writeFileSync(temp, serialize(entries, updatedAt, meta.codexExe, wallet), { encoding: 'utf8', flag: 'wx' });
         fs.renameSync(temp, output);
     } finally {
         fs.rmSync(temp, { force: true });
@@ -372,11 +426,24 @@ function selftest() {
     const sections = readCache(ini);
     assert.deepEqual([...sections.keys()], ['Meta', ...names]);
     assert.equal(sections.get('Meta').codex_exe, 'C:\\codex.exe');
-    assert.equal(sections.get('Codex').line1, '5h Window|90|90%|Resets 13:05|77');
+    assert.equal(sections.get('Codex').line1, '5h Window|90|90%|Resets 13:05|77|codex|core|5h');
     assert.equal(sections.get('Qoder CN').line_count, '3');
     assert.deepEqual(cacheEntry(null, sections.get('Codex'), '10:05'), { ...sections.get('Codex'), stale: 1 });
     assert.equal(cacheEntry(null, null, '10:05').ok, 0);
     assert.equal(reset(null, 0, now), 'TBD');
+    assert.deepEqual(parseTangmao({ balance: 281.99982021, unit: 'USD', remaining: 12 }),
+        { balance: 281.99982021, unit: 'USD' });
+    assert.equal(parseTangmao({ balance: 'nope' }), null);
+    assert.equal(parseTangmao(null), null);
+    const wallet = tangmaoEntry(parseTangmao({ balance: 12.5 }), null, '10:00');
+    assert.deepEqual(wallet, { ok: 1, stale: 0, balance: '12.5', unit: 'USD', updated_at: '10:00' });
+    assert.deepEqual(tangmaoEntry(null, wallet, '10:05'), { ...wallet, ok: 0, stale: 1 });
+    assert.deepEqual(tangmaoEntry(null, null, '10:05'), { ok: 0, stale: 0, balance: '', unit: 'USD', updated_at: '10:05' });
+    const walletIni = serialize([c, a, q].map(entry => cacheEntry(entry, null, '10:00')), '10:00', 'C:\\codex.exe', wallet);
+    const walletSections = readCache(walletIni);
+    assert.deepEqual([...walletSections.keys()], ['Meta', ...names, tangmaoSection]);
+    assert.equal(walletSections.get(tangmaoSection).balance, '12.5');
+    assert.equal(walletSections.get(tangmaoSection).ok, '1');
     console.log('PASS quota collector selftest');
 }
 
