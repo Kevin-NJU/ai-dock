@@ -470,7 +470,7 @@ PaceInfo(pct, timePct) {
     return {text: "Fast", color: 0xFFFBBF24}
 }
 
-ComputePopoverRect(edge, dockRect, cardRect, wa, scale, lineCount, popW := 316, popH := 0) {
+ComputePopoverRect(edge, dockRect, cardRect, wa, scale, lineCount, popW := 316, popH := 0, avoid := 0) {
     S(px) => Round(px * scale)
     if popH = 0
         popH := 38 + 28
@@ -484,8 +484,25 @@ ComputePopoverRect(edge, dockRect, cardRect, wa, scale, lineCount, popW := 316, 
         case "top": y := dockRect.y + dockRect.h + gap
         case "bottom": y := dockRect.y - gap - h
     }
-    return {x: Max(wa.l + margin, Min(x, wa.r - margin - w)),
-        y: Max(wa.t + margin, Min(y, wa.b - margin - h)), w: w, h: h}
+    x := Max(wa.l + margin, Min(x, wa.r - margin - w))
+    y := Max(wa.t + margin, Min(y, wa.b - margin - h))
+    ; A window the user is working in wins the space, so the popover moves to the nearest free side.
+    if avoid && avoid.w > 0 && avoid.h > 0
+        && x < avoid.x + avoid.w && x + w > avoid.x && y < avoid.y + avoid.h && y + h > avoid.y {
+        best := 0, bestCost := 1.0e18
+        for candidate in [[avoid.x + avoid.w + gap, y], [avoid.x - gap - w, y],
+            [x, avoid.y + avoid.h + gap], [x, avoid.y - gap - h]] {
+            cx := candidate[1], cy := candidate[2]
+            if cx < wa.l + margin || cx + w > wa.r - margin || cy < wa.t + margin || cy + h > wa.b - margin
+                continue
+            cost := Abs(cx - x) + Abs(cy - y)
+            if cost < bestCost
+                best := {x: cx, y: cy}, bestCost := cost
+        }
+        if best
+            return {x: best.x, y: best.y, w: w, h: h}
+    }
+    return {x: x, y: y, w: w, h: h}
 }
 
 ComputePopoverAnimatedRect(edge, fullRect, scale, t) {
@@ -6172,12 +6189,20 @@ class AIDock {
         return key "|" RectKey(this.winRect) "|" this.fullRect.w "|" this.fullRect.h
     }
 
+    SettingsAvoidRect() {
+        if !this.HasOwnProp("settingsWin")
+            return 0
+        win := this.settingsWin
+        return win && win.visible && win.HasOwnProp("rect") ? win.rect : 0
+    }
+
     BuildPopoverSnapshot(hover) {
+        avoid := this.SettingsAvoidRect()
         if hover = -3 {
             mem := this.memoryCache, r := this.memIslandRect
             card := {x: 0, y: 0, w: r.w, h: r.h}
             popHeight := (MemoryHasDispatch(mem) ? 196 : 174) + (mem.HasOwnProp("coach") && mem.coach.ok ? 116 : 0)
-            rect := ComputePopoverRect(this.edge, r, card, this.wa, this.scale, 0, 316, popHeight)
+            rect := ComputePopoverRect(this.edge, r, card, this.wa, this.scale, 0, 316, popHeight, avoid)
             return {hover: hover, edge: this.edge, fullRect: rect, scale: this.scale, quota: 0, name: "Memory Hub",
                 activeStatus: MemoryStatusState(mem).key, contentKey: "memory|" this.memCacheMtime, memoryDetail: mem}
         }
@@ -6188,7 +6213,7 @@ class AIDock {
             lines := q && q.ok ? Min(2, q.lines.Length) : 0
             r := this.islandRect
             card := {x: 0, y: 0, w: r.w, h: r.h}
-            rect := ComputePopoverRect(this.edge, r, card, this.wa, this.scale, lines, 316, 148 + lines * 50)
+            rect := ComputePopoverRect(this.edge, r, card, this.wa, this.scale, lines, 316, 148 + lines * 50, avoid)
             return {hover: hover, edge: this.edge, fullRect: rect, scale: this.scale, quota: q,
                 name: frame.name, activeStatus: "active", contentKey: frame.key, contextDetail: frame.context}
         }
@@ -6225,7 +6250,7 @@ class AIDock {
             sx := r.w / this.fullRect.w, sy := r.h / this.fullRect.h
             card := {x: Round(card.x * sx), y: Round(card.y * sy), w: Round(card.w * sx), h: Round(card.h * sy)}
         }
-        rect := ComputePopoverRect(this.edge, r, card, this.wa, this.scale, lineCount, popW, popH)
+        rect := ComputePopoverRect(this.edge, r, card, this.wa, this.scale, lineCount, popW, popH, avoid)
         contentKey := hasQuota ? "quota|" QuotaContentSignature(q) : activeStatus
         if routeUi
             contentKey .= "|" TangmaoSignature(tangmao)

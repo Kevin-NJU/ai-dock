@@ -325,6 +325,14 @@ TestDockGlass(checks, apps) {
         Check(checks, rect.x = (upper ? 10 : wa.r - 174) && rect.y = (upper ? 10 : wa.b - 50)
             && rect.w = 164 && rect.h = 40, "compact popover clamp " edge)
     }
+    dock2 := ComputeDockedRect("top", true, wa, 1, apps.Length)
+    card2 := DockCardRect(dock2.vertical, 1, 1)
+    free := ComputePopoverRect("top", dock2, card2, wa, 1, 2, 316, 66)
+    avoid := {x: free.x - 20, y: free.y - 10, w: free.w + 40, h: free.h + 20}
+    moved := ComputePopoverRect("top", dock2, card2, wa, 1, 2, 316, 66, avoid)
+    Check(checks, (moved.x >= avoid.x + avoid.w || moved.x + moved.w <= avoid.x
+            || moved.y >= avoid.y + avoid.h || moved.y + moved.h <= avoid.y)
+        && moved.w = 316 && moved.h = 66, "popover steps aside for an open window")
     start := 1000
     opening := {from: 0, to: 1, start: start}
     step := StepPopoverMotion(opening, start + 88)
