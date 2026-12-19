@@ -3108,7 +3108,7 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
     key := Round(r / 2) * 2 "|" Round(width) "|" Round(scale * 64) / 64
         . "|" Round(start * 2) / 2 "|" Round(sweep * 2) / 2 "|" Round(progress * 32) / 32
         . "|" DeckTubeColorKey(color) "|" Round(opacity * 32) / 32 "|" Round(lx * 32) / 32 "|" Round(ly * 32) / 32
-        . "|" Round(ms / 33) "|" Round(behind * 16) / 16 "|" Round(gap * 2) / 2
+        . "|" Round(behind * 16) / 16 "|" Round(gap * 2) / 2
         . "|" Round(tick * 64) / 64 "|" Round(strength * 8) / 8 "|" Round(wall * 4) / 4
     if cache.Has(key)
         return cache[key]
@@ -4018,9 +4018,9 @@ RunDeckLiquidChecks(checks) {
             "R8 liquid cross section is brightest at the center")
         context.nowMs := 3100
         second := RenderToCachedBitmap(320, 320, Draw.Bind(0.7))
-        Check(checks, AlphaAt(first, -63) > AlphaAt(second, -63) + 5
-            && AlphaAt(second, 9) > AlphaAt(first, 9) + 5 && AlphaAt(first, 60) = AlphaAt(second, 60),
-            "R8 liquid glint travels within the filled arc")
+        Check(checks, AlphaAt(first, -63) = AlphaAt(second, -63)
+            && AlphaAt(second, 9) = AlphaAt(first, 9) && AlphaAt(first, 60) = AlphaAt(second, 60),
+            "R8 liquid no longer moves with the clock")
     } finally {
         DisposeCachedBitmap(&first)
         DisposeCachedBitmap(&second)

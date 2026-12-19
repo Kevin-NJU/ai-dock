@@ -97,7 +97,6 @@ extern "C" __declspec(dllexport) void RenderTube(uint32_t* dst,int n,double r,do
     V mark=rail.point(tick*span), tangent=rail.tangent(tick*span);
     V normal={tangent.y,-tangent.x};
     V light={-lx,-ly*dir}; light=light*(1/std::max(.01,light.len()));
-    const double glint=pad+(end-pad)*(.5-.29*cos(tau*ms/6200));
     const double tint[]={double(color&255),double(color>>8&255),double(color>>16&255)};
     for(int y=0;y<n;y++)for(int x=0;x<n;x++){
         V p={x+.5-n*.5,(y+.5-n*.5)*dir};
@@ -138,17 +137,15 @@ extern "C" __declspec(dllexport) void RenderTube(uint32_t* dst,int n,double r,do
         double gleam=lobe(.87*depth+.49*nl);
         double tip=span>=tau-.001 && progress>=.99999?0:sat((p-fluid.right).len()/inner);
         double bead=(1-tip*tip)*.38;
-        double moving=end-pad>.38?.58*sq(sat(1-sq((t-glint)/((end-pad)*.17)))):0;
         double liquid=.20+.69*depth*depth+.07*gleam+bead*.20;
         double alpha=glass+(1-glass)*fill*liquid;
-        alpha+=(1-alpha)*moving*fill;
         double A=255*sat(alpha*cover*opacity*(1-.10*behind));
         double metal=255*sleeve*opacity;
         unsigned out=unsigned(A*(1-sleeve)+metal+.5)<<24;
         for(int k=0;k<3;k++){
             double wall=(85-8*k)+122*reflection+89*bounce+77*edge+18*nd;
             double base=tint[k]*(.68+.31*depth+.24*nl);
-            double shine=sat(.38*gleam*gleam+.16*reflection+bead+.32*moving);
+            double shine=sat(.38*gleam*gleam+.16*reflection+bead);
             double c=base+(255-base)*shine;
             double value=wall+(c-wall)*fill*sat(.66+.55*depth);
             out|=unsigned(sat(value/255)*A*(1-sleeve)+metal*sat(silver*(1-.04*k))+.5)<<(8*k);
