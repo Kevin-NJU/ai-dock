@@ -490,6 +490,11 @@ PaintQuotaDeckArcs(frame, g, item, opacity) {
     }
 }
 
+QuotaRowTag(row) {
+    window := row.HasOwnProp("window") ? row.window : ""
+    return window = "5h" ? "5H" : window = "weekly" ? "WEEK" : StrUpper(SubStr(TelemetryUiText(row.label), 1, 4))
+}
+
 PaintQuotaDeckReadout(g, item, frontAlpha) {
     layer := item.layer, cx := item.cx, cy := item.cy
     ; The type is sized from the ring's final radius, so it does not grow while it fades in.
@@ -510,7 +515,7 @@ PaintQuotaDeckReadout(g, item, frontAlpha) {
     for i, row in layer.rows {
         x := i = 1 ? -0.305 : 0.305, pct := Round(row.pct) "%"
         window := row.HasOwnProp("window") ? row.window : ""
-        tag := window = "5h" ? "5H" : window = "weekly" ? "WEEK" : StrUpper(SubStr(TelemetryUiText(row.label), 1, 4))
+        tag := QuotaRowTag(row)
         TextLine(tag, x, -0.166, 0.57, 0.18, 0.124, QuotaDeckLayerColor(layer, i), 1)
         TextLine(pct, x, 0.065, 0.61, 0.28, StrLen(pct) > 3 ? 0.187 : 0.222, 0xFFFFFFFF, 1)
         value := TelemetryUiText(row.value), reset := RegExReplace(TelemetryUiText(row.reset), "i)^Resets? +")

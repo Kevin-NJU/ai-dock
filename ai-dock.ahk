@@ -440,7 +440,7 @@ QuotaHeaderText(frame, q) {
         prefix := frame.name
     if NormalizeCodexRoute(frame.route) = "tangmao"
         return prefix " " Chr(0xB7) " TANGMAO"
-    return prefix " " Chr(0xB7) " OpenAI" (plan != "" ? " - " plan : "")
+    return prefix " " Chr(0xB7) " OpenAI" (plan != "" ? " " Chr(0xB7) " " plan : "")
 }
 
 
@@ -2732,8 +2732,10 @@ PaintQuotaSideExtras(frame, g, layout) {
     if frame.HasOwnProp("tangmao") && IsObject(frame.tangmao) {
         w := S(92), h := S(34)
         x := Max(area.x + S(2), slot.right - w), y := slot.cy - h / 2
-        layout.extrasRect := {x: x, y: y, w: w, h: h}
+        layout.extrasRect := {x: x, y: y, w: w, h: h + S(13)}
         PaintBalancePill(g, x, y, w, h, frame.tangmao)
+        ; The wallet belongs to the cloud route, not to the tab that happens to be open.
+        GlassText(g, "TANGMAO", x, y + h + S(1), w, S(13), S(10), 0, ScaleArgbAlpha(0xFFCBD5E1, 1.0), 1)
     }
 }
 
@@ -2763,7 +2765,7 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
     ; that is still gliding cannot drag the text along with it.
     anchorX := item.restCx
     anchorY := item.restCy
-    labelText := TelemetryUiText(row.label), valueText := TelemetryUiText(row.value)
+    labelText := QuotaRowTag(row), valueText := TelemetryUiText(row.value)
     resetText := TelemetryUiText(row.reset)
     labelH := S(16), valueH := S(22), resetH := S(15), boxH := labelH + valueH + resetH
     gap := S(4)
