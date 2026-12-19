@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  node:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node memory-hub/test.mjs
+      - run: node memory-hub/bridge/test.mjs
+      - run: node codex-cli.mjs --route-selftest
+      - run: node quota-collector.cjs --selftest
+      - run: node context-collector.cjs --selftest
+
+  autohotkey:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - shell: pwsh
+        run: choco install autohotkey -y --no-progress
+      - shell: pwsh
+        run: |
+          $ahk = "C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe"
+          if (-not (Test-Path $ahk)) {
+            $ahk = (Get-ChildItem "C:\Program Files\AutoHotkey" -Recurse -Filter "AutoHotkey64.exe" | Select-Object -First 1).FullName
+          }
+          if (-not $ahk) { throw "AutoHotkey64.exe not found" }
+          & $ahk (Join-Path $PWD "ai-dock.ahk") --selftest
+          if ($LASTEXITCODE -ne 0) { throw "self-test failed with exit code $LASTEXITCODE" }
