@@ -20,10 +20,6 @@ ROUTE_ROW_PX := 50
 ROUTE_TRACK_PAD_PX := 4
 ROUTE_TRACK_GAP_PX := 6
 TANGMAO_USD_PER_RMB := 10.0
-; The deck used to tilt 26 degrees of yaw and 15 degrees of pitch, which squeezed the centre icon to
-; this fraction of its flat size. The rings no longer tilt, so a multi-layer deck keeps the factor
-; or the icon would silently grow by about 15 percent.
-DECK_FLAT_ICON_SCALE := 0.8681683818352179
 OnError(HandleDockError)
 EnablePerMonitorDpi()
 
@@ -3128,12 +3124,9 @@ QuotaDeckIconGeometry(frame, item) {
     arcR := Round(reference * scale) * (0.84 + 0.16 * item.appear) - Round(8.5 * scale)
     stroke := DeckStroke(0, scale)
     inner := arcR - DeckTubeWidth(stroke, scale) / 2 - 0.45 * scale
-    ; Fit an upright square inside the shortest projected inner radius. A multi-layer deck keeps the
-    ; squeeze the removed tilt used to apply, so the icon stays the size it has always been drawn at.
+    ; Fit an upright square inside the shortest projected inner radius.
     projection := 0.5 * (Sqrt((xf.m11 + xf.m22) ** 2 + (xf.m12 - xf.m21) ** 2)
         - Sqrt((xf.m11 - xf.m22) ** 2 + (xf.m12 + xf.m21) ** 2))
-    if frame.deck.layers.Length > 1
-        projection *= DECK_FLAT_ICON_SCALE
     size := 0.59 * Max(0.0, inner * projection) * Sqrt(2.0)
     return size > 0 ? {cx: item.cx, cy: item.cy, size: size, opacity: opacity, hasIcon: hasIcon} : 0
 }

@@ -772,8 +772,8 @@ TestQuotaDeck(checks) {
     Check(checks, aligned, "One flat disc per source shares the horizontal centerline with the icon inside the first ring")
     iconInner := 60 - Round(8.5) - DeckTubeWidth(DeckStroke(0, 1), 1) / 2 - 0.45
     iconMark := QuotaDeckIconGeometry(restFrame, first)
-    Check(checks, iconMark && Abs(iconMark.size - 0.59 * iconInner * Sqrt(2.0) * DECK_FLAT_ICON_SCALE) < 0.001,
-        "Multi-layer centre icon keeps the size the tilted stack used to give it")
+    Check(checks, iconMark && Abs(iconMark.size - 0.59 * iconInner * Sqrt(2.0)) < 0.001,
+        "Multi-layer centre icon fills the flat ring it sits in")
     Check(checks, first.pill.y = layout.area.y + layout.area.h - 21 && first.pill.h = 16 && first.pill.w = 88
         && first.pill.x + first.pill.w < second.pill.x && second.pill.x + second.pill.w <= layout.area.x + layout.area.w
         && QuotaDeckHitTest(restFrame, second.pill.x + 4, second.pill.y + 9) = 2,
