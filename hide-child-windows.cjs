@@ -41,10 +41,18 @@ function patchArgs(fn, args) {
     return copy;
 }
 
+let warned = false;
+function warnBlocked(fn, cmd) {
+    if (warned) return;
+    warned = true;
+    process.stderr.write('hide-child-windows: blocked ' + fn + ' for "' + String(cmd).slice(0, 120) + '"\n');
+}
+
 for (const fn of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync']) {
     const orig = cp[fn];
     cp[fn] = function (...args) {
         if (!isAllowedChild(args[0])) {
+            warnBlocked(fn, args[0]);
             if (fn === 'spawnSync') {
                 return { status: 1, stdout: '', stderr: '', error: disabledError() };
             }
