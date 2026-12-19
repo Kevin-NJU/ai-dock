@@ -115,7 +115,7 @@ function append(job, text) {
   job.output = bytes.toString('utf8', start);
 }
 
-function summary({ prompt, output, ...meta }) {
+function summary({ prompt, output, exited, ...meta }) {
   return { ...meta, tail_output:Array.from(output.slice(-2400)).slice(-1200).join('') };
 }
 
@@ -129,7 +129,7 @@ export function createDispatcher({ runner = runCli, sessionsDir, maxJobs = 30, o
   function trim() {
     if (jobs.size <= maxJobs) return;
     for (const [id, job] of jobs) {
-      if (job.status !== 'running') jobs.delete(id);
+      if (job.exited) jobs.delete(id);
       if (jobs.size <= maxJobs) break;
     }
   }
@@ -141,22 +141,28 @@ export function createDispatcher({ runner = runCli, sessionsDir, maxJobs = 30, o
     if (!directory) reject('工作目录无效');
     cwd = path.resolve(cwd);
     const key = cwd.toLowerCase();
-    if (active.has(key)) reject('该目录已有派发任务正在运行', 409);
+    if (active.has(key)) {
+      reject(active.get(key).job?.status === 'canceled'
+        ? '该目录上一个任务仍在退出，请稍后再试' : '该目录已有派发任务正在运行', 409);
+    }
     let id;
     do { id = randomUUID().slice(0, 8); } while (jobs.has(id));
     const job = { id, target, cwd, title, project, scope, name, prompt, status:'running', pid:null,
-      exit_code:null, created_at:new Date().toISOString(), finished_at:null, output:'' };
+      exit_code:null, created_at:new Date().toISOString(), finished_at:null, output:'', exited:false };
     jobs.set(id, job);
-    const slot = {};
+    const slot = { job };
     active.set(key, slot);
     trim();
     notifyChange();
     function finish(status, code = null) {
-      if (job.status !== 'running') return;
-      job.status = status;
+      if (job.exited) return;
+      job.exited = true;
+      if (job.status === 'running') {
+        job.status = status;
+        job.finished_at = new Date().toISOString();
+      }
       job.exit_code = code;
-      job.finished_at = new Date().toISOString();
-      active.delete(key);
+      if (active.get(key) === slot) active.delete(key);
       trim();
       notifyChange();
     }
@@ -184,17 +190,21 @@ export function createDispatcher({ runner = runCli, sessionsDir, maxJobs = 30, o
   function cancel(id) {
     const job = jobs.get(id);
     if (!job) return null;
-    if (job.status === 'running') {
-      const key = job.cwd.toLowerCase();
-      const child = active.get(key)?.child;
-      job.status = 'canceled';
-      job.finished_at = new Date().toISOString();
-      active.delete(key);
-      try { if (child) child.kill(); }
+    if (job.status !== 'running') return summary(job);
+    const key = job.cwd.toLowerCase();
+    const slot = active.get(key);
+    const child = slot?.child;
+    job.status = 'canceled';
+    job.finished_at = new Date().toISOString();
+    if (!child) {
+      job.exited = true;
+      if (slot && active.get(key) === slot) active.delete(key);
+    } else {
+      try { child.kill(); }
       catch (error) { append(job, error.message); }
-      trim();
-      notifyChange();
     }
+    trim();
+    notifyChange();
     return summary(job);
   }
   function retry(id) {

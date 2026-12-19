@@ -82,7 +82,12 @@ export function applyRoute(args, route, execIndex = 0) {
 }
 
 export function buildEnv(baseEnv, key) {
-  return key ? { ...baseEnv, [TANGMAO.envKey]: key } : { ...baseEnv };
+  const env = { ...baseEnv };
+  for (const name of Object.keys(env)) {
+    if (name.toLowerCase() === TANGMAO.envKey.toLowerCase()) delete env[name];
+  }
+  if (key) env[TANGMAO.envKey] = key;
+  return env;
 }
 
 export function resolveCodexScript() {
@@ -149,6 +154,13 @@ function runSelfTest() {
     check('env carries the key only for the TANGMAO route', () => {
       assert.deepEqual(buildEnv({ PATH: 'x' }, ''), { PATH: 'x' });
       assert.equal(buildEnv({ PATH: 'x' }, 'k').TANGMAO_API_KEY, 'k');
+    });
+    check('an inherited key never reaches a route that did not ask for it', () => {
+      assert.deepEqual(buildEnv({ PATH: 'x', TANGMAO_API_KEY: 'leak' }, ''), { PATH: 'x' });
+      assert.deepEqual(buildEnv({ PATH: 'x', tangmao_api_key: 'leak' }, ''), { PATH: 'x' });
+      const injected = buildEnv({ PATH: 'x', tangmao_api_key: 'leak' }, 'k');
+      assert.equal(injected.TANGMAO_API_KEY, 'k');
+      assert.ok(!('tangmao_api_key' in injected));
     });
     check('missing key falls back to the OpenAI route', () => {
       write('[Settings]\ncodexCliRoute=tangmao\n');

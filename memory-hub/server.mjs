@@ -7,8 +7,12 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { buildHandoffPrompt, createDispatcher, launchDesktopApp, validateApp } from './dispatch.mjs';
+import { logLine } from './log.mjs';
+
+const runFile = promisify(execFile);
 
 const lib = process.env.AMH_BRIDGE_LIB ? pathToFileURL(path.resolve(process.env.AMH_BRIDGE_LIB) + path.sep) : new URL('./bridge/lib/', import.meta.url);
 const { listSharedMemory, getTimeline, readSharedMemory, writeSharedMemory, deleteSharedMemory, createHandoffFromSession } =
@@ -281,8 +285,9 @@ export function createServer({ port = Number(process.env.AMH_PORT ?? 47891), hos
       if (req.method === 'POST' && route === '/api/coach/sync') {
         check(coachAvailable(), '督导未启用', 404);
         await body(req);
-        const output = execFileSync(process.execPath,
-          [path.join(coachRoot, 'adapters', 'sync-adapters.mjs'), 'sync'], { windowsHide:true, encoding:'utf8' });
+        const { stdout: output } = await runFile(process.execPath,
+          [path.join(coachRoot, 'adapters', 'sync-adapters.mjs'), 'sync'],
+          { windowsHide:true, encoding:'utf8', signal:AbortSignal.timeout(15000) });
         syncMemoryCache();
         return json({ ok:true, output, status:safeCoachStatus() });
       }
@@ -348,7 +353,12 @@ export function createServer({ port = Number(process.env.AMH_PORT ?? 47891), hos
       json({ error: '未找到资源' }, 404);
     } catch (error) {
       req.resume();
-      json({ error: error.message }, errorStatus(error));
+      const status = errorStatus(error);
+      if (status >= 500) {
+        logLine('request ' + req.method + ' ' + req.url + ' failed: ' + (error.stack || error.message));
+        return json({ error: '服务器内部错误' }, status);
+      }
+      json({ error: error.message }, status);
     }
   });
   server.once('listening', () => {
@@ -357,6 +367,7 @@ export function createServer({ port = Number(process.env.AMH_PORT ?? 47891), hos
     timer.unref();
     server.on('close', () => clearInterval(timer));
   });
+  server.on('error', error => logLine('server error: ' + (error.code || '') + ' ' + error.message));
   return server.listen(port, host);
 }
 
@@ -366,9 +377,20 @@ if (import.meta.main) {
   const server = createServer({ cacheFile:test ? null : undefined,
     coachRoot:test ? path.join(os.tmpdir(), 'amh-no-coach-' + randomUUID()) : undefined,
     port:test ? 0 : index < 0 ? undefined : Number(process.argv[index + 1]) });
-  await once(server, 'listening');
+  process.on('uncaughtException', error => {
+    logLine('uncaught: ' + (error?.stack || error));
+    process.exit(1);
+  });
+  process.on('unhandledRejection', reason => logLine('unhandled rejection: ' + (reason?.stack || reason)));
+  try {
+    await once(server, 'listening');
+  } catch (error) {
+    logLine('startup failed: ' + error.message);
+    console.error('memory-hub failed to start: ' + error.message);
+    process.exit(1);
+  }
   const base = 'http://' + local + ':' + server.address().port;
-  if (!test) console.log('listening ' + base);
+  if (!test) { logLine('listening ' + base); console.log('listening ' + base); }
   else {
     try {
       async function get(route, expected = 200) {

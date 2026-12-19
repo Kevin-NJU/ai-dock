@@ -223,10 +223,11 @@ async function testDispatch() {
     assert.equal((await request(cancel,200,{id:job.id})).status,'canceled');
     assert.ok(first.killed);
     assert.equal((await cache(cacheFile)).latest_job_status,'canceled');
+    assert.equal((await request(route,409,next)).error,'该目录上一个任务仍在退出，请稍后再试');
+    first.emit('close',0);
     const second = await request(route,202,next);
     assert.match(children[1].input.prompt,/检查项目[\s\S]+只读/);
     await request(retry,409,{id:job.id});
-    first.emit('close',0);
     assert.equal((await request(detail)).status,'canceled');
     await request(route,409,payload);
     children[1].stdout.emit('data','测'.repeat(100000) + '末尾');
