@@ -162,6 +162,18 @@ QuotaExtrasPathGlow(g, path, color) {
             Gp("DeleteBrush", "Ptr", brush)
     }
 }
+
+QuotaExtrasRoundGlow(g, cx, cy, r, color) {
+    path := 0
+    Gp("CreatePath", "Int", 0, "Ptr*", &path)
+    try {
+        Gp("AddPathEllipse", "Ptr", path, "Float", cx - r, "Float", cy - r, "Float", 2 * r, "Float", 2 * r)
+        QuotaExtrasPathGlow(g, path, color)
+    } finally {
+        Gp("DeletePath", "Ptr", path)
+    }
+}
+
 ; Liquid colour by charge band: muted red, then amber, then emerald. Saturation stays
 ; below the quota ring accents so the battery never competes with the purple/blue tubes.
 ; The bands are flat, with a 5 percent crossfade at each edge: a wide amber-to-green blend
@@ -392,6 +404,7 @@ PaintBalancePill(g, x, y, w, h, data, opacity := 1.0) {
     dotR := Max(1.5, h * 0.115)
     dotX := x + h * 0.40, dotY := y + h / 2
     dotRgb := hasBalance ? 0x34D399 : 0x64748B
+    QuotaExtrasRoundGlow(g, dotX, dotY, dotR * 2.4, Tint((0x44 << 24) | dotRgb))
     QuotaExtrasEllipse(g, dotX, dotY, dotR, dotR, Tint(0xFF000000 | dotRgb))
     QuotaExtrasEllipse(g, dotX - dotR * 0.30, dotY - dotR * 0.32, dotR * 0.34, dotR * 0.30, Tint(0x9CFFFFFF))
 
