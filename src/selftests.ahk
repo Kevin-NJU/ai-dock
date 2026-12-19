@@ -425,6 +425,7 @@ TestDockGlass(checks, apps) {
     Check(checks, cacheGdiBefore = cacheGdiAfter, "cached rendering releases all GDI handles")
     TestSettingsAndUi(checks, apps, wa, process)
     TestRoutePanel(checks)
+    TestBackdrop(checks, process)
 
     icons := LoadDockIcons(apps)
     try {
@@ -1920,6 +1921,134 @@ TestDeckMotionTrace(checks) {
     }
     Check(checks, released && !probe4.petalLifts.Has("1|2"),
         "A petal lets go once the pointer leaves the ring")
+}
+
+TestBackdrop(checks, process) {
+    gdiBefore := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
+    w := 160, h := 120
+    store := NewBackdrop(), sharp := 0, src := 0, srcDib := 0
+    withBackdrop := placeholder := 0
+    try {
+        ; A deterministic stand-in for the desktop: one-pixel vertical stripes. A plain copy keeps
+        ; them and a blur has to average them away.
+        src := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
+        info := Buffer(40, 0)
+        NumPut("UInt", 40, "Int", w, "Int", -h, "UShort", 1, "UShort", 32, info)
+        bits := 0
+        srcDib := DllCall("gdi32\CreateDIBSection", "Ptr", src, "Ptr", info, "UInt", 0, "Ptr*", &bits,
+            "Ptr", 0, "UInt", 0, "Ptr")
+        DllCall("gdi32\SelectObject", "Ptr", src, "Ptr", srcDib, "Ptr")
+        row := Buffer(w * 4, 0)
+        Loop w {
+            v := Mod(A_Index, 2) ? 255 : 0
+            NumPut("UChar", v, "UChar", v, "UChar", v, "UChar", 255, row, (A_Index - 1) * 4)
+        }
+        Loop h
+            DllCall("kernel32\RtlMoveMemory", "Ptr", bits + (A_Index - 1) * w * 4, "Ptr", row, "UPtr", w * 4)
+        sharp := NewBackdropDib(w, h)
+        DllCall("gdi32\BitBlt", "Ptr", sharp.dc, "Int", 0, "Int", 0, "Int", w, "Int", h,
+            "Ptr", src, "Int", 0, "Int", 0, "UInt", BackdropRop())
+        captured := BackdropCapture(store, {x: 0, y: 0, w: w, h: h}, src)
+        iw := ih := 0
+        if store.image {
+            Gp("GetImageWidth", "Ptr", store.image, "UInt*", &iw)
+            Gp("GetImageHeight", "Ptr", store.image, "UInt*", &ih)
+        }
+        Check(checks, captured && store.captured && store.image && iw = w && ih = h && store.w = w && store.h = h,
+            "Backdrop bitmap is produced at the panel size")
+        sharpLo := 255, sharpHi := 0, blurLo := 255, blurHi := 0
+        Loop 200 {
+            x := Mod((A_Index - 1) * 37, w), y := Mod((A_Index - 1) * 29, h)
+            s := NumGet(sharp.bits, y * sharp.stride + x * 3, "UChar")
+            b := NumGet(store.big.bits, y * store.big.stride + x * 3, "UChar")
+            sharpLo := Min(sharpLo, s), sharpHi := Max(sharpHi, s)
+            blurLo := Min(blurLo, b), blurHi := Max(blurHi, b)
+        }
+        Check(checks, sharpHi - sharpLo >= 200 && blurHi - blurLo <= (sharpHi - sharpLo) / 8,
+            "Backdrop blur removes the stripes (sharp " sharpLo "-" sharpHi ", blurred " blurLo "-" blurHi ")")
+        ; The panel has to paint the captured backdrop rather than the placeholder.
+        frame := {rect: {x: 0, y: 0, w: w, h: h}, full: {x: 0, y: 0, w: w, h: h}, scale: 1, quota: 0,
+            name: "Codex", activeStatus: "active", backdrop: store}
+        withBackdrop := RenderToCachedBitmap(w, h, PaintQuotaPopoverStatic.Bind(frame))
+        frame.backdrop := 0
+        placeholder := RenderToCachedBitmap(w, h, PaintQuotaPopoverStatic.Bind(frame))
+        Check(checks, TestPixelArgb(withBackdrop, w // 2, 8) != TestPixelArgb(placeholder, w // 2, 8)
+            && TestPixelArgb(withBackdrop, w // 2, h - 6) != TestPixelArgb(placeholder, w // 2, h - 6),
+            "Panel paints the captured backdrop instead of the placeholder")
+        ; The capture must never photograph the panel itself: no CAPTUREBLT, every panel window
+        ; layered, and no display affinity that would hide the app from the user's recordings.
+        Check(checks, BackdropRop() = 0x00CC0020 && (BackdropRop() & 0x40000000) = 0,
+            "Backdrop capture never passes CAPTUREBLT")
+        guiCount := 0, layered := true, banned := false
+        needle := "SetWindowDisplay" "Affinity"
+        for file in ["ai-dock.ahk", "src\settings-ui.ahk", "src\quota-deck.ahk", "src\quota-extras.ahk"] {
+            text := FileRead(A_ScriptDir "\" file, "UTF-8")
+            if RegExMatch(text, 'i)DllCall\("[^"]*' needle)
+                banned := true
+            for line in StrSplit(text, "`n") {
+                if RegExMatch(line, '[\w.]+ := Gui\("([^"]*)"', &m) {
+                    guiCount += 1
+                    layered := layered && InStr(m[1], "E0x80000")
+                }
+            }
+        }
+        Check(checks, guiCount >= 5 && layered, "Every panel window is layered (" guiCount " windows)")
+        Check(checks, !banned, "No SetWindowDisplayAffinity anywhere in the sources")
+    } finally {
+        DisposeCachedBitmap(&withBackdrop)
+        DisposeCachedBitmap(&placeholder)
+        FreeBackdrop(store)
+        FreeBackdropDib(sharp)
+        if srcDib
+            DllCall("gdi32\DeleteObject", "Ptr", srcDib)
+        if src
+            DllCall("gdi32\DeleteDC", "Ptr", src)
+    }
+    ; The live path, measured through the same function the app calls.
+    live := NewBackdrop()
+    try {
+        wa := QueryDisplayMetrics(0, 0).wa
+        rect := {x: wa.l + 40, y: wa.t + 40,
+            w: Min(880, Max(64, wa.r - wa.l - 80)), h: Min(680, Max(64, wa.b - wa.t - 80))}
+        BackdropLive(true)
+        ok := false, now := NowMs()
+        ; One warm-up capture pays for the three surfaces, then the measured refreshes follow.
+        ok := BackdropRefresh(live, rect, now, true) || ok
+        costs := [], downs := [], ups := []
+        Loop 9 {
+            ok := BackdropRefresh(live, rect, now + A_Index * 5000, true) || ok
+            costs.Push(live.cost), downs.Push(live.downMs), ups.Push(live.upMs)
+        }
+        BackdropLive(false)
+        costStat := BackdropStats(costs), downStat := BackdropStats(downs), upStat := BackdropStats(ups)
+        Check(checks, ok && live.captured && live.image, "Live backdrop refresh produces a bitmap")
+        FileAppend("BACKDROP_BENCH region=" rect.w "x" rect.h
+            " capture+downscale min=" Round(downStat.min, 1) " med=" Round(downStat.med, 1) " max=" Round(downStat.max, 1)
+            " ms | upscale min=" Round(upStat.min, 1) " med=" Round(upStat.med, 1) " max=" Round(upStat.max, 1)
+            " ms | refresh min=" Round(costStat.min, 1) " med=" Round(costStat.med, 1) " max=" Round(costStat.max, 1)
+            " ms`n", "*")
+        Check(checks, live.cost > 0, "Live backdrop refresh reports its cost")
+    } finally {
+        BackdropLive(false)
+        FreeBackdrop(live)
+    }
+    gdiAfter := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
+    Check(checks, gdiAfter <= gdiBefore, "backdrop surfaces release all GDI handles before=" gdiBefore " after=" gdiAfter)
+}
+
+BackdropStats(values) {
+    sorted := values.Clone()
+    n := sorted.Length
+    Loop n - 1 {
+        i := A_Index
+        Loop n - i {
+            j := i + A_Index
+            if sorted[j] < sorted[i] {
+                t := sorted[i], sorted[i] := sorted[j], sorted[j] := t
+            }
+        }
+    }
+    return {min: sorted[1], med: sorted[(n + 1) // 2], max: sorted[n]}
 }
 
 Check(checks, passed, label) {
