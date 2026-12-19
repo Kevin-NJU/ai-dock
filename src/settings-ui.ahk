@@ -2460,49 +2460,8 @@ TestSettingsAndUi(checks, apps, wa, process) {
     Check(checks, ComputeContextTier(ctx, copy) = 2, "Custom token critical")
     ctx.hasTokens := false, ctx.pct := 85
     Check(checks, ComputeContextTier(ctx, copy) = 2, "Custom ratio critical")
-    off := StepBreathState(NewBreathState(), 1, 1, 10, 8, 0, 1, true, 2, 0)
-    Check(checks, off.wave = 0.5 && !off.energy && off.alpha = 0.78 && off.floatPx = 0, "Breathing off")
-    subtleState := NewBreathState(), vividState := NewBreathState()
-    far := StepBreathState(NewBreathState(), 1, 1, 16, 16, 400, 1, true)
-    subtlePeak := vividPeak := -1, smooth := true
-    Loop 400 {
-        subtle := StepBreathState(subtleState, 1, 1, A_Index * 16, 16, 0, 1, true)
-        vivid := StepBreathState(vividState, 1, 1, A_Index * 16, 16, 0, 1, true, 0, 2)
-        if A_Index = 1
-            Check(checks, subtle.energy > far.energy && subtle.floatPx > far.floatPx, "Proximity lifts pill")
-        ; Measure continuous breathing separately from the transient double nudge.
-        smooth := smooth && subtle.baseFloatPx >= -0.5 && subtle.baseFloatPx <= 6
-            && (A_Index = 1 || Abs(subtle.baseFloatPx - previousFloat) < 0.3)
-        previousFloat := subtle.baseFloatPx
-        subtlePeak := Max(subtlePeak, subtle.baseFloatPx)
-        vividPeak := Max(vividPeak, vivid.baseFloatPx)
-    }
-    Check(checks, smooth && subtlePeak > 4 && vividPeak > subtlePeak, "Smooth subtle float and higher vivid peak")
     for edge in ["left", "right", "top", "bottom"] {
         fits := hits := clears := true
-        pill := ComputeDockedRect(edge, false, wa, 1.5, apps.Length)
-        shifted := ApplyBreathFloat(pill, edge, 2, 1.5)
-        Check(checks, shifted.x - pill.x = (edge = "left" ? 3 : edge = "right" ? -3 : 0)
-            && shifted.y - pill.y = (edge = "top" ? 3 : edge = "bottom" ? -3 : 0)
-            && shifted.w = pill.w && shifted.h = pill.h && shifted.vertical = pill.vertical, "Inward float " edge)
-        baseLength := pill.vertical ? pill.h : pill.w
-        for bs in [40, 100] {
-            previous := baseLength
-            for floatPx in [2, 8, 22] {
-                r := ApplyBreathFloat(pill, edge, floatPx, 1.5, bs)
-                lower := ApplyBreathFloat(pill, edge, floatPx, 1.5, bs = 100 ? 40 : 0)
-                length := pill.vertical ? r.h : r.w
-                offset := pill.vertical ? r.y - pill.y : r.x - pill.x
-                Check(checks, (pill.vertical ? r.w = pill.w : r.h = pill.h)
-                    && length > previous && length > (pill.vertical ? lower.h : lower.w)
-                    && Abs(offset + (length - baseLength) / 2) <= 0.5,
-                    "Centered breath stretch " edge " scale=" bs " float=" floatPx)
-                previous := length
-            }
-            r := ApplyBreathFloat(pill, edge, 0, 1.5, bs)
-            Check(checks, r.x = pill.x && r.y = pill.y && r.w = pill.w && r.h = pill.h,
-                "Breath returns to rest " edge " scale=" bs)
-        }
         for scale in [1, 1.25, 1.5, 2] {
             full := ComputeDockedRect(edge, true, wa, scale, apps.Length)
             canvas := ComputeDockCanvasMetrics(edge, full, scale, 1.65, 22)
@@ -3337,9 +3296,8 @@ TestSettingsAndUi(checks, apps, wa, process) {
         owner.popCache := LayeredSurface()
         owner.popSurface := LayeredSurface()
         owner.islandSurface := LayeredSurface()
-        owner.breath := NewBreathState()
         owner.emptyContext := EmptyContext()
-        owner.breathAlpha := 0.76, owner.breathFloat := 0, owner.backdropLuma := 0.2
+        owner.backdropLuma := 0.2
         owner.expandT := 0, owner.dockState.expanded := false
         owner.settingsWin := win
         monitor := {l: 0, t: 0, r: 1920, b: 1080, sl: 0, st: 0, sr: 1920, sb: 1080}

@@ -999,147 +999,6 @@ ComputeEdgeDistance(edge, wa, pillRect, mx, my) {
     return Sqrt(dx * dx + dy * dy)
 }
 
-EvalDoubleNudge(elapsedMs) => EvalDoubleSweep(elapsedMs).alpha
-
-EvalDoubleSweep(elapsedMs) {
-    ; Two rapid ghost sweeps from docking edge (pos=0) to main pill (pos=1), stopping & fading at pos=1.
-    static glideMs := 175.0, settleMs := 85.0, beatMs := 260.0, beat2Start := 300.0
-    if elapsedMs <= 0 || elapsedMs >= beat2Start + beatMs
-        return {pos: 0.0, alpha: 0.0, active: false}
-    if elapsedMs < beatMs {
-        t := elapsedMs, weight := 1.0
-    } else if elapsedMs <= beat2Start {
-        return {pos: 0.0, alpha: 0.0, active: false}
-    } else {
-        t := elapsedMs - beat2Start, weight := 0.82
-    }
-    if t <= glideMs {
-        u := t / glideMs
-        pos := 1.0 - (1.0 - u) ** 2.6
-        fadeIn := Min(1.0, u / 0.22)
-        vis := Sin(1.5707963267948966 * fadeIn)
-        return {pos: pos, alpha: weight * vis, active: true}
-    }
-    v := (t - glideMs) / settleMs
-    return {pos: 1.0, alpha: weight * ((1.0 - v) ** 1.8), active: true}
-}
-
-NewBreathState() => {prevX: -1, prevY: -1, energy: 0.0, phase: 0.0, switchUntil: 0.0,
-    nudgeStart: -10000.0, nearZone: false, nudgeActive: false}
-
-EvalIconBreath(nowMs, idx, running, active := false, magFactor := 0.0, strength := 1.0) {
-    if !running || nowMs < 0 || strength <= 0.001
-        return {wave: 0.0, floatPx: 0, shadowGain: 0, scaleMul: 1.0, glowAlpha: 0.0, rimAlpha: 0.0, dotGlowAlpha: 0.0, underGlowAlpha: 0.0}
-    s := Min(1.0, Max(0.0, strength)), mf := Min(1.0, Max(0.0, magFactor))
-    period := active ? 2600.0 : 5200.0
-    angle := (nowMs / period) * 6.283185307179586 + (idx - 1) * 1.15
-    raw := 0.5 - 0.5 * Cos(angle)
-    wave := raw * raw * (3.0 - 2.0 * raw) * s
-    calm := 1.0 - 0.65 * mf
-    scaleAmp := active ? 0.045 : 0.034
-    scaleMul := 1.0 + wave * scaleAmp * calm
-    glowAlpha := active ? (12.0 * s + wave * (30.0 + 16.0 * calm)) : (wave * (22.0 + 12.0 * calm))
-    rimAlpha := active ? (14.0 * s + wave * 64.0) : (wave * 42.0)
-    dotGlowAlpha := active ? (24.0 * s + wave * 44.0) : (10.0 * s + wave * 30.0)
-    underGlowAlpha := active ? (12.0 * s + wave * 64.0) : (wave * 38.0)
-    return {wave: wave, floatPx: wave * calm * (active ? 1.6 : 1.15),
-        shadowGain: wave * calm * (active ? 0.16 : 0.12), scaleMul: scaleMul, glowAlpha: glowAlpha, rimAlpha: rimAlpha,
-        dotGlowAlpha: dotGlowAlpha, underGlowAlpha: underGlowAlpha}
-}
-
-StepBreathState(breath, mx, my, now, dtMs, distPx, scale, hasTelemetry, alertTier := 0, breathLevel := 1) {
-    if breathLevel <= 0 {
-        breath.energy := 0.0
-        breath.nudgeActive := false
-        breath.nudgeStart := -10000.0
-        breath.nearZone := false
-        return {alpha: hasTelemetry ? 0.78 : 0.76, energy: 0.0, wave: 0.5, floatPx: 0.0,
-            baseFloatPx: 0.0, nudgeElapsed: -1.0, nudgeAmp: 0.0, nudgeActive: false}
-    }
-    distMoved := breath.prevX >= 0 ? Sqrt((mx - breath.prevX)**2 + (my - breath.prevY)**2) : 0
-    breath.prevX := mx, breath.prevY := my
-    proximity := Max(0.0, Min(1.0, 1.0 - distPx / (320.0 * scale)))
-    dt := Min(100.0, Max(1.0, dtMs))
-    speed := distMoved / dt
-    motionBoost := proximity > 0 ? Max(0.0, Min(1.0, speed * 1.4)) * (0.35 + 0.65 * proximity) : 0.0
-    alertBoost := alertTier >= 2 ? 0.55 : alertTier = 1 ? 0.28 : 0.0
-    switchBoost := now < breath.switchUntil ? 0.65 * ((breath.switchUntil - now) / 900.0) : 0.0
-    targetEnergy := Min(1.0, Max(0.0, proximity * (breathLevel >= 2 ? 0.72 : 0.55) + motionBoost * 0.65 + alertBoost + switchBoost))
-    rate := targetEnergy >= breath.energy ? 1 - Exp(-dt / 140.0) : 1 - Exp(-dt / 450.0)
-    breath.energy += (targetEnergy - breath.energy) * rate
-    period := (breathLevel >= 2 ? 2800 : 3200) - 1100.0 * breath.energy
-    cycle := 6.283185307179586
-    breath.phase := Mod(breath.phase + cycle * (dt / period), cycle)
-    wave := 0.5 + 0.5 * Sin(breath.phase)
-    alphaMin := hasTelemetry ? 0.74 + 0.14 * breath.energy : 0.68 + 0.16 * breath.energy
-    alphaMax := hasTelemetry ? 0.90 + 0.10 * breath.energy : 0.86 + 0.14 * breath.energy
-    if breathLevel >= 2 {
-        alphaMin := hasTelemetry ? 0.64 + 0.14 * breath.energy : 0.58 + 0.16 * breath.energy
-        alphaMax := 0.94 + 0.06 * breath.energy
-    }
-    alpha := Min(1.0, Max(0.0, alphaMin + (alphaMax - alphaMin) * wave))
-    baseFloat := breathLevel >= 2 ? 3.2 * wave : 2.2 * wave
-    liftFloat := (breathLevel >= 2 ? 5.5 : 4.0) * breath.energy * (0.45 + 0.55 * wave)
-    if distPx <= 195.0 * scale
-        breath.nearZone := true
-    else if distPx >= 235.0 * scale
-        breath.nearZone := false
-    cycleMs := (breathLevel >= 2 ? 1150.0 : 1380.0) - 220.0 * proximity
-    if breath.nearZone {
-        if breath.nudgeStart < -5000.0 || now - breath.nudgeStart >= cycleMs
-            breath.nudgeStart := now
-    } else if now - breath.nudgeStart >= 820.0
-        breath.nudgeStart := -10000.0
-    nudgeElapsed := now - breath.nudgeStart
-    nudgeAmp := breathLevel >= 2 ? 14.0 : 9.5
-    breath.nudgeActive := nudgeElapsed >= 0 && nudgeElapsed < 820.0
-    sweep := breath.nudgeActive ? EvalDoubleSweep(nudgeElapsed) : {pos: 0.0, alpha: 0.0, active: false}
-    baseFloatPx := baseFloat + liftFloat
-    floatPx := baseFloatPx
-    arriveGlow := sweep.active && sweep.pos >= 0.85 ? sweep.alpha * Min(1.0, (sweep.pos - 0.85) / 0.15) : 0.0
-    alpha := Min(1.0, Max(0.0, alpha + arriveGlow * 0.12))
-    return {alpha: alpha, energy: breath.energy, wave: wave, floatPx: floatPx, baseFloatPx: baseFloatPx,
-        nudgeElapsed: nudgeElapsed, nudgeAmp: nudgeAmp, nudgeActive: breath.nudgeActive}
-}
-
-EvalBreathLengthScale(floatPx, breathScale := 0) {
-    factor := Min(100.0, Max(0.0, breathScale)) / 100.0
-    if floatPx <= 0 || factor <= 0
-        return 1.0
-    return 1.0 + 0.80 * factor * (1.0 - Exp(-floatPx / 12.0))
-}
-
-ApplyBreathFloat(rect, edge, floatPx, scale, breathScale := 0) {
-    delta := Round(floatPx * scale)
-    lenScale := EvalBreathLengthScale(floatPx, breathScale)
-    if rect.vertical {
-        w := rect.w, h := Max(rect.h, Round(rect.h * lenScale))
-        grow := h - rect.h
-        x := rect.x + (edge = "left" ? delta : edge = "right" ? -delta : 0)
-        y := rect.y - (grow // 2)
-    } else {
-        w := Max(rect.w, Round(rect.w * lenScale)), h := rect.h
-        grow := w - rect.w
-        x := rect.x - (grow // 2)
-        y := rect.y + (edge = "top" ? delta : edge = "bottom" ? -delta : 0)
-    }
-    return {x: x, y: y, w: w, h: h, vertical: rect.vertical}
-}
-
-ComputePillTrailCanvas(edge, basePillRect, scale, maxAmp := 14.0, breathScale := 0) {
-    S(px) => Round(px * scale)
-    baseLong := basePillRect.vertical ? basePillRect.h : basePillRect.w
-    maxHalfGrow := Ceil(baseLong * (EvalBreathLengthScale(maxAmp + 10.0, breathScale) - 1.0) / 2.0)
-    padIn := S(Ceil(maxAmp + 20)), padOut := S(3), padEnds := S(12) + maxHalfGrow
-    padL := edge = "left" ? padOut : edge = "right" ? padIn : padEnds
-    padR := edge = "right" ? padOut : edge = "left" ? padIn : padEnds
-    padT := edge = "top" ? padOut : edge = "bottom" ? padIn : padEnds
-    padB := edge = "bottom" ? padOut : edge = "top" ? padIn : padEnds
-    return {x: basePillRect.x - padL, y: basePillRect.y - padT,
-        w: basePillRect.w + padL + padR, h: basePillRect.h + padT + padB,
-        baseX: padL, baseY: padT, vertical: basePillRect.vertical}
-}
-
 ComputeIslandRect(edge, dockFullRect, wa, scale) {
     S(px) => Round(px * scale)
     gap := S(10), margin := S(10)
@@ -1458,7 +1317,7 @@ StepIndicatorState(ind, activeIdx, windows, dtMs, bounce := 40) {
 ComputeDockCanvasMetrics(edge, capsuleRect, scale, maxScale := 1.44, liftPx := 13.0) {
     S(px) => Round(px * scale)
     padEnds := S(40), padIn := S(54)
-    ; Low lift leaves the largest breathing halo and shadow near the outer edge.
+    ; Low lift leaves the largest icon shadow near the outer edge.
     peakZoom := maxScale + 0.08
     outerExtent := S(27) * peakZoom * 1.032 + Max(S(5.5) * peakZoom * 1.032, S(7) + S(3.5))
     padOut := Max(S(6), Ceil(outerExtent - (39 + liftPx) * scale) + 2)
@@ -3726,78 +3585,16 @@ SampleBackdropLuma(rect, edge, wa, scale, sourceDC := 0) {
     }
 }
 
-PaintCollapsedPillTrail(frame, g) {
-    static lags := [96.0, 66.0, 38.0, 14.0]
-    static fillAlphas := [0.08, 0.14, 0.22, 0.30]
-    static rimAlphas := [0.12, 0.20, 0.30, 0.40]
-    S(px) => Max(1, Round(px * frame.scale))
-    canvas := frame.canvas, base := frame.baseRect, edge := frame.edge
-    breathScale := frame.HasOwnProp("breathScale") ? frame.breathScale : 0
-    signX := edge = "left" ? 1 : edge = "right" ? -1 : 0
-    signY := edge = "top" ? 1 : edge = "bottom" ? -1 : 0
-    luma := frame.HasOwnProp("backdropLuma") ? frame.backdropLuma : 0.2
-    theme := ComputeBackdropTheme(luma)
-    rimHex := frame.alertTier >= 1 ? "FDE68A" : theme.trailRimHex
-    tintHex := frame.alertTier >= 2 ? "F87171" : frame.alertTier = 1 ? "FBBF24" : theme.trailHex
-    mainFloatPx := Max(0.0, frame.floatPx)
-    if mainFloatPx > 0.05 {
-        Loop 4 {
-            sw := EvalDoubleSweep(frame.nudgeElapsed - lags[A_Index])
-            if !sw.active || sw.alpha <= 0.015
-                continue
-            echoFloatPx := sw.pos * mainFloatPx
-            delta := echoFloatPx * frame.scale
-            echoLenScale := EvalBreathLengthScale(echoFloatPx, breathScale)
-            ew := base.vertical ? base.w : base.w * echoLenScale
-            eh := base.vertical ? base.h * echoLenScale : base.h
-            radius := Min(ew, eh) / 2
-            ex := canvas.baseX + signX * delta - (ew - base.w) / 2
-            ey := canvas.baseY + signY * delta - (eh - base.h) / 2
-            fillA := Min(255, Max(0, Round(255 * fillAlphas[A_Index] * sw.alpha)))
-            rimA := Min(255, Max(0, Round(255 * rimAlphas[A_Index] * sw.alpha)))
-            GlassEdgeTab(g, ex, ey, ew, eh, edge, radius, radius * Min(1.0, sw.pos * 1.6),
-                Argb(fillA, tintHex), Argb(rimA, rimHex), Max(0.75, frame.scale * 0.65))
-        }
-    }
-    curLenScale := EvalBreathLengthScale(mainFloatPx, breathScale)
-    curW := base.vertical ? base.w : Max(base.w, Round(base.w * curLenScale))
-    curH := base.vertical ? Max(base.h, Round(base.h * curLenScale)) : base.h
-    curDelta := Round(mainFloatPx * frame.scale)
-    curX := canvas.baseX + signX * curDelta - ((curW - base.w) // 2)
-    curY := canvas.baseY + signY * curDelta - ((curH - base.h) // 2)
-    lead := EvalDoubleSweep(frame.nudgeElapsed)
-    if lead.active && lead.pos >= 0.85 && lead.alpha > 0.02 {
-        arrive := lead.alpha * Min(1.0, (lead.pos - 0.85) / 0.15)
-        haloPad := S(2)
-        hw := curW + haloPad * 2, hh := curH + haloPad * 2
-        hx := curX - haloPad, hy := curY - haloPad
-        GlassShape(g, hx, hy, hw, hh, Min(hw, hh) / 2, Argb(Min(255, Max(0, Round(arrive * frame.alpha * 0x1E))), tintHex))
-    }
-    if frame.HasOwnProp("pillBmp") && frame.pillBmp
-        GlassImage(g, frame.pillBmp, curX, curY, curW, curH, frame.alpha)
-    else {
-        Gp("TranslateWorldTransform", "Ptr", g, "Float", curX, "Float", curY, "Int", 0)
-        try {
-            pf := frame.pillFrame.Clone()
-            pf.rect := {x: 0, y: 0, w: curW, h: curH, vertical: base.vertical}
-            pf.backdropLuma := luma, pf.edge := edge
-            PaintCollapsedPill(pf, g)
-        }
-        finally Gp("ResetWorldTransform", "Ptr", g)
-    }
-}
-
 PaintCollapsedPill(frame, g) {
     S(px) => Max(1, Round(px * frame.scale))
     r := frame.rect
     edge := frame.HasOwnProp("edge") ? frame.edge : (r.vertical ? "left" : "top")
     depth := SurfaceDepthMode(frame)
     luma := frame.HasOwnProp("backdropLuma") ? frame.backdropLuma : 0.2
-    detached := frame.HasOwnProp("detached") ? frame.detached : false
     hasTelemetry := frame.HasOwnProp("hasTelemetry") && frame.hasTelemetry
     theme := ComputeBackdropTheme(luma)
-    innerR := Min(r.w, r.h) * (detached ? 0.5 : 0.78)
-    outerR := detached ? Min(r.w, r.h) * 0.5 : 0.0
+    innerR := Min(r.w, r.h) * 0.78
+    outerR := 0.0
     top := hasTelemetry ? theme.telTop : frame.sticky ? 0xE23B82F6 : theme.fillTop
     bottom := hasTelemetry ? theme.telBot : frame.sticky ? 0xEC2563EB : theme.fillBot
     GlassEdgeTab(g, 0.5, 0.5, r.w - 1, r.h - 1, edge, innerR, outerR, top,
@@ -3816,9 +3613,7 @@ PaintCollapsedPill(frame, g) {
     cross := r.vertical ? r.w : r.h
     pad := S(3.5), gap := S(5)
     thickness := Max(1, cross - 2 * Min(S(2.5), (cross - 1) // 2))
-    crossStart := (cross - thickness) / 2
-    if !detached
-        crossStart += (edge = "left" || edge = "top" ? 0.5 : -0.5) * frame.scale
+    crossStart := (cross - thickness) / 2 + (edge = "left" || edge = "top" ? 0.5 : -0.5) * frame.scale
     span := Max(2, long - 2 * pad - gap)
     first := Round(span * 0.48)
     PaintPillMeter(g, r.vertical, pad, crossStart, first, thickness,
@@ -4016,7 +3811,7 @@ RenderDockPreviews(outDir) {
         frame := {edge: s.edge, rect: full, full: full, canvas: canvas, magLayout: layout, apps: apps,
             icons: icons, iconsBaked: true, windows: [1, 1, 0, 1, 1, 1, 0], scale: scale, quotas: Map(),
             expandT: 1, sticky: false, active: 4, selection: 0, highlight: 0, hover: hoverIdx,
-            snapHint: "", dragging: false, breathMs: ms, breathStrength: ms < 0 ? 0 : 1, breathLevel: s.breathLevel, breathScale: s.breathScale, glowMs: IsSet(glowMs) ? glowMs : Max(0, ms), glowStrength: 1,
+            snapHint: "", dragging: false, glowMs: IsSet(glowMs) ? glowMs : Max(0, ms), glowStrength: 1,
             neonPct: s.glowNeon, pointerLocal: light, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
             indicators: 0}
         bmp := RenderToCachedBitmap(canvas.w, canvas.h, PaintPreview.Bind(frame))
@@ -4033,8 +3828,6 @@ RenderDockPreviews(outDir) {
         SavePreview("dock-hover-4", 4)
         SavePreview("dock-hover-1", 1)
         SavePreview("dock-hover-last", apps.Length)
-        SavePreview("dock-breath-0", 0, 0)
-        SavePreview("dock-breath-2600", 0, 2600)
         SavePreview("dock-sweep-2600", 0, -1, 2600)
         SavePreview("dock-sweep-7800", 0, -1, 7800)
         RenderDeckPreviews(outDir)
@@ -4290,7 +4083,7 @@ BenchDockFrames(outFile) {
     frame := {edge: s.edge, rect: full, full: full, canvas: canvas, magLayout: layout, apps: apps,
         icons: icons, iconsBaked: true, windows: [1, 1, 0, 1, 1, 1, 0], scale: scale, quotas: Map(),
         expandT: 1, sticky: false, active: 4, selection: 0, highlight: 0, hover: 4,
-        snapHint: "", dragging: false, breathMs: -1, breathStrength: 0, glowMs: -1, glowStrength: 1.0,
+        snapHint: "", dragging: false, glowMs: -1, glowStrength: 1.0,
         neonPct: s.glowNeon, pointerLocal: 0, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
         indicators: 0}
     painter := PaintDockGlass.Bind(frame)
@@ -4832,11 +4625,6 @@ PaintDockGlass(frame, g) {
         PaintCollapsedPill(frame, g)
         return
     }
-    breathMs := frame.HasOwnProp("breathMs") ? frame.breathMs : -1
-    breathStrength := frame.HasOwnProp("breathStrength") ? frame.breathStrength : 1.0
-    if frame.HasOwnProp("breathLevel")
-        breathStrength *= frame.breathLevel >= 2 ? 1 : 0.65 * frame.breathLevel
-    stretch := frame.HasOwnProp("breathScale") ? frame.breathScale / 100.0 : 0.45
     hasCanvas := frame.HasOwnProp("canvas") && frame.canvas
     capX := hasCanvas ? frame.canvas.capX : 0, capY := hasCanvas ? frame.canvas.capY : 0
     edge := frame.HasOwnProp("edge") ? frame.edge : r.vertical ? "left" : "top"
@@ -4872,10 +4660,9 @@ PaintDockGlass(frame, g) {
             f := item.factor
             focusWeight := Max(0, 1 - Abs(idx - focusPos))
             hoverWeight := idx = frame.hover && idx != frame.selection ? Max(0, 1 - 5 * f) : 0
-            item.breath := EvalIconBreath(breathMs, idx, !!frame.windows[idx], idx = frame.active, f, breathStrength)
-            item.iconSize := S(34) * item.scale * (1 + (item.breath.scaleMul - 1) * stretch) * (1 + 0.12 * focusWeight + 0.025 * hoverWeight)
+            item.iconSize := S(34) * item.scale * (1 + 0.12 * focusWeight + 0.025 * hoverWeight)
             glyphDy := f > 0.02 ? -S(1.6) * f : 0
-            item.iconY := item.cy - f * S(7) + glyphDy - S(3) * focusWeight - item.breath.floatPx * frame.scale
+            item.iconY := item.cy - f * S(7) + glyphDy - S(3) * focusWeight
         }
     } finally {
         if capPath
@@ -4906,7 +4693,6 @@ PaintDockGlass(frame, g) {
     hasInd := frame.HasOwnProp("indicators") && frame.indicators && frame.indicators.initialized && frame.indicators.vis.Length >= items.Length
     for idx, item in items {
         active := idx = frame.active, running := !!frame.windows[idx]
-        ib := item.breath
         v := hasInd ? frame.indicators.vis[idx] : (active || running ? 1.0 : 0.0)
         f := hasInd ? frame.indicators.focus[idx] : (active ? 1.0 : 0.0)
         if v <= 0.02 && !active && !running
@@ -4917,13 +4703,13 @@ PaintDockGlass(frame, g) {
         thickness := Max(2.0, S(Max(1.6, (2.5 + 0.5 * f) * Min(1.18, Max(0.60, v)))))
         w := r.vertical ? thickness : length, h := r.vertical ? length : thickness
         hw := w + S(r.vertical ? 4 : 6), hh := h + S(r.vertical ? 6 : 4)
-        glow := ((0x16 + (0x38 - 0x16) * f01) + ib.dotGlowAlpha * 0.65) * v01
+        glow := (0x16 + (0x38 - 0x16) * f01) * v01
         sw := w + Max(1, S(depth ? 1.8 : 1.0)), sh := h + Max(1, S(depth ? 1.8 : 1.0))
         GlassShape(g, item.dotX - sw / 2, item.dotY - sh / 2 + (r.vertical ? 0 : 0.4 * frame.scale),
             sw, sh, Min(sw, sh) / 2, (Round(opacity * v01 * (depth ? 0x4E : 0x2E)) << 24))
         GlassShape(g, item.dotX - hw / 2, item.dotY - hh / 2, hw, hh, Min(hw, hh) / 2,
             Argb(Round(opacity * glow), f01 >= 0.5 ? "BAE6FD" : "E0F2FE"))
-        baseA := Round((0x88 + 0x30 * ib.wave) + (0xFF - (0x88 + 0x30 * ib.wave)) * f01)
+        baseA := Round(0x88 + (0xFF - 0x88) * f01)
         ink := (Min(255, Max(0, baseA)) << 24) | LerpArgb(0x00E2E8F0, 0x00F8FAFC, f01)
         GlassShape(g, item.dotX - w / 2, item.dotY - h / 2, w, h, thickness / 2, Fade(ink))
         if length > 4 && thickness >= 2 {
@@ -4939,19 +4725,19 @@ PaintDockGlass(frame, g) {
     for idx in layout.order {
         app := frame.apps[idx], item := items[idx]
         active := idx = frame.active, running := !!frame.windows[idx]
-        ib := item.breath, f := item.factor, iconSize := item.iconSize
+        f := item.factor, iconSize := item.iconSize
         bx := item.cx - iconSize / 2, by := item.iconY - iconSize / 2
-        iconAlpha := opacity * (active ? 1.0 : running ? 0.92 + 0.06 * ib.wave : 0.86)
+        iconAlpha := opacity * (active ? 1.0 : running ? 0.92 : 0.86)
         if frame.icons && frame.icons.Length >= idx && frame.icons[idx] {
             tile := frame.icons[idx]
             if IsObject(tile) {
                 span := iconSize * (1 + 2 * tile.pad / tile.size) * (1 + 0.05 * f)
                 ; Keep the contact shadow close to the flatter end of the shelf.
-                shadowY := item.cy + S(2) + f * S(8) + ib.floatPx * frame.scale
+                shadowY := item.cy + S(2) + f * S(8)
                 if edge = "top"
                     shadowY := Min(shadowY, cap.h + item.rimBulge - iconSize / 2 - S(4))
                 GlassImage(g, tile.shadow, item.cx - span / 2, shadowY - span / 2,
-                    span, span, opacity * (0.55 + 0.35 * f + ib.shadowGain), true)
+                    span, span, opacity * (0.55 + 0.35 * f), true)
             }
             GlassImage(g, tile, bx, by, iconSize, iconSize, iconAlpha)
         } else
@@ -5039,21 +4825,13 @@ class AIDock {
         this.islandSurface := LayeredSurface()
         this.pillCacheBmp := this.islandCacheBmp := 0
         this.pillCacheKey := this.islandCacheKey := this.islandDrawKey := this.islandPresentedKey := ""
-        this.breath := NewBreathState()
-        this.breathFloat := 0.0
         this.backdropLuma := this.targetBackdropLuma := 0.2
         this.lastBackdropSample := this.lastBackdropHwnd := 0
-        this.breathBaseFloat := 0.0
-        this.breathNudgeElapsed := -1.0
-        this.breathNudgeAmp := 9.5
-        this.breathAlertTier := 0
         this.contextMenu := 0
         this.contextMenuOpen := false
         this.pendingMenuX := 0
         this.pendingMenuY := 0
-        this.breathAlpha := 0.76
-        this.lastBreathAt := 0
-        this.iconBreathFade := 0.0
+        this.lastLumaEaseAt := 0
         this.focusedTelemetry := this.activeTelemetryApp := 0
         this.pillMorphT := this.pillMotion := this.islandT := this.islandMotion := 0
         this.islandDisplay := this.islandRect := 0
@@ -5234,8 +5012,6 @@ class AIDock {
                 this.memIslandSurface.Dispose()
         }
         this.snapMotion := 0
-        this.breath.nudgeActive := false
-        this.breath.nudgeStart := -10000.0
         this.lastBackdropSample := 0
         this.fullRect := this.DockRect(true)
         this.baseCollapsedRect := this.DockRect(false)
@@ -5379,10 +5155,6 @@ class AIDock {
         wasDepth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
         staticChanged := this.settings.glassOpacity != s.glassOpacity || wasDepth != depth
             || this.settings.showPaceTicks != s.showPaceTicks
-        ; The collapsed pill is cached at the largest rect the breath float can reach, and that rect
-        ; is derived from the breath settings, so a change to either of them has to drop the cache
-        ; key as well or the pill keeps the size it was baked at.
-        pillChanged := this.settings.breathScale != s.breathScale || this.settings.breathLevel != s.breathLevel
         this.settings := copy
         this.magFrame.glassOpacity := s.glassOpacity
         this.magFrame.showPaceTicks := s.showPaceTicks
@@ -5402,8 +5174,6 @@ class AIDock {
             this.ReleaseDockCache()
             this.popCacheKey := ""
         }
-        if pillChanged
-            this.pillCacheKey := ""
         this.lastFrame := ""
         this.SetFrameRate(8)
     }
@@ -6643,22 +6413,9 @@ class AIDock {
             ? StepIndicatorState(this.indicators, activeForInd, this.windows, indDt, this.settings.jellyBounce) : false
         this.UpdateFocusedTelemetry(now, settingsAnim)
         baseCollapsed := this.DockRect(false)
-        ctx := this.focusedTelemetry ? this.contexts.Get(this.apps[this.activeTelemetryApp].name, this.emptyContext) : this.emptyContext
-        distance := ComputeEdgeDistance(this.edge, this.wa, baseCollapsed, mx, my)
         this.baseCollapsedRect := baseCollapsed
-        this.breathAlertTier := ComputeContextTier(ctx, this.settings)
-        breath := StepBreathState(this.breath, mx, my, now, now - this.lastBreathAt, distance,
-            this.scale, this.focusedTelemetry, this.breathAlertTier, this.settings.breathLevel)
-        if this.dockState.expanded {
-            this.breath.nudgeActive := false
-            this.breath.nudgeStart := -10000.0
-            this.breath.nearZone := false
-        }
-        this.breathBaseFloat := breath.baseFloatPx
-        this.breathNudgeElapsed := breath.nudgeElapsed
-        this.breathNudgeAmp := breath.nudgeAmp
-        breathDt := this.lastBreathAt ? Max(0, Min(64, now - this.lastBreathAt)) : 16
-        this.lastBreathAt := now
+        lumaDt := this.lastLumaEaseAt ? Max(0, Min(64, now - this.lastLumaEaseAt)) : 16
+        this.lastLumaEaseAt := now
         if !this.dockState.expanded && !this.dragging && !this.snapMotion {
             foreground := DllCall("GetForegroundWindow", "Ptr")
             if now - this.lastBackdropSample >= 350 || foreground != this.lastBackdropHwnd {
@@ -6668,18 +6425,15 @@ class AIDock {
                     this.targetBackdropLuma := sample
             }
             diff := this.targetBackdropLuma - this.backdropLuma
-            this.backdropLuma += Abs(diff) < 0.004 ? diff : diff * (1 - Exp(-breathDt / 160.0))
+            this.backdropLuma += Abs(diff) < 0.004 ? diff : diff * (1 - Exp(-lumaDt / 160.0))
         }
-        this.breathAlpha := breath.alpha
-        this.breathFloat := breath.floatPx
-        floatedCollapsed := ApplyBreathFloat(baseCollapsed, this.edge, this.breathFloat, this.scale, this.settings.breathScale)
 
         this.fullRect := this.DockRect(true)
         if this.dragging {
             this.winRect := {x: Round(this.dragX), y: Round(this.dragY),
                 w: this.dragSize.w, h: this.dragSize.h, vertical: this.dragSize.vertical}
         } else {
-            rect := InterpolateDockRect(floatedCollapsed, this.fullRect, this.expandT)
+            rect := InterpolateDockRect(baseCollapsed, this.fullRect, this.expandT)
             if this.snapMotion {
                 t := (now - this.snapMotion.start) / 300
                 rect := InterpolateDockRect(this.snapMotion.from, rect, EvalAppleSpring(t, this.settings.jellyBounce))
@@ -6705,9 +6459,6 @@ class AIDock {
                 this.UpdateQuotaPopover(hover, now, mx, my, settingsAnim)
             yieldActive := this.settingsWin && this.settingsWin.visible && !this.settingsWin.closing
                 ? this.settingsWin.UpdateYield(now) : false
-            settled := this.dockState.expanded && this.expandT >= 0.99 && !this.expandMotion && !this.dragging && !this.snapMotion
-            canBreatheIcons := settled && this.settings.breathLevel > 0 && this.HasRunningWindow()
-            this.iconBreathFade := canBreatheIcons ? Min(1.0, this.iconBreathFade + breathDt / 260.0) : 0.0
             pointerMoved := !this.HasOwnProp("lastFrameMouseX") || mx != this.lastFrameMouseX || my != this.lastFrameMouseY
             this.lastFrameMouseX := mx, this.lastFrameMouseY := my
             this.RenderFrame(hover, now, mx, my, settingsAnim)
@@ -6722,7 +6473,6 @@ class AIDock {
             || (this.contextMenu && this.contextMenu.IsAnimating())
             || settingsAnim
         fast := yieldActive || moving || this.magSpringStepped || (inside && pointerMoved) || settingsFx
-            || (!this.dockState.expanded && (this.breath.energy > 0.06 || this.breath.nudgeActive))
         this.requestedFast := fast
         this.ScheduleFrame()
         Sleep(-1)
@@ -6828,17 +6578,6 @@ class AIDock {
         return key
     }
 
-    PillCacheRect(liveRect) {
-        ; The largest rect the breath float can reach from the resting pill. Rendering here once and
-        ; scaling on present keeps the cache from being rebuilt on every frame of the float.
-        base := this.HasOwnProp("baseCollapsedRect") && this.baseCollapsedRect ? this.baseCollapsedRect : liveRect
-        maxFloat := this.settings.breathLevel >= 2 ? 8.7 : 6.2
-        rect := ApplyBreathFloat(base, this.edge, maxFloat, this.scale, this.settings.breathScale)
-        if liveRect.w > rect.w || liveRect.h > rect.h
-            return liveRect
-        return rect
-    }
-
     RenderFrame(hover := 0, now := 0, mx := unset, my := unset, settingsAnim := false) {
         if !now
             now := NowMs()
@@ -6850,15 +6589,12 @@ class AIDock {
         sticky := this.dockState.stickyOpen
         collapsed := this.expandT <= 0.04
         depth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
-        alphaByte := Round(255 * (collapsed ? this.breathAlpha : Min(1.0, Max(0.25, this.expandT))))
+        alphaByte := Round(255 * (collapsed ? (this.focusedTelemetry ? 0.78 : 0.76) : Min(1.0, Max(0.25, this.expandT))))
         this.presentedRect := r
         if collapsed {
-            lumaBucket := Round(this.backdropLuma * 24), detached := this.breathFloat >= 1.4
-            ; The breath lengthens the pill on every frame of the float, so the size stays out of the
-            ; key: the bitmap is rendered once at the largest rect the breath can reach and
-            ; PresentBitmap scales it into the live rect.
+            lumaBucket := Round(this.backdropLuma * 24)
             contentKey := "pill|" r.vertical "|" sticky "|" this.activeTelemetryApp
-                . "|" this.edge "|" lumaBucket "|" detached "|d" depth
+                . "|" this.edge "|" lumaBucket "|d" depth
             if this.focusedTelemetry
                 contentKey .= "|" this.contextRevision "|" this.quotaMtime
             if contentKey != this.pillCacheKey || !this.pillCacheBmp {
@@ -6866,32 +6602,11 @@ class AIDock {
                 bmp := this.pillCacheBmp
                 this.pillCacheBmp := 0
                 DisposeCachedBitmap(&bmp)
-                cacheRect := this.PillCacheRect(r)
-                frame := {rect: cacheRect, scale: this.scale, sticky: sticky, hasTelemetry: !!telemetry, showPaceTicks: this.settings.showPaceTicks,
-                    edge: this.edge, backdropLuma: lumaBucket / 24.0, detached: detached, surfaceDepth: depth,
+                frame := {rect: r, scale: this.scale, sticky: sticky, hasTelemetry: !!telemetry, showPaceTicks: this.settings.showPaceTicks,
+                    edge: this.edge, backdropLuma: lumaBucket / 24.0, surfaceDepth: depth,
                     context: telemetry ? telemetry.context : this.emptyContext, quota: telemetry ? telemetry.quota : 0}
-                this.pillCacheBmp := RenderToCachedBitmap(cacheRect.w, cacheRect.h, PaintCollapsedPill.Bind(frame))
+                this.pillCacheBmp := RenderToCachedBitmap(r.w, r.h, PaintCollapsedPill.Bind(frame))
                 this.pillCacheKey := contentKey
-            }
-            if this.breath.nudgeActive && !this.dragging && !this.snapMotion {
-                trailCanvas := ComputePillTrailCanvas(this.edge, this.baseCollapsedRect, this.scale, this.breathNudgeAmp, this.settings.breathScale)
-                trailFrame := {canvas: trailCanvas, baseRect: this.baseCollapsedRect, edge: this.edge,
-                    backdropLuma: lumaBucket / 24.0, scale: this.scale, alpha: this.breathAlpha, baseFloatPx: this.breathBaseFloat,
-                    floatPx: this.breathFloat, nudgeElapsed: this.breathNudgeElapsed, nudgeAmp: this.breathNudgeAmp,
-                    breathScale: this.settings.breathScale, alertTier: this.breathAlertTier, pillBmp: this.pillCacheBmp}
-                trailKey := "trail|" this.pillCacheKey "|" this.edge "|" trailCanvas.x "|" trailCanvas.y
-                    . "|" trailCanvas.w "|" trailCanvas.h "|" this.settings.breathScale "|" Round(this.breathNudgeElapsed)
-                    . "|" Round(this.breathAlpha * 255) "|" this.breathAlertTier
-                this.presentedRect := trailCanvas
-                if trailKey = this.lastFrame && trailCanvas.x = this.drawnX && trailCanvas.y = this.drawnY
-                    && trailCanvas.w = this.drawnW && trailCanvas.h = this.drawnH && this.drawnAlpha = 255
-                    return
-                this.dockSurface.PresentPainted(trailCanvas, PaintCollapsedPillTrail.Bind(trailFrame), this.gui.Hwnd, 1.0)
-                this.lastFrame := trailKey
-                this.drawnX := trailCanvas.x, this.drawnY := trailCanvas.y
-                this.drawnW := trailCanvas.w, this.drawnH := trailCanvas.h
-                this.drawnAlpha := 255
-                return
             }
         } else {
             contentKey := this.edge "|" full.w "|" full.h "|" full.vertical "|" sticky "|" active
@@ -6900,10 +6615,9 @@ class AIDock {
                 contentKey .= "|" (!!window)
             contentKey .= this.DockQuotaKey() "|d" depth
             settled := this.expandT >= 0.99 && !this.expandMotion && !this.dragging && !this.snapMotion
-            breathActive := settled && this.HasRunningWindow() && this.iconBreathFade > 0.001
             magnified := this.CanMagnify() && this.mag.active
             indActive := this.HasOwnProp("indicators") && this.indicators && this.indicators.active
-            if magnified || breathActive || indActive {
+            if magnified || indActive {
                 canvas := magnified ? this.magCanvas : full
                 if magnified
                     canvas.x := full.x - canvas.capX, canvas.y := full.y - canvas.capY
@@ -6912,20 +6626,8 @@ class AIDock {
                 hasPointer := IsSet(mx) && IsSet(my)
                 pointerInside := hasPointer && (magnified
                     ? DockVisualContains(this.magLayout, full, mx, my) : DockContains(full, mx, my))
-                timeKey := ""
-                if breathActive {
-                    idle := settled && !magnified && !indActive
-                    if idle {
-                        ; The breathing repaint is quantised to 100 ms so an idle dock does not
-                        ; repaint the whole capsule on every 16.667 ms frame slot.
-                        if !settingsAnim || !this.HasOwnProp("idleGlowKey")
-                            this.idleGlowKey := Round(now / 100) "|" this.iconBreathFade
-                        timeKey := this.idleGlowKey
-                    }
-                    key .= "|" this.iconBreathFade
-                }
-                if magnified || breathActive
-                    key := DockLiveFrameKey(key, now, timeKey, settled && pointerInside && !indActive,
+                if magnified
+                    key := DockLiveFrameKey(key, now, "", settled && pointerInside && !indActive,
                         hasPointer ? mx : 0, hasPointer ? my : 0)
                 if magnified {
                     for zoom in this.mag.scales
@@ -6943,10 +6645,6 @@ class AIDock {
                     return
                 frame := this.magFrame
                 frame.edge := this.edge, frame.snapHint := hint, frame.dragging := false
-                frame.breathMs := breathActive ? now : -1
-                frame.breathStrength := breathActive ? this.iconBreathFade : 0.0
-                frame.breathLevel := this.settings.breathLevel
-                frame.breathScale := this.settings.breathScale
                 frame.rect := frame.full := full
                 frame.canvas := magnified ? canvas : 0
                 frame.magLayout := (this.magLayout && this.magLayout.edge = this.edge
@@ -7230,7 +6928,7 @@ class AIDock {
         }
     }
 
-    ; Magnification, the indicator springs, the islands and the breathing pill all own the frame while
+    ; Magnification, the indicator springs and the islands all own the frame while
     ; they run, so the window walk waits for them instead of stalling a paint. The quota deck entrance
     ; shades four tubes per frame, so it owns the frame for exactly the same reason.
     IsWindowScanBusy() {
@@ -7240,7 +6938,6 @@ class AIDock {
             || (this.HasOwnProp("indicators") && this.indicators && this.indicators.active)
             || this.islandMotion || this.memIslandMotion || this.pillMotion
             || (this.HasOwnProp("deckActive") && this.deckActive)
-            || (!this.dockState.expanded && this.breath.energy > 0.06)
     }
 
     ScanWindowCandidates(*) {
@@ -7301,10 +6998,8 @@ class AIDock {
                 }
             }
         }
-        if active != this.activeApp && active && IsTelemetryApp(this.apps[active].name) {
-            this.breath.switchUntil := now + 900
+        if active != this.activeApp && active && IsTelemetryApp(this.apps[active].name)
             this.RefreshContext(true)
-        }
         RecordActiveApp(this.state, active)
         this.activeApp := active
         if this.targetApp && (active = this.targetApp || now >= this.targetUntil

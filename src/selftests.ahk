@@ -379,7 +379,6 @@ TestDockGlass(checks, apps) {
 
     TestMemoryGlass(checks, apps.Length, wa, process)
     TestContextGlass(checks, apps.Length, wa, quotas, process)
-    TestIconBreath(checks)
     TestQuotaDeck(checks)
     TestMagnificationGlass(checks, apps, wa, quotas, process)
     TestUnfoldingGlass(checks, process)
@@ -1047,59 +1046,6 @@ TestQuotaDeckCache(checks, q, layers, layout) {
     }
 }
 
-TestIconBreath(checks) {
-    for ib in [EvalIconBreath(1800, 1, false, true), EvalIconBreath(-1, 1, true, true),
-        EvalIconBreath(1800, 1, true, true, 0, 0)] {
-        Check(checks, ib.wave = 0 && ib.scaleMul = 1 && !ib.glowAlpha && !ib.rimAlpha && !ib.dotGlowAlpha
-            && !ib.underGlowAlpha, "icon breath neutral case " A_Index)
-    }
-    bounded := true
-    Loop 361 {
-        sampleMs := (A_Index - 1) * 10
-        for active in [false, true] {
-            ib := EvalIconBreath(sampleMs, 1, true, active)
-            bounded := bounded && ib.wave >= 0 && ib.wave <= 1 && ib.scaleMul >= 1 && ib.scaleMul <= 1.05
-        }
-    }
-    peak := EvalIconBreath(2600, 1, true)
-    focused := EvalIconBreath(1300, 1, true, true)
-    Check(checks, bounded && EvalIconBreath(0, 1, true).wave = 0 && peak.wave = 1
-        && peak.glowAlpha > 0 && peak.rimAlpha > 0 && peak.underGlowAlpha > 0, "icon breath bounded cycle and visible peak")
-    Check(checks, focused.scaleMul > peak.scaleMul && focused.glowAlpha > peak.glowAlpha
-        && focused.rimAlpha > peak.rimAlpha && focused.dotGlowAlpha > peak.dotGlowAlpha
-        && focused.underGlowAlpha > peak.underGlowAlpha, "icon breath active peak")
-    Check(checks, EvalIconBreath(0, 2, true).wave > EvalIconBreath(0, 1, true).wave, "icon breath phase stagger")
-    damped := EvalIconBreath(2600, 1, true, false, 1)
-    Check(checks, Abs((damped.scaleMul - 1) - 0.35 * (peak.scaleMul - 1)) < 0.000001, "icon breath zoom damping")
-}
-
-TestLiveIconBreath(checks, probe, process) {
-    saved := probe.quotas
-    probe.quotas := Map(probe.apps[1].name, {ok: true, lines: [{pct: 65, timePct: 40}]},
-        probe.apps[3].name, {ok: true, lines: [{pct: 9, timePct: 20}]})
-    probe.iconBreathFade := 1.0
-    cached := probe.dockCacheBmp, key := probe.dockCacheKey
-    label := "icon breath " probe.edge (probe.mag.active ? " magnified" : " normal")
-    try {
-        probe.RenderFrame(4, 900)
-        frame := probe.magFrame
-        before := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-        Check(checks, frame.breathMs = 900 && frame.breathStrength = 1 && !!frame.canvas = !!probe.mag.active
-            && !probe.dockSurface.lastBmp && DrawDockDib(probe.presentedRect, probe.magPainter), label)
-        dib := probe.dockSurface.dib
-        Loop 8
-            probe.RenderFrame(4, 900 + A_Index * 16)
-        after := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-        ; An idle dock repaints on a 100 ms quantum, so the last repaint is at most one quantum old.
-        Check(checks, before = after && frame.breathMs >= 1028 - 100 && frame.breathMs <= 1028
-            && probe.dockSurface.dib = dib
-            && probe.dockCacheBmp = cached && probe.dockCacheKey = key, label " cache stable, GDI delta " (after - before))
-    } finally {
-        probe.iconBreathFade := 0.0
-        probe.quotas := saved
-    }
-}
-
 TestPixelAlpha(bmp, x, y) => TestPixelArgb(bmp, x, y) >> 24
 
 TestPixelArgb(bmp, x, y) {
@@ -1329,7 +1275,7 @@ TestMagnificationGlass(checks, apps, wa, quotas, process) {
                 apps: apps, scale: 2, icons: icons, windows: frame.windows, quotas: quotas, quotaMtime: "", allIcons: Map(),
                 targetApp: 0, activeApp: count, selection: count, highlightPos: count, lastFrame: "",
                 mag: NewMagState(count), magLayout: ComputeMagLayout(edge, full, count, 2), lastMagAt: 0,
-                magTargets: targets, magCanvas: canvas, magPainter: painter, magFrame: frame, iconBreathFade: 0.0, stretchedRect: {},
+                magTargets: targets, magCanvas: canvas, magPainter: painter, magFrame: frame, stretchedRect: {},
                 gui: testWindow, dockSurface: surface, dockCacheKey: "", dockCacheBmp: 0}
             try {
                 probe.RenderFrame(4)
@@ -1358,13 +1304,9 @@ TestMagnificationGlass(checks, apps, wa, quotas, process) {
                 probe.RenderFrame(4, 500, full.x + 6, full.y + 50)
                 Check(checks, surface.lastBmp = cached && probe.dockCacheBmp = cached,
                     "Dock at rest keeps the static cache " edge)
-                if edge = "left" || edge = "top"
-                    TestLiveIconBreath(checks, probe, process)
                 center := DockCardCenter(vertical, 4, 2, edge)
                 Loop 120
                     probe.UpdateMagnification(A_Index * 8, full.x + center.x, full.y + center.y)
-                if edge = "left" || edge = "top"
-                    TestLiveIconBreath(checks, probe, process)
                 probe.RenderFrame(4, 1600, full.x + center.x, full.y + center.y)
                 Check(checks, frame.canvas = canvas && !surface.lastBmp,
                     "Magnified frame paints the whole canvas " edge)
@@ -1583,49 +1525,6 @@ TestContextGlass(checks, appCount, wa, quotas, process) {
     pill := {x: 20, y: 20, w: 12, h: 136}
     Check(checks, ComputeEdgeDistance("left", wa, pill, 17, 16) = 5
         && ComputeEdgeDistance("left", wa, pill, 25, 80) = 0, "edge distance uses nearest pill point")
-    for ms in [-1, 0, 260, 280, 300, 560, 820] {
-        sw := EvalDoubleSweep(ms)
-        Check(checks, !sw.active && sw.pos = 0 && sw.alpha = 0, "Sweep inactive at " ms " ms")
-    }
-    for offset in [0, 300] {
-        early := EvalDoubleSweep(offset + 50), late := EvalDoubleSweep(offset + 120)
-        Check(checks, early.active && late.active && early.pos > 0 && early.pos < late.pos && late.pos < 1.0
-            && early.alpha > 0 && late.alpha > 0, "Sweep glide beat " A_Index)
-        parked := EvalDoubleSweep(offset + 200), fading := EvalDoubleSweep(offset + 230)
-        Check(checks, parked.active && fading.active && parked.pos = 1.0 && fading.pos = 1.0
-            && parked.alpha > fading.alpha && fading.alpha > 0, "Sweep fades at main pill beat " A_Index)
-    }
-    Loop 83 {
-        ms := (A_Index - 1) * 10
-        sw := EvalDoubleSweep(ms)
-        Check(checks, sw.pos >= 0.0 && sw.pos <= 1.0 && sw.alpha >= 0.0 && sw.alpha <= 1.0
-            && EvalDoubleNudge(ms) = sw.alpha, "Sweep bounds at " ms " ms")
-    }
-    state := NewBreathState()
-    start := StepBreathState(state, 0, 0, 0, 16, 195, 1, false)
-    peak := StepBreathState(state, 0, 0, 135, 16, 195, 1, false)
-    Check(checks, start.nudgeActive && start.nudgeElapsed = 0 && peak.nudgeActive
-        && start.floatPx = start.baseFloatPx && peak.floatPx = peak.baseFloatPx,
-        "Near-field sweep preserves normal pill motion")
-    gap := StepBreathState(state, 0, 0, 820, 16, 210, 1, false)
-    Check(checks, !gap.nudgeActive && state.nearZone, "near-field hysteresis holds between cycles")
-    repeat := StepBreathState(state, 0, 0, 1500, 16, 195, 1, false)
-    lifted := StepBreathState(state, 0, 0, 1532, 32, 195, 1, false)
-    Check(checks, repeat.nudgeActive && repeat.nudgeElapsed = 0 && lifted.nudgeElapsed < 50
-        && lifted.nudgeActive && lifted.floatPx = lifted.baseFloatPx, "Lingering repeats the sweep at normal pill height")
-    retreat := StepBreathState(state, 0, 0, 1600, 16, 245, 1, false)
-    ended := StepBreathState(state, 0, 0, 2320, 16, 245, 1, false)
-    far := StepBreathState(state, 0, 0, 3000, 16, 210, 1, false)
-    Check(checks, retreat.nudgeActive && !ended.nudgeActive && !far.nudgeActive && !state.nearZone
-        && state.nudgeStart = -10000, "retreat finishes the trail and stops repeats")
-    again := StepBreathState(state, 0, 0, 3010, 16, 160, 1, false, 0, 2)
-    gap := StepBreathState(state, 0, 0, 4049, 16, 160, 1, false, 0, 2)
-    vivid := StepBreathState(state, 0, 0, 4050, 1, 160, 1, false, 0, 2)
-    Check(checks, again.nudgeActive && again.nudgeAmp = 14 && !gap.nudgeActive && vivid.nudgeActive
-        && vivid.nudgeElapsed = 0, "re-entry starts immediately and vivid repeats at 1040 ms")
-    off := StepBreathState(state, 0, 0, 4060, 16, 185, 1, false, 0, 0)
-    Check(checks, off.alpha = 0.76 && !off.nudgeActive && off.floatPx = 0 && !state.nearZone && state.nudgeStart = -10000,
-        "disabled breathing clears nudge")
 
     dark := ComputeBackdropTheme(0.1), mid := ComputeBackdropTheme(0.48), light := ComputeBackdropTheme(0.9)
     Check(checks, !dark.isLight && dark.fillTop = 0xDCE8F0FA && mid.tLight = 0.5 && mid.fillTop = 0xE1828892
@@ -1656,104 +1555,17 @@ TestContextGlass(checks, appCount, wa, quotas, process) {
         Check(checks, (luma = -1 || (luma >= 0 && luma <= 1)) && delta = 0, "Backdrop " edge " luma=" luma " GDI delta " delta)
         for telemetry in [false, true] {
             rect := ComputeDockedRect(edge, false, wa, 1, appCount, telemetry)
-            canvas := ComputePillTrailCanvas(edge, rect, 1)
             for luma in [0.1, 0.9] {
-                for detached in [false, true] {
-                    pillFrame := {rect: rect, scale: 1, sticky: false, edge: edge, backdropLuma: luma,
-                        detached: detached, hasTelemetry: telemetry, context: {ok: true, pct: 60, tier: 1}, quota: 0}
-                    trail := {canvas: canvas, baseRect: rect, edge: edge, scale: 1, alpha: 0.8, baseFloatPx: 0,
-                        floatPx: detached ? 6 : 0, nudgeElapsed: 220, nudgeAmp: 14, alertTier: 0,
-                        backdropLuma: luma, pillFrame: pillFrame}
-                    baseline := GdiCount()
-                    painted := DrawDockDib(rect, PaintCollapsedPill.Bind(pillFrame))
-                    pillDelta := GdiCount() - baseline
-                    echoed := DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail))
-                    trailDelta := GdiCount() - baseline - pillDelta
-                    Check(checks, painted && echoed && !pillDelta && !trailDelta,
-                        "Tab " edge " telemetry=" telemetry " luma=" luma " detached=" detached
-                        . " GDI delta " pillDelta "/" trailDelta)
-                }
+                pillFrame := {rect: rect, scale: 1, sticky: false, edge: edge, backdropLuma: luma,
+                    hasTelemetry: telemetry, context: {ok: true, pct: 60, tier: 1}, quota: 0}
+                baseline := GdiCount()
+                painted := DrawDockDib(rect, PaintCollapsedPill.Bind(pillFrame))
+                pillDelta := GdiCount() - baseline
+                Check(checks, painted && !pillDelta,
+                    "Tab " edge " telemetry=" telemetry " luma=" luma " GDI delta " pillDelta)
             }
         }
     }
-    Check(checks, EvalBreathLengthScale(-1, 40) = 1.0 && EvalBreathLengthScale(0, 100) = 1.0
-        && EvalBreathLengthScale(8, -5) = 1.0 && EvalBreathLengthScale(8, 0) = 1.0, "Breath stretch at rest or disabled")
-    prev40 := prev100 := 1.0
-    for floatPx in [2, 8, 22, 100] {
-        low := EvalBreathLengthScale(floatPx, 40), high := EvalBreathLengthScale(floatPx, 100)
-        Check(checks, low > prev40 && high > prev100 && high > low && high < 1.8
-            && EvalBreathLengthScale(floatPx, 150) = high, "Bounded increasing breath stretch " floatPx)
-        prev40 := low, prev100 := high
-    }
-    for edge in ["left", "right", "top", "bottom"] {
-        for scale in [1, 2] {
-            rect := ComputeDockedRect(edge, false, wa, scale, appCount, true)
-            pillFrame := {rect: rect, scale: scale, sticky: false, edge: edge, detached: true}
-            for bs in [0, 40, 100] {
-                label := edge " scale=" scale " stretch=" bs
-                canvas := ComputePillTrailCanvas(edge, rect, scale, 14, bs)
-                pos := ApplyBreathFloat(rect, edge, 22.7, scale, bs)
-                Check(checks, pos.x > canvas.x && pos.y > canvas.y && pos.x + pos.w < canvas.x + canvas.w
-                    && pos.y + pos.h < canvas.y + canvas.h, "Peak trail bounds " label)
-                pos := ApplyBreathFloat(rect, edge, 8.7, scale, bs)
-                Check(checks, pos.x >= canvas.x && pos.y >= canvas.y && pos.x + pos.w <= canvas.x + canvas.w
-                    && pos.y + pos.h <= canvas.y + canvas.h, "Sweep trail bounds " label)
-                for elapsed in [110, 205] {
-                    trail := {canvas: canvas, baseRect: rect, edge: edge, scale: scale, alpha: 0.8, baseFloatPx: 8.7,
-                        floatPx: 8.7, nudgeElapsed: elapsed, nudgeAmp: 14, alertTier: 0, breathScale: bs, pillFrame: pillFrame}
-                    baseline := GdiCount()
-                    painted := DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail))
-                    delta := GdiCount() - baseline
-                    Check(checks, painted && delta = 0, "Vector trail " label " at " elapsed " ms GDI delta " delta)
-                    baseline := GdiCount()
-                    bmp := RenderToCachedBitmap(rect.w, rect.h, PaintCollapsedPill.Bind(pillFrame))
-                    try {
-                        trail.pillBmp := bmp
-                        painted := bmp && DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail))
-                    } finally DisposeCachedBitmap(&bmp)
-                    delta := GdiCount() - baseline
-                    Check(checks, painted && delta = 0, "Bitmap trail " label " at " elapsed " ms GDI delta " delta)
-                }
-            }
-        }
-    }
-    trailBefore := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-    for edge in ["left", "right", "top", "bottom"] {
-        rect := ComputeDockedRect(edge, false, wa, 1, appCount, true)
-        canvas := ComputePillTrailCanvas(edge, rect, 1)
-        for pos in [rect, ApplyBreathFloat(rect, edge, 14, 1)]
-            Check(checks, pos.x >= canvas.x && pos.y >= canvas.y && pos.x + pos.w <= canvas.x + canvas.w
-                && pos.y + pos.h <= canvas.y + canvas.h, "trail bounds " edge " " A_Index)
-        pillFrame := {rect: rect, scale: 1, sticky: false}
-        trail := {canvas: canvas, baseRect: rect, edge: edge, scale: 1, alpha: 0.8, baseFloatPx: 8.7,
-            floatPx: 8.7, nudgeElapsed: 220, nudgeAmp: 14, alertTier: 0, pillFrame: pillFrame}
-        Check(checks, DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail)), "off-screen trail " edge)
-        bmp := RenderToCachedBitmap(rect.w, rect.h, PaintCollapsedPill.Bind(pillFrame))
-        try {
-            trail.pillBmp := bmp
-            trail.alertTier := 2
-            Check(checks, bmp && DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail)), "cached trail " edge)
-        } finally DisposeCachedBitmap(&bmp)
-    }
-    trailAfter := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-    Check(checks, trailBefore = trailAfter, "trail GDI delta " (trailAfter - trailBefore))
-
-    idle := StepBreathState(NewBreathState(), 40, 80, 20, 16, 400, 1, false)
-    breath := NewBreathState()
-    near := StepBreathState(breath, 40, 80, 20, 16, 8, 1, false)
-    still := StepBreathState(breath.Clone(), 40, 80, 36, 16, 8, 1, false)
-    moving := StepBreathState(breath, 40, 110, 36, 16, 8, 1, false)
-    Check(checks, near.energy > idle.energy && near.alpha > idle.alpha
-        && moving.energy > still.energy && moving.alpha > still.alpha, "proximity and cursor velocity raise breath energy")
-    breath.switchUntil := 936
-    bounded := true
-    Loop 400 {
-        b := StepBreathState(breath, 40, 110, 36 + A_Index * 16, 16, A_Index < 200 ? 8 : 400,
-            1, Mod(A_Index, 2), A_Index < 200 ? 2 : 0)
-        bounded := bounded && b.alpha >= 0 && b.alpha <= 1 && b.energy >= 0 && b.energy <= 1 && b.wave >= 0 && b.wave <= 1
-    }
-    Check(checks, bounded && b.energy < 0.01, "breathing bounds and smooth decay")
-
     before := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     ctx := contexts["Codex"], q := quotas["Codex"]
     for edge in ["left", "top"] {
