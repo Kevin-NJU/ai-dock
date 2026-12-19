@@ -507,6 +507,19 @@ ComputePopoverRect(edge, dockRect, cardRect, wa, scale, lineCount, popW := 316, 
         }
         if best
             return {x: best.x, y: best.y, w: w, h: h}
+        ; No side is completely free, so keep the one that covers the least of the window the user
+        ; is working in; the settings panel no longer glides away to make room.
+        for candidate in [[avoid.x + avoid.w + gap, y], [avoid.x - gap - w, y],
+            [x, avoid.y + avoid.h + gap], [x, avoid.y - gap - h]] {
+            cx := Max(wa.l + margin, Min(candidate[1], wa.r - margin - w))
+            cy := Max(wa.t + margin, Min(candidate[2], wa.b - margin - h))
+            cost := Max(0, Min(cx + w, avoid.x + avoid.w) - Max(cx, avoid.x))
+                * Max(0, Min(cy + h, avoid.y + avoid.h) - Max(cy, avoid.y))
+            if cost < bestCost
+                best := {x: cx, y: cy}, bestCost := cost
+        }
+        if best
+            return {x: best.x, y: best.y, w: w, h: h}
     }
     return {x: x, y: y, w: w, h: h}
 }

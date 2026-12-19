@@ -333,6 +333,17 @@ TestDockGlass(checks, apps) {
     Check(checks, (moved.x >= avoid.x + avoid.w || moved.x + moved.w <= avoid.x
             || moved.y >= avoid.y + avoid.h || moved.y + moved.h <= avoid.y)
         && moved.w = 316 && moved.h = 66, "popover steps aside for an open window")
+    tight := {l: 0, t: 0, r: 700, b: 500}
+    dock3 := ComputeDockedRect("top", true, tight, 1, apps.Length)
+    card3 := DockCardRect(dock3.vertical, 1, 1)
+    huge := {x: 0, y: 0, w: 700, h: 500}
+    crammed := ComputePopoverRect("top", dock3, card3, tight, 1, 2, 316, 66, huge)
+    plain := ComputePopoverRect("top", dock3, card3, tight, 1, 2, 316, 66)
+    Cover(r) => Max(0, Min(r.x + r.w, huge.x + huge.w) - Max(r.x, huge.x))
+        * Max(0, Min(r.y + r.h, huge.y + huge.h) - Max(r.y, huge.y))
+    Check(checks, crammed.x >= tight.l && crammed.x + crammed.w <= tight.r
+        && crammed.y >= tight.t && crammed.y + crammed.h <= tight.b
+        && Cover(crammed) <= Cover(plain), "popover covers the least of a window that leaves no free side")
     start := 1000
     opening := {from: 0, to: 1, start: start}
     step := StepPopoverMotion(opening, start + 88)
