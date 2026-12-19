@@ -196,39 +196,34 @@ ComputeQuotaDeckLayout(frame) {
             ; grows and shrinks underneath them.
             extrasSlot: {right: restCx - (rExtract + DeckOuterBand(1, scale)) - S(6), cy: restCy}}
     }
+    ; Sources sit side by side and keep their slot; selecting one only grows it in place.
     tiltT := deck.HasOwnProp("tiltT") ? Min(1.0, Max(0.0, deck.tiltT)) : (maxT > 0.05 ? 1.0 : 0.0)
     rRest := n <= 3 ? S(54) : Max(S(42), S(56 - n * 2)), rExtract := S(79)
-    restStepX := n <= 3 ? S(24) : Max(S(14), Round(S(68) / n))
-    tiltAdd := n <= 3 ? S(8) : S(4)
-    splitBaseX := area.x + S(64)
-    splitStepX := restStepX + tiltAdd
-    if n >= 4
-        splitStepX := Min(splitStepX, Max(S(10), (area.x + area.w * 0.46 - rRest - splitBaseX) / (n - 1)))
-    stepX := restStepX + (splitStepX - restStepX) * tiltT
-    stepY := 0
+    ; A source that grows in place still has to clear its neighbour, so the slot is wide enough for
+    ; the extracted band and the resting one side by side.
+    restStepX := Max(S(24), Min(Round(rExtract + DeckOuterBand(1, scale) + rRest + DeckOuterBand(0, scale) + S(8)),
+        Round((area.w - S(16) - rExtract - rRest) / Max(1, n - 1))))
+    stepX := restStepX, stepY := 0
     stackSpanX := (n - 1) * stepX
     centerBaseX := area.x + area.w / 2 - stackSpanX / 2
-    baseX := centerBaseX + (splitBaseX - centerBaseX) * maxT, baseY := area.y + S(108)
-    ; The extracted ring still has to fit once its band lifts and thickens, so the target keeps the
-    ; lifted outer radius clear of the stage edge.
-    targetCx := area.x + area.w - S(104), targetCy := baseY
+    baseX := centerBaseX, baseY := area.y + S(108)
+    splitBaseX := centerBaseX, splitStepX := restStepX
+    targetCx := activeIdx > 0 ? baseX + (activeIdx - 1) * stepX : baseX, targetCy := baseY
     slot := Min(S(96), (area.w - S(16)) / Max(1, n)), gap := Min(S(8), slot * 0.14)
     pillLeft := area.x + (area.w - (n * slot - gap)) / 2
     for index, layer in deck.layers {
         appear := QuotaDeckLayerAppear(deck, index)
         t := deck.values.Length >= index ? deck.values[index] : 0.0
         e := Min(1.0, Max(0.0, t))
-        partX := partY := 0
-        if activeIdx > 0 && index != activeIdx
-            partX := index < activeIdx ? -S(7) * maxT : S(9) * maxT
         slide := index > 1 ? (1.0 - appear) * 0.78 : 0.0
-        restCx := baseX + (index - 1) * stepX + partX - slide * stepX
-        restCy := baseY + (index - 1) * stepY + partY - slide * stepY
+        restCx := baseX + (index - 1) * stepX - slide * stepX
+        restCy := baseY - slide * stepY
         wave := e = 1.0 ? 0.0 : Sin(e * 3.141592653589793)
-        cx := restCx + (targetCx - restCx) * e
-        cy := restCy + (targetCy - restCy) * e - wave * S(14)
+        cx := restCx
+        cy := restCy - wave * S(14)
+        roll := wave * 36.0
         tiltFactor := tiltT * (1.0 - e)
-        yaw := 26.0 * tiltFactor, pitch := 15.0 * tiltFactor, roll := wave * 36.0
+        yaw := 26.0 * tiltFactor, pitch := 15.0 * tiltFactor
         xf := ComputeDiscTransform3D(yaw, pitch, roll)
         appearScale := 0.84 + 0.16 * appear
         depthScale := 1.0 - Min(0.12, (index - 1) * 0.032) * (1.0 - e)
@@ -336,7 +331,7 @@ QuotaDeckHitTest(frame, x, y) {
     if active && active.t > 0.08 && PointInDisc3D(x, y, active)
         return active.index
     split := active && active.t > 0.08
-    tilt := split ? 1.0 : layout.tiltT
+    tilt := layout.tiltT
     rest := {xf: ComputeDiscTransform3D(26 * tilt, 15 * tilt, 0)}
     for item in layout.items {
         rest.r := item.rRest * (1.0 - Min(0.12, (item.index - 1) * 0.032)) + DeckOuterBand(0, frame.scale)

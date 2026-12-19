@@ -756,7 +756,7 @@ TestQuotaDeck(checks) {
     for i, item in layout.items
         aligned := aligned && item.index = i && item.layer = agLayers[i] && item.hasIcon = (i = 1)
             && item.rRest = 54 && Abs(item.coreR - item.rRest * (1.0 - Min(0.12, (i - 1) * 0.032))) < 0.000001
-            && Flat(item.xf) && item.cx = first.cx + 24 * (i - 1)
+            && Flat(item.xf) && item.cx = first.cx + layout.splitStepX * (i - 1)
             && item.cy = layout.area.y + 108 && item.restCy = layout.baseY
     Check(checks, layout.area.h = 252 && layout.baseY = layout.area.y + 108
         && Abs((first.cx + second.cx) / 2 - (layout.area.x + layout.area.w / 2)) <= 1 && second.r < first.r,
@@ -769,29 +769,28 @@ TestQuotaDeck(checks) {
     selectedFrame := restFrame.Clone()
     selectedFrame.deck := {layers: agLayers, values: [1.0, 0.0], tiltT: 1, reveal: 1.0, hover: 1}
     selectedLayout := ComputeQuotaDeckLayout(selectedFrame), selected := selectedLayout.items[1]
-    Check(checks, selectedLayout.maxT = 1 && selected.restCx = selectedLayout.splitBaseX && selected.restCx < first.cx
+    Check(checks, selectedLayout.maxT = 1 && selected.restCx = selectedLayout.splitBaseX
         && selected.restCy = selectedLayout.baseY && selected.cx = selectedLayout.targetCx
         && selected.cy = selectedLayout.baseY && selectedLayout.targetCy = selectedLayout.baseY
-        && selectedLayout.items[2].cx = selected.restCx + 32 + 9 && selectedLayout.items[2].cy = selectedLayout.baseY,
-        "Extraction splits the centered stack left and glides the active disc right on one centerline")
-    Check(checks, Abs(selected.r - 79 - DeckOuterBand(1, 1)) < 0.000001 && Flat(selected.xf) && selectedLayout.items[2].xf.m12 != 0
+        && selectedLayout.items[2].cx = selected.restCx + selectedLayout.splitStepX
+        && selectedLayout.items[2].cy = selectedLayout.baseY,
+        "Selecting a source grows it in place and leaves the other one where it was")
+    Check(checks, Abs(selected.r - 79 - DeckOuterBand(1, 1)) < 0.000001 && Flat(selected.xf)
         && Abs(selectedLayout.items[2].yaw - 26) < 0.000001 && Abs(selectedLayout.items[2].pitch - 15) < 0.000001
         && QuotaDeckHitTest(selectedFrame, selected.cx, selected.cy) = 1
-        && QuotaDeckHitTest(selectedFrame, selected.cx - 90, selected.restCy) = 1
-        && QuotaDeckHitTest(selectedFrame, selected.cx - 120, selected.restCy + selected.rRest * 0.9 + 1) = 0
         && QuotaDeckHitTest(selectedFrame, first.cx, first.cy) = 1
-        && QuotaDeckHitTest(selectedFrame, selectedLayout.splitBaseX, selectedLayout.baseY) = 1
-        && QuotaDeckHitTest(selectedFrame, selectedLayout.splitBaseX + selectedLayout.splitStepX, selectedLayout.baseY) = 1
-        && QuotaDeckHitTest(selectedFrame, selectedLayout.splitBaseX + first.r + 4, selectedLayout.baseY) = 2
-        && QuotaDeckHitTest(selectedFrame, selectedLayout.items[2].restCx + 30, second.cy) = 2,
-        "Extracted core faces forward while invariant split slots and the glide corridor stay selectable")
+        && QuotaDeckHitTest(selectedFrame, selectedLayout.items[2].cx, selectedLayout.items[2].cy) = 2
+        && QuotaDeckHitTest(selectedFrame, selectedLayout.items[2].cx + 30, second.cy) = 2
+        && QuotaDeckHitTest(selectedFrame, layout.area.x + 4, selectedLayout.baseY) = 0,
+        "The grown source stays selectable in place and the stage edge stays empty")
     parkedX := first.restCx + 23, parkedY := first.restCy
     locked := true
     Loop 101 {
         selectedFrame.deck.tiltT := selectedFrame.deck.values[1] := (A_Index - 1) / 100.0
         locked := locked && QuotaDeckHitTest(selectedFrame, parkedX, parkedY) = 1
     }
-    Check(checks, locked && QuotaDeckHitTest(restFrame, first.restCx + first.r + 6, second.restCy) = 2,
+    Check(checks, locked && QuotaDeckHitTest(restFrame, second.restCx, second.restCy) = 2
+        && QuotaDeckHitTest(restFrame, first.restCx + first.r + 6, second.restCy) = 0,
         "Exposed resting hit targets remain locked through extraction")
 
     qSweepQuota := qAg
@@ -863,8 +862,9 @@ TestQuotaDeck(checks) {
         "Sequential discs precede staggered 750 ms arc sweeps")
     probe.UpdateQuotaDeckState(disp, 2075, 0, 0)
     Check(checks, QuotaDeckArcReveal(disp.deck, 2) = 1 && !probe.deckActive, "Final arc settles at 975 ms")
-    probe.UpdateQuotaDeckState(disp, 2083, layout.targetCx, layout.targetCy)
-    probe.UpdateQuotaDeckState(disp, 2089, layout.targetCx, layout.targetCy)
+    emptyX := layout.area.x + 4, emptyY := layout.baseY
+    probe.UpdateQuotaDeckState(disp, 2083, emptyX, emptyY)
+    probe.UpdateQuotaDeckState(disp, 2089, emptyX, emptyY)
     tilted := restFrame.Clone(), tilted.deck := disp.deck
     Check(checks, !probe.deckHoverLayer && probe.tiltAnim.to > 0 && ComputeQuotaDeckLayout(tilted).items[1].xf.m12 != 0,
         "Hovering the empty stage tilts the stack independently")
@@ -873,7 +873,7 @@ TestQuotaDeck(checks) {
         Check(checks, !probe.deckHoverLayer && !disp.deck.hover && !probe.deckValues[1]
             && probe.deckPendingLayer = 1 && probe.deckActive, "Brief hover stays pending at " tick " ms")
     }
-    probe.UpdateQuotaDeckState(disp, 2180, layout.targetCx, layout.targetCy)
+    probe.UpdateQuotaDeckState(disp, 2180, emptyX, emptyY)
     Check(checks, !probe.deckHoverLayer && !probe.deckValues[1] && !probe.deckPendingLayer
         && !probe.deckPendingSince, "Empty stage cancels a brief hover")
     probe.UpdateQuotaDeckState(disp, 2200, parkedX, parkedY)
@@ -1368,11 +1368,14 @@ TestMagnificationGlass(checks, apps, wa, quotas, process) {
                 along := vertical ? 0 : 1, across := 1 - along
                 ax := Round(activeBar.dotX), ay := Round(activeBar.dotY)
                 rx := Round(runningBar.dotX), ry := Round(runningBar.dotY)
-                idleAlpha := TestPixelAlpha(cached, Round(idleBar.dotX), Round(idleBar.dotY))
+                Lum(bmp, x, y) {
+                    c := TestPixelArgb(bmp, x, y)
+                    return ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255)
+                }
                 Check(checks, TestPixelAlpha(cached, ax + 13 * along, ay + 13 * across) > 250
-                    && TestPixelAlpha(cached, ax + 5 * across, ay + 5 * along) < 250
-                    && TestPixelAlpha(cached, rx, ry) > idleAlpha
-                    && TestPixelAlpha(cached, rx + 13 * along, ry + 13 * across) < 250,
+                    && Lum(cached, ax + 5 * across, ay + 5 * along) + 40 < Lum(cached, ax + 13 * along, ay + 13 * across)
+                    && Lum(cached, rx, ry) > Lum(cached, Round(idleBar.dotX), Round(idleBar.dotY))
+                    && Lum(cached, rx + 13 * along, ry + 13 * across) + 40 < Lum(cached, rx, ry),
                     "Active and running shelf bar pixels " edge)
                 probe.expandMotion := {to: 1}, probe.expandT := 0.25, probe.borderGlowFade := 0.3125
                 probe.winRect := InterpolateDockRect(ComputeDockedRect(edge, false, wa, 2, count), full, 0.25)

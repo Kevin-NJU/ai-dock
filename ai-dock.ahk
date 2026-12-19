@@ -2744,8 +2744,8 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
         return
     ; The slot is anchored where the ring ends up, not where it happens to be this frame, so a ring
     ; that is still gliding cannot drag the text along with it.
-    anchorX := item.e >= 0.5 ? layout.targetCx : item.restCx
-    anchorY := item.e >= 0.5 ? layout.targetCy : item.restCy
+    anchorX := item.restCx
+    anchorY := item.restCy
     labelText := TelemetryUiText(row.label), valueText := TelemetryUiText(row.value)
     resetText := TelemetryUiText(row.reset)
     labelH := S(16), valueH := S(22), resetH := S(15), boxH := labelH + valueH + resetH
@@ -2795,8 +2795,7 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
                 otherOuter := otherCore - Round(8.5 * scale)
                     + DeckTubeWidth(DeckStroke(other.e >= 0.5 ? 1.0 : 0.0, scale), scale) / 2
                 margin := S(4)
-                otherX := other.e >= 0.5 ? layout.targetCx : other.restCx
-                otherY := other.e >= 0.5 ? layout.targetCy : other.restCy
+                otherX := other.restCx, otherY := other.restCy
             }
             nx := Max(x, Min(otherX, x + w)), ny := Max(y, Min(otherY, y + h))
             ; The side slots already stand off by the gap, so the margin has to stay below it or the
@@ -4795,6 +4794,9 @@ PaintDockGlass(frame, g) {
             PaintCapsuleDropShadow(g, capPath, frame.scale, depth, opacity, edge)
         ; Extend the vertical brush beyond the curved edge to avoid wrapping its colors.
         extra := !r.vertical && layout.totalExtra ? S(20) : 0
+        ; An opaque backing keeps desktop icons from reading through the shell.
+        PaintGlassPath(g, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0), bounds.w, bounds.h + extra,
+            Fade(0xFF1C1F26), 0, 0)
         PaintGlassPath(g, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0), bounds.w, bounds.h + extra,
             Fade((topA << 24) | 0x1C1F26), 0x5A000000, 1, Fade((botA << 24) | 0x0D0F13))
         PaintGlassDepthOverlay(g, capPath, bounds, frame.scale, depth, radius, opacity)
