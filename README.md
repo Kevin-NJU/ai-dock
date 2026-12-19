@@ -2,28 +2,45 @@
 
 AI Dock是Windows多AI悬浮条。点击图标可切换窗口或启动应用，悬浮条显示Codex、Antigravity和Qoder CN的额度与上下文占用。
 
-## v1.1.0新增功能
-
-- 独立的Memory Island副岛可打开Memory Hub。黑曜石液态玻璃侧边栏将跨Agent会话、项目进展和交接单汇入同一条时间线。
-- 从会话生成交接单，核对工作目录后即可一键派发给Codex或Qoder。内置的`agent-bridge`可通过MCP共享记忆。
-- 优化主副窗的展开与收起顺序，支持调整玻璃深度、边框辉光和流光强度。
+版本变化见[CHANGELOG.md](CHANGELOG.md)。
 
 ## 运行环境
 
-要求Windows 10/11、AutoHotkey v2与Node.js 22.5+。Memory Hub使用内置的`node:sqlite`，外部npm依赖为零。请将`node.exe`加入PATH。使用早期Node.js 22版本时可能需要`--experimental-sqlite`。
+要求Windows 10/11、AutoHotkey v2与Node.js 24.2+。Memory Hub使用内置的`node:sqlite`，外部npm依赖为零。请将`node.exe`加入PATH。
+
+## 目录结构
+
+| 目录 | 内容 |
+|---|---|
+| `ai-dock.ahk` | 唯一入口，含`--selftest`与`--preview-*`开发入口 |
+| `src/` | 设置界面、配额面板、面板扩展与无头自测 |
+| `scripts/` | 额度与上下文采集器、Codex CLI路由、后台子进程守卫 |
+| `native/` | 玻璃圆环着色器源码`quota-glass.cpp`、构建脚本`build.cmd`与产物`quota-glass.dll` |
+| `config/` | `apps.example.ini`与`settings.example.ini`模板 |
+| `data/` | 本机配置、窗口状态与采集缓存，全部不入库 |
+| `assets/icons/` | 随程序分发的图标 |
+| `memory-hub/` | Memory Hub服务与`agent-bridge` |
 
 ## 快速上手
 
 在项目根目录打开PowerShell，复制缺少的配置文件。
 
 ```powershell
-if (!(Test-Path .\apps.ini)) { Copy-Item .\apps.example.ini .\apps.ini }
-if (!(Test-Path .\settings.ini)) { Copy-Item .\settings.example.ini .\settings.ini }
+if (!(Test-Path .\data\apps.ini)) { Copy-Item .\config\apps.example.ini .\data\apps.ini }
+if (!(Test-Path .\data\settings.ini)) { Copy-Item .\config\settings.example.ini .\data\settings.ini }
 ```
 
-用UTF-8编辑`apps.ini`，将`<YourUsername>`替换为本机用户名。用`[Apps]`下的`order`排列应用，核对各应用的`match_exes`、`title_contains`和`launch`。含空格的启动路径需保留双引号。
+用UTF-8编辑`data\apps.ini`，将`<YourUsername>`替换为本机用户名。用`[Apps]`下的`order`排列应用，核对各应用的`match_exes`、`title_contains`和`launch`。含空格的启动路径需保留双引号。
 
 双击`ai-dock.ahk`运行。点击Memory Island或按`Ctrl+Alt+M`打开[Memory Hub](http://127.0.0.1:47891)。也可单独运行`memory-hub\open-memory-hub.vbs`。派发前请安装并登录对应CLI，核对任务范围和工作目录。
+
+## 原生模块
+
+`native\quota-glass.dll`是可选加速模块，缺失时自动退回GDI+绘制。需要Visual Studio Build Tools时在项目根目录执行：
+
+```powershell
+cmd /c native\build.cmd
+```
 
 ## 可选MCP配置
 
@@ -45,6 +62,7 @@ if (!(Test-Path .\settings.ini)) { Copy-Item .\settings.example.ini .\settings.i
 - `AMH_DEFAULT_CWD`指定默认派发目录，默认为用户主目录。
 - `AMH_NPM_MODULES`指定全局npm模块目录，默认为`%APPDATA%\npm\node_modules`。
 - `AGENT_BRIDGE_MEMORY_DIR`指定共享记忆目录，默认为`%USERPROFILE%\.agents\memory`。请让Memory Hub和MCP客户端使用同一目录。
+- `AMH_LOG_FILE`指定Memory Hub日志路径，默认为`data\memory-hub.log`。
 
 ## 自测
 
@@ -52,12 +70,10 @@ if (!(Test-Path .\settings.ini)) { Copy-Item .\settings.example.ini .\settings.i
 
 ```powershell
 AutoHotkey64.exe .\ai-dock.ahk --selftest
-node .\quota-collector.cjs --selftest
-node .\context-collector.cjs --selftest
-node .\memory-hub\test.mjs
-node .\memory-hub\server.mjs --selftest
-node .\memory-hub\bridge\test.mjs
+npm test
 ```
+
+`npm test`依次运行Memory Hub、`agent-bridge`、Codex路由和两个采集器的自测。`--selftest`不依赖本机`data\apps.ini`，缺少时自动读取`config\apps.example.ini`。
 
 ## 隐私
 

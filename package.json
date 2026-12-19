@@ -1,0 +1,12 @@
+{
+  "name": "ai-dock",
+  "version": "1.2.0",
+  "private": true,
+  "description": "AI Dock - a glass dock with quota decks for Codex, Antigravity and Qoder CN",
+  "engines": {
+    "node": ">=24.2"
+  },
+  "scripts": {
+    "test": "node memory-hub/test.mjs && node memory-hub/bridge/test.mjs && node scripts/codex-cli.mjs --route-selftest && node scripts/quota-collector.cjs --selftest && node scripts/context-collector.cjs --selftest"
+  }
+}
