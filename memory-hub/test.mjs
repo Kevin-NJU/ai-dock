@@ -11,7 +11,8 @@ import { Script } from 'node:vm';
 
 const root = await mkdtemp(join(tmpdir(), 'amh-'));
 const server = join(import.meta.dirname, 'server.mjs');
-const env = { ...process.env, AMH_CACHE_FILE: join(root, 'memory-cache.ini'), AMH_QUOTA_FILE: join(root, 'quota-cache.ini') };
+const env = { ...process.env, AMH_CACHE_FILE: join(root, 'memory-cache.ini'), AMH_QUOTA_FILE: join(root, 'quota-cache.ini'),
+  AMH_LOG_FILE: join(root, 'memory-hub.log') };
 const options = { env, windowsHide:true, timeout:30000 };
 let child, base;
 async function request(path, status = 200, payload, headers = {}) {

@@ -8,7 +8,9 @@ export function logPath() {
 export function logLine(message) {
   const file = logPath();
   try {
-    if (fs.existsSync(file) && fs.statSync(file).size > 512 * 1024) fs.renameSync(file, file + '.1');
+    if (fs.existsSync(file) && fs.statSync(file).size > 512 * 1024) {
+      fs.renameSync(file, file.replace(/\.log$/, '-old.log'));
+    }
     fs.appendFileSync(file, new Date().toISOString() + ' ' + message + '\n');
   } catch {}
 }
