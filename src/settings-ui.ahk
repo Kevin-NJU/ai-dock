@@ -1185,7 +1185,7 @@ class SettingsWindow {
 
     InvalidateStartup() => this.startupCached := false
 
-    ComputeUiCacheSig() {
+    ComputeUiCacheSig(fx := 0) {
         sig := this.scale "|" this.tab "|" this.status "|" this.hoverKey "|" this.editKey "|" this.editText
             . "|" this.editSelectAll "|" this.caretOn "|" this.captureKey
             . "|" this.pressCaptureKey "|" this.pressInside
@@ -1201,23 +1201,32 @@ class SettingsWindow {
             sig .= "|disabled:" StrLen(name) ":" name "=" disabled
         ; The fx values are read from the live motions: a string cached during the last full repaint
         ; would let the signature hit swallow every animation frame in between.
-        if this.HasOwnProp("fxSeg")
-            sig .= this.FxSig(this.BuildFx())
+        if this.HasOwnProp("fxSeg") {
+            if !IsObject(fx)
+                fx := this.BuildFx()
+            sig .= this.FxSig(fx)
+        }
         return sig
     }
 
-    RenderSnapshot() {
+    RenderSnapshot(fx := 0) {
         Critical(100)
         if this.uiCache.painting {
             this.paintPending := true
             return this.uiCacheBmp
         }
+        ; The signature is built once per frame and the fx state behind it is the one the repaint
+        ; uses, so a frame that repaints no longer pays for two extra fx builds and a second
+        ; signature walk over every setting.
+        if !IsObject(fx)
+            fx := this.BuildFx()
+        sig := this.ComputeUiCacheSig(fx)
         ; An unchanged signature means the cached bitmap is still current: skip the full repaint.
-        if this.uiCacheBmp && this.uiCacheSig == this.ComputeUiCacheSig()
+        if this.uiCacheBmp && this.uiCacheSig == sig
             return this.uiCacheBmp
-        this.uiCache.RenderToSelf(this.rect.w, this.rect.h, PaintSettingsGlass.Bind(this.BuildFrame()))
+        this.uiCache.RenderToSelf(this.rect.w, this.rect.h, PaintSettingsGlass.Bind(this.BuildFrame(fx)))
         this.uiCacheBmp := this.uiCache.image
-        this.uiCacheSig := this.ComputeUiCacheSig()
+        this.uiCacheSig := sig
         return this.uiCacheBmp
     }
 
@@ -1442,11 +1451,20 @@ class SettingsWindow {
     }
 
     StartFxTimer() {
+        ; The fx frames come from the frame loop, so the idle glow timer has to stand down or it
+        ; presents the same surface underneath the animation.
+        SetTimer(this.glowTimer, 0)
         if this.owner.HasOwnProp("frameTimer") && this.owner.frameTimer {
             this.owner.SetFrameRate(8)
             return
         }
         SetTimer(this.fxTimer, 12)
+    }
+
+    ArmGlowTimer() {
+        if this.visible && !this.closing && !this.animMotion && !this.glowOnTick
+            && IsObject(this.owner) && this.owner.settings.borderGlow > 0
+            SetTimer(this.glowTimer, 28)
     }
 
     FxReady() => this.visible && !this.closing && !this.animMotion && this.FxMotionMode() > 0
@@ -1612,6 +1630,7 @@ class SettingsWindow {
             this.ClearFx()
             if this.visible
                 this.Paint()
+            this.ArmGlowTimer()
             return false
         }
         now := now ? now : NowMs()
@@ -1674,8 +1693,11 @@ class SettingsWindow {
         for _, key in done
             this.fxShape.Delete(key)
         this.Paint()
-        if !live
+        if !live {
             SetTimer(this.fxTimer, 0)
+            ; The animation is over, so the idle glow timer takes the surface back.
+            this.ArmGlowTimer()
+        }
         return live
     }
 
@@ -1747,12 +1769,13 @@ class SettingsWindow {
         return fx
     }
 
-    BuildFrame() {
+    BuildFrame(fx := 0) {
         this.appData := ResolveEffectiveApps(this.owner.allApps, this.settings)
         this.layout := BuildSettingsLayout(this.tab, this.settings, this.appData, this.scale)
         if this.tab = "Behavior"
             this.layout.controls["startup"].value := this.StartupEnabled()
-        fx := this.BuildFx()
+        if !IsObject(fx)
+            fx := this.BuildFx()
         this.fxSigCache := this.FxSig(fx)
         return {layout: this.layout, hoverKey: this.hoverKey, status: this.status,
             editKey: this.editKey, editText: this.editText, editSelectAll: this.editSelectAll, caretOn: this.caretOn,
@@ -1781,6 +1804,15 @@ class SettingsWindow {
             24, SurfaceGlowPalette("panel"), 1, this.gui.Hwnd)
     }
 
+    ; Shows the cache that was just repainted, without the glow pass. A live fx frame has already
+    ; paid for a whole-surface repaint, so presenting the same pixels a second time through the
+    ; eight inset strokes, the two sweeps and the pointer glow is what made a button click stutter.
+    PresentUiCache() {
+        this.lastGlowAt := NowMs()
+        this.surface.PresentCachedGlow(this.uiCache, this.rect, this.scale, this.lastGlowAt, 0, 0, 0,
+            24, SurfaceGlowPalette("panel"), 1, this.gui.Hwnd)
+    }
+
     Paint() {
         Critical(100)
         if this.inPaint || this.uiCache.painting || this.surface.painting {
@@ -1804,11 +1836,24 @@ class SettingsWindow {
                         ; RenderSnapshot keeps the cached bitmap when the signature is unchanged,
                         ; so a steady panel only runs the glow step.
                         this.RenderSnapshot()
-                        this.StepGlow()
+                        if this.FxLive()
+                            ; A live fx frame has just repainted the whole panel, so the glow pass
+                            ; would be a second full-surface present for the same pixels. The frame
+                            ; is shown without the rim glow until the animation settles.
+                            this.PresentUiCache()
+                        else
+                            this.StepGlow()
                     } else {
                         SetTimer(this.glowTimer, 0)
                         this.glowOnTick := true
-                        this.ReleaseUiCache()
+                        ; The DIB is only a spare while the glow is off, and the panel size only
+                        ; changes on a display change, which releases it anyway. Tearing the whole
+                        ; surface down and reallocating it on every paint buys nothing.
+                        if this.uiCache.painting {
+                            this.paintPending := true
+                        } else {
+                            this.uiCacheBmp := 0, this.uiCacheSig := ""
+                        }
                         this.surface.PresentPainted(this.rect, PaintSettingsGlass.Bind(this.BuildFrame()), this.gui.Hwnd)
                     }
                 }

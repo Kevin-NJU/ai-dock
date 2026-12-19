@@ -16,6 +16,8 @@ MAG_SPREAD_PX := 52.0
 ; ten full repaints a second to look alive.
 GLOW_IDLE_MS := 100
 FRAME_TARGET_MS := 16.667
+; A frame that has something moving on screen is asked for every 8 ms; an idle frame keeps 60 Hz.
+FRAME_FAST_MS := 8.0
 ROUTE_ROW_PX := 50
 ROUTE_TRACK_PAD_PX := 4
 ROUTE_TRACK_GAP_PX := 6
@@ -1915,9 +1917,12 @@ class LayeredSurface {
                 if depth >= 0
                     PaintUnfoldingBevel(g, shellPath, {x: p, y: p, w: w, h: h}, scale, depth, Min(1.0, Max(0.15, t * 1.15)))
                 if glowPct > 0 && t > 0.05
+                    ; The key is quantised, because an unfolding rect changes width and height on
+                    ; every frame and an exact key would rebuild all eight inset paths every time.
+                    ; 4 px on a rounded panel moves the inset stroke by a hundredth of a pixel.
                     PaintGlassBorderEffects(g, shellPath, {x: p, y: p, w: w, h: h}, nowMs, scale,
                         glowPct / 100.0 * Min(1.0, t * 1.3), pointer, pal.primary, pal.tint, neonPct / 100.0, pal.secondary,
-                        "unfold|" p "|" w "|" h "|" r "|" scale)
+                        "unfold|" p "|" Round(w / 4) * 4 "|" Round(h / 4) * 4 "|" Round(r / 4) * 4 "|" scale)
                 Gp("Flush", "Ptr", g, "Int", 1)
             } finally Gp("DeletePath", "Ptr", shellPath)
             this.lastW := curRect.w, this.lastH := curRect.h
@@ -2662,6 +2667,43 @@ class GlassFadeAttributes {
     static matrix := Buffer(100, 0)
 }
 
+; A tube bitmap only wraps a pixel buffer, so one per size is enough: copying the cached pixels into
+; it is far cheaper than building and disposing a GDI+ bitmap for every tube of every frame.
+class DeckTubeBitmaps {
+    static bitmaps := Map(), order := []
+
+    static Get(n) {
+        if this.bitmaps.Has(n)
+            return this.bitmaps[n]
+        buf := Buffer(n * n * 4)
+        bmp := 0
+        Gp("CreateBitmapFromScan0", "Int", n, "Int", n, "Int", n*4, "Int", 0xE200B, "Ptr", buf, "Ptr*", &bmp)
+        if !bmp
+            return 0
+        rec := {bmp: bmp, buf: buf}
+        this.bitmaps[n] := rec, this.order.Push(n)
+        if this.order.Length > 24 {
+            Loop 8 {
+                if !this.order.Length
+                    break
+                stale := this.order[1]
+                this.order.RemoveAt(1)
+                if this.bitmaps.Has(stale) {
+                    Gp("DisposeImage", "Ptr", this.bitmaps[stale].bmp)
+                    this.bitmaps.Delete(stale)
+                }
+            }
+        }
+        return rec
+    }
+
+    static Release() {
+        for n, rec in this.bitmaps
+            Gp("DisposeImage", "Ptr", rec.bmp)
+        this.bitmaps.Clear(), this.order.Length := 0
+    }
+}
+
 GlassImage(g, bitmap, x, y, w, h, alpha := 1.0, fastMode := false, cropW := 0, cropH := 0) {
     if IsObject(bitmap) {
         dx := w * bitmap.pad / bitmap.size, dy := h * bitmap.pad / bitmap.size
@@ -2677,8 +2719,18 @@ GlassImage(g, bitmap, x, y, w, h, alpha := 1.0, fastMode := false, cropW := 0, c
     exact := Abs(w - srcW) < 0.01 && Abs(h - srcH) < 0.01
     Gp("SetInterpolationMode", "Ptr", g, "Int", exact || fastMode ? 3 : 7)
     Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
-    if alpha >= 0.995 && srcW = imgW && srcH = imgH {
-        Gp("DrawImageRect", "Ptr", g, "Ptr", bitmap, "Float", x, "Float", y, "Float", w, "Float", h)
+    ; The colour matrix only exists to fade the source, so an opaque draw does not need one at all.
+    ; The uncropped case drops the source rectangle too; a cropped one has to keep it, which is why
+    ; the comparison has to look at the crop rather than at the surface capacity.
+    if alpha >= 0.99 {
+        if srcW = imgW && srcH = imgH {
+            Gp("DrawImageRect", "Ptr", g, "Ptr", bitmap, "Float", x, "Float", y, "Float", w, "Float", h)
+            return
+        }
+        Gp("DrawImageRectRect", "Ptr", g, "Ptr", bitmap,
+            "Float", x, "Float", y, "Float", w, "Float", h,
+            "Float", 0.0, "Float", 0.0, "Float", srcW, "Float", srcH, "Int", 2,
+            "Ptr", 0, "Ptr", 0, "Ptr", 0)
         return
     }
     attr := GlassFadeAttributes.attr, matrix := GlassFadeAttributes.matrix
@@ -2702,6 +2754,7 @@ GlassImage(g, bitmap, x, y, w, h, alpha := 1.0, fastMode := false, cropW := 0, c
 ; Everything the renderer keeps for the whole process is freed here, before GDI+ is shut down.
 ReleaseGlassStatics() {
     PaintGlassBorderEffects(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "", true)
+    DeckTubeBitmaps.Release()
     GlassTextFont(0, 0, true)
     GlassTextFormat(0, true)
     GlassTextFamily(true)
@@ -3369,7 +3422,7 @@ DeckGlassModulePath() {
 
 DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacity,
     lx, ly, ms, behind, gap, tick, strength, wall, slotId := 0) {
-    static cache := Map(), order := [], slots := Map(), scratch := 0
+    static cache := Map(), order := [], slots := Map(), spare := Map()
     ; Shading one tube costs about 2 ms and the deck asks for six of them per frame, so the animated
     ; inputs are quantised: a settled deck, and roughly every second frame of an entrance, a hover or
     ; a petal spring, reuse pixels that were already shaded. The buffer is drawn centred from its own
@@ -3390,9 +3443,13 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
     rec := slots.Get(slot, 0)
     ; The reused pixels have to come from the same geometry and from an equivalent animated state.
     ; A petal that is being selected or lifted changes its radius and width, and handing back the
-    ; previous pixels there makes it jump, so any geometry change disables the skip outright.
+    ; previous pixels there makes it jump, so any geometry change disables the skip outright. The
+    ; radius and the width are compared against the quantisation the key above already uses
+    ; (2 px on the radius, 1 px on the width), so a band that only drifted inside one key step
+    ; still reuses its pixels instead of being shaded again on every single frame.
     if rec && !rec.skipped && rec.ms != ms && Abs(ms - rec.ms) < 120
-        && rec.r = r && rec.width = width && rec.start = start && rec.sweep = sweep && rec.scale = scale
+        && Abs(r - rec.r) <= 0.75 && Abs(width - rec.width) <= 0.5
+        && rec.start = start && rec.sweep = sweep && rec.scale = scale
         && rec.gap = gap && rec.behind = behind && rec.wall = wall
         && Abs(progress - rec.progress) <= 0.04 && Abs(opacity - rec.opacity) <= 0.03
         && Abs(tick - rec.tick) <= 0.02 && Abs(strength - rec.strength) <= 0.05
@@ -3401,16 +3458,17 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
         rec.skipped := true
         return rec.pixels
     }
+    ; The shader writes straight into the buffer the caller gets back, and a buffer that has fallen
+    ; out of the cache is recycled instead of allocating a new one on every miss. The pool is keyed
+    ; by byte size so a recycled buffer is always exactly the size the caller derives its own n from.
     bytes := n * n * 4
-    if !scratch || scratch.Size < bytes
-        scratch := Buffer(bytes)
-    DllCall("kernel32\RtlZeroMemory", "Ptr", scratch, "Ptr", bytes)
-    DllCall(render, "Ptr", scratch, "Int", n, "Double", r, "Double", width, "Double", scale,
+    pool := spare.Get(bytes, 0)
+    pixels := pool && pool.Length ? pool.Pop() : Buffer(bytes)
+    DllCall("kernel32\RtlZeroMemory", "Ptr", pixels, "Ptr", bytes)
+    DllCall(render, "Ptr", pixels, "Int", n, "Double", r, "Double", width, "Double", scale,
         "Double", start, "Double", sweep, "Double", progress, "UInt", color, "Double", opacity,
         "Double", lx, "Double", ly, "Double", ms, "Double", behind, "Double", gap,
         "Double", tick, "Double", strength, "Double", wall)
-    pixels := Buffer(bytes)
-    DllCall("kernel32\RtlMoveMemory", "Ptr", pixels, "Ptr", scratch, "Ptr", bytes)
     if slots.Count > 64
         slots.Clear()
     slots[slot] := {pixels: pixels, ms: ms, skipped: false, progress: progress, r: r, width: width, color: color,
@@ -3423,7 +3481,24 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
                 break
             stale := order[1]
             order.RemoveAt(1)
+            if !cache.Has(stale)
+                continue
+            freed := cache[stale]
             cache.Delete(stale)
+            ; A buffer a slot record still hands back on a skip must not be overwritten underneath it.
+            held := false
+            for _, live in slots {
+                if live.pixels == freed {
+                    held := true
+                    break
+                }
+            }
+            if !held {
+                if !spare.Has(freed.Size)
+                    spare[freed.Size] := []
+                if spare[freed.Size].Length < 8
+                    spare[freed.Size].Push(freed)
+            }
         }
     }
     return pixels
@@ -3458,13 +3533,14 @@ PaintDeckGlassTube(g, r, start, sweep, stroke, color, progress, context) {
             lx, ly, context.nowMs, behind, gap, tick, strength, wall,
             context.HasOwnProp("index") ? context.index : 0)
         n := Round(Sqrt(pixels.Size / 4))
-        bmp := 0
-        Gp("CreateBitmapFromScan0", "Int", n, "Int", n, "Int", n*4, "Int", 0xE200B, "Ptr", pixels, "Ptr*", &bmp)
-        if bmp {
+        ; The pixels are copied into a bitmap that is kept per size, so a frame whose tubes all come
+        ; from the cache no longer pays for a GDI+ bitmap per tube.
+        rec := DeckTubeBitmaps.Get(n)
+        if rec {
+            DllCall("kernel32\RtlMoveMemory", "Ptr", rec.buf, "Ptr", pixels, "Ptr", n * n * 4)
             context.nativeTick := true
-            try Gp("DrawImageRectRectI", "Ptr", g, "Ptr", bmp, "Int", -n//2, "Int", -n//2, "Int", n, "Int", n,
+            Gp("DrawImageRectRectI", "Ptr", g, "Ptr", rec.bmp, "Int", -n//2, "Int", -n//2, "Int", n, "Int", n,
                 "Int", 0, "Int", 0, "Int", n, "Int", n, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
-            finally Gp("DisposeImage", "Ptr", bmp)
             return
         }
     }
@@ -6909,13 +6985,16 @@ class AIDock {
     }
 
     ScheduleFrame() {
-        ; One 16.667 ms target with an accumulated deadline. A frame that finishes inside its slot
-        ; keeps the cadence; a frame that overran it must not wait for the next slot, or a paint that
-        ; is only slightly too slow would halve the frame rate.
+        ; One accumulated deadline. A frame that finishes inside its slot keeps the cadence; a frame
+        ; that overran it must not wait for the next slot, or a paint that is only slightly too slow
+        ; would halve the frame rate.
         now := QpcMs()
+        ; requestedFast is what the frame just decided about itself, so the slot follows the work
+        ; instead of the other way round: 8 ms while anything moves, 16.667 ms once it has settled.
+        fast := this.HasOwnProp("requestedFast") && this.requestedFast
         this.SetHiResTimer(true)
         next := this.HasOwnProp("nextFrameAt") ? this.nextFrameAt : now
-        target := next + FRAME_TARGET_MS
+        target := next + (fast ? FRAME_FAST_MS : FRAME_TARGET_MS)
         if target <= now
             target := now + 1
         this.nextFrameAt := target
@@ -7427,13 +7506,15 @@ class AIDock {
     }
 
     ; Magnification, the indicator springs, the islands and the breathing pill all own the frame while
-    ; they run, so the window walk waits for them instead of stalling a paint.
+    ; they run, so the window walk waits for them instead of stalling a paint. The quota deck entrance
+    ; shades four tubes per frame, so it owns the frame for exactly the same reason.
     IsWindowScanBusy() {
         return this.dragging || this.expandMotion || this.snapMotion || this.popMotion
             || (this.HasOwnProp("settingsWin") && this.settingsWin && this.settingsWin.animMotion)
             || this.highlightMotion || this.magSpringStepped
             || (this.HasOwnProp("indicators") && this.indicators && this.indicators.active)
             || this.islandMotion || this.memIslandMotion || this.pillMotion
+            || (this.HasOwnProp("deckActive") && this.deckActive)
             || (!this.dockState.expanded && this.breath.energy > 0.06)
     }
 
