@@ -15,9 +15,9 @@ jobs:
           node-version: '24'
       - run: node memory-hub/test.mjs
       - run: node memory-hub/bridge/test.mjs
-      - run: node codex-cli.mjs --route-selftest
-      - run: node quota-collector.cjs --selftest
-      - run: node context-collector.cjs --selftest
+      - run: node scripts/codex-cli.mjs --route-selftest
+      - run: node scripts/quota-collector.cjs --selftest
+      - run: node scripts/context-collector.cjs --selftest
 
   autohotkey:
     runs-on: windows-latest
