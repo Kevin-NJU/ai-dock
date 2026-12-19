@@ -439,7 +439,7 @@ QuotaHeaderText(frame, q) {
     if prefix = ""
         prefix := frame.name
     if NormalizeCodexRoute(frame.route) = "tangmao"
-        return prefix " " Chr(0xB7) " TANGMAO"
+        return prefix " " Chr(0xB7) " TANGMAO " Chr(0xB7) " OpenAI quota"
     return prefix " " Chr(0xB7) " OpenAI" (plan != "" ? " " Chr(0xB7) " " plan : "")
 }
 
@@ -662,6 +662,9 @@ PaintQuotaPopoverStatic(frame, g) {
     for row in q.lines
         unused := unused && row.pct <= 0
     footerText := (q.stale ? "Cached · " : "Updated ") TelemetryUiText(q.updatedAt)
+    if frame.HasOwnProp("name") && frame.name = "Codex" && frame.HasOwnProp("route")
+        && NormalizeCodexRoute(frame.route) = "tangmao"
+        footerText .= " · OpenAI quota"
     if unused
         footerText .= " · nothing used yet"
     GlassText(g, footerText, S(14), y, innerW - S(118), S(20), S(10), 0, 0xFFA8B3C5)

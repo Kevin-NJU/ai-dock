@@ -596,8 +596,8 @@ TestRoutePanel(checks) {
         {label: "5h Window", pct: 100, value: "100%", reset: "Resets 12/17 03:43", timePct: 100},
         {label: "7d Window", pct: 100, value: "100%", reset: "Resets 12/23 22:43", timePct: 100}]}
     Check(checks, QuotaHeaderText({name: "Codex", route: "openai"}, q) = "Codex " dot " OpenAI " dot " ChatGPT Plus"
-        && QuotaHeaderText({name: "Codex", route: "tangmao"}, q) = "Codex " dot " TANGMAO"
-        && QuotaHeaderText({name: "Codex", route: "TANGMAO"}, q) = "Codex " dot " TANGMAO"
+        && QuotaHeaderText({name: "Codex", route: "tangmao"}, q) = "Codex " dot " TANGMAO " dot " OpenAI quota"
+        && QuotaHeaderText({name: "Codex", route: "TANGMAO"}, q) = "Codex " dot " TANGMAO " dot " OpenAI quota"
         && QuotaHeaderText({name: "Codex", route: "openai"}, {header: "Codex"}) = "Codex " dot " OpenAI"
         && QuotaHeaderText({name: "Codex"}, q) = "Codex " dot " ChatGPT Plus"
         && QuotaHeaderText({name: "Antigravity", route: "tangmao"}, {header: "Antigravity " dot " Google AI"})
