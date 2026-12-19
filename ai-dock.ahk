@@ -5471,6 +5471,39 @@ class AIDock {
         this.SetFrameRate(8)
     }
 
+    ; A live slider preview must not tear the dock down on every pixel: only what the dock reads
+    ; every frame is refreshed here, and the static layers are re-rendered only when one of the
+    ; three settings they are baked from actually changed.
+    ApplySettingsLive(copy) {
+        Critical()
+        s := ClampSettings(copy)
+        depth := s.HasOwnProp("surfaceDepth") ? s.surfaceDepth : 0
+        wasDepth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
+        staticChanged := this.settings.glassOpacity != s.glassOpacity || wasDepth != depth
+            || this.settings.showPaceTicks != s.showPaceTicks
+        this.settings := copy
+        this.magFrame.glassOpacity := s.glassOpacity
+        this.magFrame.showPaceTicks := s.showPaceTicks
+        this.magFrame.surfaceDepth := depth
+        if !this.HasOwnProp("quotaPeriod") || this.quotaPeriod != s.quotaRefreshSec * 1000 {
+            this.quotaPeriod := s.quotaRefreshSec * 1000
+            SetTimer(this.quotaTimer, this.quotaPeriod)
+        }
+        this.contextBusyUntil := this.lastContextRefresh + s.contextRefreshSec * 1000
+        for name, ctx in this.contexts
+            ctx.tier := ComputeContextTier(ctx, s)
+        this.contextRevision += 1
+        this.fullRect := this.DockRect(true)
+        this.winRect := InterpolateDockRect(this.DockRect(false), this.fullRect, this.expandT)
+        this.ResetLayout()
+        if staticChanged {
+            this.ReleaseDockCache()
+            this.popCacheKey := ""
+        }
+        this.lastFrame := ""
+        this.SetFrameRate(8)
+    }
+
     DisposeAllIcons() {
         old := this.allIcons
         this.allIcons := Map()
@@ -6097,7 +6130,7 @@ class AIDock {
         route := NormalizeCodexRoute(route)
         if SettingsCodexRoute(this.settings) = route
             return
-        if route = "tangmao" && !CodexRouteKeyAvailable() {
+        if route = "tangmao" && !CodexRouteKeyAvailable(true) {
             TrayTip("TANGMAO key missing. Route stays OpenAI.", "AI Dock")
             return
         }

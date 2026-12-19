@@ -2039,7 +2039,7 @@ class SettingsWindow {
                     s.appOrder.Push(app.name)
                 return this.Apply(true)
             case "codexCliRoute":
-                if c.value = "tangmao" && !CodexRouteKeyAvailable() {
+                if c.value = "tangmao" && !CodexRouteKeyAvailable(true) {
                     this.status := "Key missing"
                     return this.Paint()
                 }
