@@ -750,10 +750,6 @@ PaintSettingsGlass(frame, g) {
                     key = "reset" ? 12 : (h >= 22 ? 16 : Max(10, h * 0.72)), 1, ink, 1)
         }
     }
-    if frame.HasOwnProp("glowMs") {
-        Gp("ResetWorldTransform", "Ptr", g)
-        PaintPanelGlow(g, frame, 620 * layout.scale, 476 * layout.scale, layout.scale, 24, SurfaceGlowPalette("panel"), 1)
-    }
 }
 
 BuildContextMenuLayout(stickyOpen, scale) {
@@ -833,10 +829,6 @@ PaintContextMenuGlass(frame, g) {
             12.5, 1, hot ? 0xFFFFFFFF : 0xFFEAF0FA)
         if item.checked
             GlassText(g, "✓", item.x + item.w - 28, item.y, 20, item.h, 12.5, 1, hot ? 0xFFFFFFFF : 0xFF34D399, 1)
-    }
-    if frame.HasOwnProp("glowMs") {
-        Gp("ResetWorldTransform", "Ptr", g)
-        PaintPanelGlow(g, frame, layout.w * layout.scale, layout.h * layout.scale, layout.scale, 16, SurfaceGlowPalette("panel"), 1)
     }
 }
 
@@ -3064,8 +3056,8 @@ TestSettingsAndUi(checks, apps, wa, process) {
         lit := TestPixelArgb(win.surface.image, px, 1)
         owner.settings.borderGlow := 0
         win.PresentAnimFrame()
-        Check(checks, lit != TestPixelArgb(win.surface.image, px, 1) && win.uiCacheBmp = cached,
-            "Settings neon rim at quarter expansion")
+        Check(checks, lit = TestPixelArgb(win.surface.image, px, 1) && win.uiCacheBmp = cached,
+            "Settings rim stays put at quarter expansion without glow")
         owner.settings.borderGlow := 65
         win.animMotion.start -= 1000
         win.StepAnim()

@@ -382,7 +382,6 @@ TestDockGlass(checks, apps) {
     TestIconBreath(checks)
     TestQuotaDeck(checks)
     TestMagnificationGlass(checks, apps, wa, quotas, process)
-    TestBorderGlow(checks, process)
     TestUnfoldingGlass(checks, process)
     TestIndicatorSpringAndDepth(checks, apps, wa, quotas, process)
 
@@ -574,7 +573,7 @@ TestMemoryGlass(checks, count, wa, process) {
                     lit := RenderToCachedBitmap(r.w, r.h, PaintMemoryIsland.Bind(frame))
                     x := r.w // 2
                     Check(checks, TestPixelArgb(liquid, x, 3) != TestPixelArgb(sculpted, x, 3)
-                        && TestPixelArgb(sculpted, x, 1) != TestPixelArgb(lit, x, 1), "Memory island depth and glow " edge " " data.ok)
+                        && TestPixelArgb(sculpted, x, 1) = TestPixelArgb(lit, x, 1), "Memory island depth without glow " edge " " data.ok)
                     memDotX := data.coach.ok ? x - 22 : x - 17
                     pixel := TestPixelArgb(liquid, memDotX, r.h - 17)
                     if data.ok
@@ -1109,60 +1108,6 @@ TestPixelArgb(bmp, x, y) {
     return pixel
 }
 
-TestBorderGlow(checks, process) {
-    GdiCount() => DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-    bounds := {x: 4, y: 4, w: 216, h: 76}
-    before := GdiCount()
-    path := CreateRoundedRectPath(4, 4, 216, 76, 18)
-    bmp := 0
-    try {
-        radial := (g) => PaintRadialBorderStroke(g, path, 60, 4, 40, 3, 0xFFFFFFFF)
-        baseline := GdiCount()
-        Loop 12 {
-            bmp := RenderToCachedBitmap(224, 84, radial)
-            peak := TestPixelAlpha(bmp, 60, 4), far := TestPixelAlpha(bmp, 160, 4)
-            DisposeCachedBitmap(&bmp)
-        }
-        delta := GdiCount() - baseline
-        Check(checks, peak > 180 && !far && !delta, "Radial border localized peak=" peak " far=" far " GDI delta " delta)
-        samples := []
-        for entry in [[-1, 1, 0], [0, 0, 0], [0, 1, 0], [0, 1, {x: 60, y: 4}],
-            [0, 1, {x: -500, y: 4}], [2600, 1, 0]] {
-            painter := PaintGlassBorderEffects.Bind(, path, bounds, entry[1], 1, entry[2], entry[3])
-            bmp := RenderToCachedBitmap(224, 84, painter)
-            samples.Push(TestPixelAlpha(bmp, 60, 4))
-            DisposeCachedBitmap(&bmp)
-        }
-        Check(checks, !samples[1] && !samples[2] && samples[3] > 0 && samples[4] > samples[3]
-            && samples[5] = samples[3] && samples[6] > samples[3], "Border glow gates, breath and pointer reveal")
-        for item in [["dock", 0, 0x38BDF8, 0x818CF8, 0.34], ["dock", "low", 0xFB7185, 0xF87171, 0.42],
-            ["context", 0, 0x34D399, 0x2DD4BF, 0.45], ["context", 1, 0xFBBF24, 0xFB923C, 0.45],
-            ["context", 2, 0xF87171, 0xFB7185, 0.45], ["quota", "low", 0xF87171, 0xFB7185, 0.44],
-            ["quota", "active", 0x34D399, 0x2DD4BF, 0.42], ["quota", "normal", 0x38BDF8, 0x60A5FA, 0.42],
-            ["panel", 0, 0x818CF8, 0xC084FC, 0.38]] {
-            pal := SurfaceGlowPalette(item[1], item[2])
-            Check(checks, pal.primary = item[3] && pal.secondary = item[4] && pal.tint = item[5],
-                "Neon palette " item[1] " " item[2])
-        }
-        colors := []
-        for neon in [-1, 0, 1, 2] {
-            painter := PaintGlassBorderEffects.Bind(, path, bounds, 0, 1, 1, 0, 0xFF0000, 0.2, neon, 0x0000FF)
-            bmp := RenderToCachedBitmap(224, 84, painter)
-            colors.Push([TestPixelArgb(bmp, 4, 42), TestPixelArgb(bmp, 220, 42)])
-            DisposeCachedBitmap(&bmp)
-        }
-        left := colors[3][1], right := colors[3][2]
-        Check(checks, (left & 255) > ((left >> 16) & 255) && (right & 255) < ((right >> 16) & 255)
-            && (left >> 24) > (colors[2][1] >> 24) && colors[1][1] = colors[2][1] && colors[4][2] = right,
-            "Opposite neon glints, intensity and vividness clamps")
-    } finally {
-        DisposeCachedBitmap(&bmp)
-        Gp("DeletePath", "Ptr", path)
-    }
-    delta := GdiCount() - before
-    Check(checks, !delta, "Border glow GDI delta " delta)
-}
-
 TestUnfoldingGlass(checks, process) {
     GdiCount() => DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     before := GdiCount()
@@ -1538,7 +1483,7 @@ TestTelemetryGlow(checks, wa, ctx, q, process) {
             "Island and popover glow at quarter expansion")
         probe.settings.borderGlow := 0
         probe.UpdateQuotaPopover(-2, 500, 0, 0)
-        Check(checks, lit != TestPixelArgb(probe.popSurface.image, px, 1), "Popover live rim during reveal")
+        Check(checks, lit = TestPixelArgb(probe.popSurface.image, px, 1), "Popover rim stays put during reveal without glow")
         probe.popHover := -3, probe.popT := 1, probe.popMotion := 0
         probe.popDisplay := probe.BuildPopoverSnapshot(-3)
         for percent in [0, 75, 0] {

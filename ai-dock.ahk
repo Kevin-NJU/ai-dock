@@ -610,8 +610,6 @@ PaintQuotaPopoverStatic(frame, g) {
     GlassShape(g, 0.75, 0.75, full.w - 1.5, full.h - 1.5, radius, 0xFA17191F, 0x48000000, 1, 0xFC101217)
     GlassShape(g, 1.75, 1.75, full.w - 3.5, full.h - 3.5, radius - 1, 0, depth ? 0x10E4EEFF : 0x16E4EEFF)
     PaintGlassRectDepth(g, 0.75, 0.75, full.w - 1.5, full.h - 1.5, radius, frame.scale, depth)
-    if frame.HasOwnProp("glowMs")
-        PaintPanelGlow(g, frame, full.w, full.h, frame.scale, q || contextDetail || memoryDetail ? 13 : 11, PopoverPalette(frame))
     if memoryDetail {
         PaintMemoryPopover(frame, g)
         return
@@ -1858,9 +1856,6 @@ class LayeredSurface {
                 p := inset * scale
                 this.PaintOverlay(overlayPainter, p, p, rect.w - 2 * p, rect.h - 2 * p, radius * scale)
             }
-            if glowPct > 0
-                PaintPanelGlow(g, {glowMs: nowMs, glowStrength: glowPct / 100.0, neonPct: neonPct, pointerLocal: pointer},
-                    rect.w, rect.h, scale, radius, pal, inset)
             Gp("Flush", "Ptr", g, "Int", 1)
             this.lastW := rect.w, this.lastH := rect.h
             return this.SetAlpha(rect, hwnd, windowAlpha)
@@ -1916,13 +1911,6 @@ class LayeredSurface {
                 GlassShape(g, p + 1, p + 1, w - 2, h - 2, Max(1, r - 1), 0, ScaleArgbAlpha(rimColor, 0.42))
                 if depth >= 0
                     PaintUnfoldingBevel(g, shellPath, {x: p, y: p, w: w, h: h}, scale, depth, Min(1.0, Max(0.15, t * 1.15)))
-                if glowPct > 0 && t > 0.05
-                    ; The key is quantised, because an unfolding rect changes width and height on
-                    ; every frame and an exact key would rebuild all eight inset paths every time.
-                    ; 4 px on a rounded panel moves the inset stroke by a hundredth of a pixel.
-                    PaintGlassBorderEffects(g, shellPath, {x: p, y: p, w: w, h: h}, nowMs, scale,
-                        glowPct / 100.0 * Min(1.0, t * 1.3), pointer, pal.primary, pal.tint, neonPct / 100.0, pal.secondary,
-                        "unfold|" p "|" Round(w / 4) * 4 "|" Round(h / 4) * 4 "|" Round(r / 4) * 4 "|" scale)
                 Gp("Flush", "Ptr", g, "Int", 1)
             } finally Gp("DeletePath", "Ptr", shellPath)
             this.lastW := curRect.w, this.lastH := curRect.h
@@ -2241,32 +2229,6 @@ StrokeGlassPath(g, path, width, color) {
     finally Gp("DeletePen", "Ptr", pen)
 }
 
-PaintRadialBorderStroke(g, borderPath, cx, cy, spotR, strokeW, peakArgb) {
-    spotPath := pBrush := pen := 0
-    try {
-        Gp("CreatePath", "Int", 0, "Ptr*", &spotPath)
-        Gp("AddPathEllipse", "Ptr", spotPath, "Float", cx - spotR, "Float", cy - spotR,
-            "Float", 2 * spotR, "Float", 2 * spotR)
-        Gp("CreatePathGradientFromPath", "Ptr", spotPath, "Ptr*", &pBrush)
-        Gp("SetPathGradientCenterColor", "Ptr", pBrush, "UInt", peakArgb)
-        zeroBuf := Buffer(4, 0), cnt := 1
-        NumPut("UInt", peakArgb & 0xFFFFFF, zeroBuf)
-        Gp("SetPathGradientSurroundColorsWithCount", "Ptr", pBrush, "Ptr", zeroBuf, "Int*", &cnt)
-        Gp("CreatePen2", "Ptr", pBrush, "Float", strokeW, "Int", 2, "Ptr*", &pen)
-        Gp("DrawPath", "Ptr", g, "Ptr", pen, "Ptr", borderPath)
-    } finally {
-        status := 0
-        if pen
-            status |= DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
-        if pBrush
-            status |= DllCall("gdiplus\GdipDeleteBrush", "Ptr", pBrush)
-        if spotPath
-            status |= DllCall("gdiplus\GdipDeletePath", "Ptr", spotPath)
-        if status
-            throw Error("GDI+ spotlight cleanup failed",, status)
-    }
-}
-
 PaintLinearSweepStroke(g, borderPath, bounds, angleDeg, strokeW, colors, positions) {
     box := Buffer(16), stops := Buffer(colors.Length * 4), offsets := Buffer(positions.Length * 4)
     NumPut("Float", bounds.x, "Float", bounds.y, "Float", bounds.w, "Float", bounds.h, box)
@@ -2292,138 +2254,14 @@ PaintLinearSweepStroke(g, borderPath, bounds, angleDeg, strokeW, colors, positio
     }
 }
 
-PaintGlassBorderEffects(g, borderPath, bounds, nowMs, scale, intensity01, pointerLocal := 0, accentRgb := 0x38BDF8, tintStrength := 0.0, neon01 := 0.65, secondaryRgb := 0, geomKey := "", release := false) {
-    static samples := [8, 7, 6, 5, 4, 3, 2, 1]
-    static insetCache := Map(), insetOrder := []
-    if release {
-        ; The cached clones are GDI+ paths, so the shutdown path frees them before GDI+ goes away.
-        for key, path in insetCache
-            DllCall("gdiplus\GdipDeletePath", "Ptr", path)
-        insetCache.Clear(), insetOrder.Length := 0
-        return
-    }
-    if !borderPath || intensity01 <= 0.005 || nowMs < 0
-        return
-    strength := Min(1.0, Max(0.0, intensity01)), tint := Min(1.0, Max(0.0, tintStrength))
-    neon := Min(1.0, Max(0.0, neon01))
-    c1 := accentRgb & 0xFFFFFF, c2 := (secondaryRgb ? secondaryRgb : c1) & 0xFFFFFF
-    blendedRgb := LerpArgb(0x00D4DFEB, c1, 0.35 * tint + 0.13 * neon)
-    tau := 6.283185307179586
-    breath := 0.5 - 0.5 * Cos(tau * Mod(nowMs, 5200.0) / 5200.0)
-    ; Eight overlapping paths sample the inward falloff without a hard path clip. They only depend
-    ; on the geometry, so a caller that knows its outline passes a key and a static frame reuses
-    ; the clones instead of rebuilding all eight of them.
-    for sample in samples {
-        t := sample / 8.0
-        reach := (0.55 + 7.15 * t) * scale
-        delta := 0.5 * (Cos((sample - 1) * 0.392699081698724) - Cos(sample * 0.392699081698724))
-        alpha := Round(strength * (60 + 10 * breath) * delta)
-        if !alpha
-            continue
-        cacheKey := geomKey = "" ? "" : geomKey "|" sample
-        if cacheKey != "" && insetCache.Has(cacheKey) {
-            StrokeGlassPath(g, insetCache[cacheKey], reach, (alpha << 24) | blendedRgb)
-            continue
-        }
-        insetPath := CreateInsetBorderPath(borderPath, bounds, 0.5 * reach + 0.10 * scale)
-        if cacheKey = "" {
-            try StrokeGlassPath(g, insetPath, reach, (alpha << 24) | blendedRgb)
-            finally Gp("DeletePath", "Ptr", insetPath)
-        } else {
-            insetCache[cacheKey] := insetPath, insetOrder.Push(cacheKey)
-            if insetOrder.Length > 96 {
-                Loop 16 {
-                    if !insetOrder.Length
-                        break
-                    stale := insetOrder[1]
-                    insetOrder.RemoveAt(1)
-                    if insetCache.Has(stale) {
-                        Gp("DeletePath", "Ptr", insetCache[stale])
-                        insetCache.Delete(stale)
-                    }
-                }
-            }
-            StrokeGlassPath(g, insetPath, reach, (alpha << 24) | blendedRgb)
-        }
-    }
-    ; Keep the base illumination fixed and move a broad reflection over the lip.
-    lit := LerpArgb(blendedRgb, c2, 0.70 * neon)
-    far := LerpArgb(blendedRgb, c1, 0.68 * neon)
-    rimW := Max(1.3, 0.76 * scale)
-    PaintLinearSweepStroke(g, borderPath, bounds, 37.0, rimW,
-        [(Round(strength * (42 + 8 * breath + 10 * neon)) << 24) | lit,
-            (Round(strength * (33 + 6 * breath + 8 * neon)) << 24) | lit,
-            (Round(strength * (20 + 5 * breath)) << 24) | blendedRgb,
-            (Round(strength * (15 + 5 * breath)) << 24) | far,
-            (Round(strength * (13 + 5 * breath)) << 24) | far],
-        [0.0, 0.24, 0.50, 0.76, 1.0])
-    sweepCenter := 0.50 + 0.28 * Sin(tau * Mod(nowMs, 10400.0) / 10400.0)
-    sweepRgb := LerpArgb(0x00FFFFFF, c2, 0.18 * neon)
-    PaintLinearSweepStroke(g, borderPath, bounds, 68.0, rimW,
-        [sweepRgb, sweepRgb, (Round(12 * strength) << 24) | sweepRgb,
-            (Round(27 * strength) << 24) | sweepRgb, (Round(12 * strength) << 24) | sweepRgb, sweepRgb, sweepRgb],
-        [0.0, sweepCenter - 0.21, sweepCenter - 0.10, sweepCenter, sweepCenter + 0.10, sweepCenter + 0.21, 1.0])
-
-    if IsObject(pointerLocal) && pointerLocal.HasOwnProp("x") && pointerLocal.HasOwnProp("y") {
-        px := pointerLocal.x, py := pointerLocal.y
-        dx := Max(0.0, bounds.x - px, px - bounds.x - bounds.w)
-        dy := Max(0.0, bounds.y - py, py - bounds.y - bounds.h)
-        dist := Sqrt(dx * dx + dy * dy), reach := 120.0 * scale
-        if dist < reach {
-            prox := (1.0 - dist / reach) ** 1.4
-            PaintRadialBorderStroke(g, borderPath, px, py, 85 * scale, (2.4 + 1.6 * neon) * scale,
-                (Round(strength * prox * (18 + 26 * neon)) << 24) | c1)
-            PaintRadialBorderStroke(g, borderPath, px, py, 62 * scale, Max(1.3, 1.25 * scale),
-                (Round(strength * prox * 40) << 24) | 0xFFFFFF)
-        }
-    }
-}
-
-CreateInsetBorderPath(path, bounds, inset) {
-    inset := Min(inset, bounds.w * 0.24, bounds.h * 0.24)
-    sx := 1 - 2 * inset / bounds.w, sy := 1 - 2 * inset / bounds.h
-    copy := matrix := 0
-    Gp("ClonePath", "Ptr", path, "Ptr*", &copy)
-    try {
-        Gp("CreateMatrix2", "Float", sx, "Float", 0, "Float", 0, "Float", sy,
-            "Float", bounds.x * (1 - sx) + inset, "Float", bounds.y * (1 - sy) + inset, "Ptr*", &matrix)
-        Gp("TransformPath", "Ptr", copy, "Ptr", matrix)
-        return copy
-    } catch {
-        Gp("DeletePath", "Ptr", copy)
-        throw
-    } finally {
-        if matrix
-            Gp("DeleteMatrix", "Ptr", matrix)
-    }
-}
-
 PointerInRect(rect) {
     CoordMode("Mouse", "Screen")
     MouseGetPos(&mx, &my)
     return {x: mx - rect.x, y: my - rect.y}
 }
 
-PaintPanelGlow(g, frame, w, h, scale, radius, pal, inset := 1.5) {
-    if !frame.HasOwnProp("glowMs") || frame.glowMs < 0
-        return
-    strength := frame.HasOwnProp("glowStrength") ? frame.glowStrength : 1.0
-    pointer := frame.HasOwnProp("pointerLocal") ? frame.pointerLocal : 0
-    p := inset * scale
-    bounds := {x: p, y: p, w: w - 2 * p, h: h - 2 * p}
-    path := CreateRoundedRectPath(p, p, bounds.w, bounds.h, radius * scale)
-    neon := frame.HasOwnProp("neonPct") ? frame.neonPct / 100.0 : 0.65
-    try PaintGlassBorderEffects(g, path, bounds, frame.glowMs, scale, strength, pointer, pal.primary, pal.tint, neon, pal.secondary,
-        "panel|" p "|" bounds.w "|" bounds.h "|" radius * scale "|" scale)
-    finally Gp("DeletePath", "Ptr", path)
-}
-
 PaintCachedGlass(bmp, rect, scale, now, percent, neonPct, pointer, radius, pal, inset, g) {
     Gp("DrawImageRectI", "Ptr", g, "Ptr", bmp, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h)
-    if percent > 0 {
-        frame := {glowMs: now, glowStrength: percent / 100.0, neonPct: neonPct, pointerLocal: pointer}
-        PaintPanelGlow(g, frame, rect.w, rect.h, scale, radius, pal, inset)
-    }
 }
 
 ; The fade starts with the motion, so the card is never blank for the first frames of an unfold.
@@ -2460,10 +2298,6 @@ PaintUnfoldingGlass(bmp, curRect, fullRect, scale, t, nowMs, glowPct, neonPct, p
             try GlassImage(g, bmp, xf.dx, xf.dy, xf.w, xf.h, contentA, true)
             finally Gp("ResetClip", "Ptr", g)
         }
-        if glowPct > 0 && t > 0.05
-            PaintGlassBorderEffects(g, shellPath, {x: p, y: p, w: w, h: h}, nowMs, scale,
-                glowPct / 100.0 * Min(1.0, t * 1.3), pointer, pal.primary, pal.tint, neonPct / 100.0, pal.secondary,
-                "unfold|" p "|" w "|" h "|" r "|" scale)
     } finally Gp("DeletePath", "Ptr", shellPath)
 }
 
@@ -2753,7 +2587,6 @@ GlassImage(g, bitmap, x, y, w, h, alpha := 1.0, fastMode := false, cropW := 0, c
 
 ; Everything the renderer keeps for the whole process is freed here, before GDI+ is shut down.
 ReleaseGlassStatics() {
-    PaintGlassBorderEffects(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "", true)
     DeckTubeBitmaps.Release()
     GlassTextFont(0, 0, true)
     GlassTextFormat(0, true)
@@ -4030,7 +3863,6 @@ PaintIslandShell(frame, g, palette) {
     GlassShape(g, 0.75, 0.75, r.w - 1.5, r.h - 1.5, radius, 0xDF16171B, 0x5A000000, 1, 0xEA101114)
     GlassShape(g, 1.75, 1.75, r.w - 3.5, r.h - 3.5, radius - 1, 0, frame.HasOwnProp("hover") && frame.hover ? (depth ? 0x18FFFFFF : 0x20FFFFFF) : (depth ? 0x0CFFFFFF : 0x12FFFFFF))
     PaintGlassRectDepth(g, 0.75, 0.75, r.w - 1.5, r.h - 1.5, radius, frame.scale, depth)
-    PaintPanelGlow(g, frame, r.w, r.h, frame.scale, 23, palette)
 }
 
 PaintMemoryIsland(frame, g) {
@@ -4226,7 +4058,7 @@ RenderGlassPreviewCrops(outDir, png) {
         ["codex-rest", "quota-rest", 124, 144, 176, 162],
         ["dock-hover-1", "dock-capsule-rim", 42, 124, 187, 107],
         ["popover-glow-200", "popover-rim", 0, 0, 115, 87]]
-    for mode in ["r5-thin", "r5-clip", "r5-both", "r7-falloff"]
+    for mode in ["r5-thin", "r5-clip", "r5-both"]
         crops.Push(["border-" mode, "border-" mode, 0, 0, 202, 122])
     for spec in crops {
         source := bmp := 0
@@ -4266,11 +4098,9 @@ RenderBorderComparison(outDir, png) {
                     StrokeGlassPath(g, path, 6 * scale, 0x10000000 | blended)
                 } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
             }
-            if mode = "r7-falloff"
-                PaintGlassBorderEffects(g, path, bounds, 2600, scale, 1)
         } finally Gp("DeletePath", "Ptr", path)
     }
-    for mode in ["r5-thin", "r5-clip", "r5-both", "r7-falloff"] {
+    for mode in ["r5-thin", "r5-clip", "r5-both"] {
         bmp := RenderToCachedBitmap(202, 122, Draw.Bind(mode))
         try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\border-" mode ".png", "Ptr", png, "Ptr", 0)
         finally DisposeCachedBitmap(&bmp)
@@ -5050,36 +4880,6 @@ PaintDockGlass(frame, g) {
             glyphDy := f > 0.02 ? -S(1.6) * f : 0
             item.iconY := item.cy - f * S(7) + glyphDy - S(3) * focusWeight - item.breath.floatPx * frame.scale
         }
-        glowMs := frame.HasOwnProp("glowMs") ? frame.glowMs : -1
-        glowStrength := frame.HasOwnProp("glowStrength") ? frame.glowStrength : 0.0
-        ptrLocal := frame.HasOwnProp("pointerLocal") ? frame.pointerLocal : 0
-        idx := frame.hover > 0 ? frame.hover : frame.active
-        name := idx > 0 ? frame.apps[idx].name : ""
-        q := frame.HasOwnProp("quotas") ? frame.quotas.Get(name, 0) : 0
-        pal := SurfaceGlowPalette("dock", LowGlowQuota(q) ? "low" : "normal")
-        neon := frame.HasOwnProp("neonPct") ? frame.neonPct / 100.0 : 0.65
-        ; A lifted logo sits above the shell, so the border glow must not cut through it.
-        borderState := 0
-        warped := false
-        for item in items {
-            if item.factor > 0.001 {
-                warped := true
-                break
-            }
-        }
-        Gp("SaveGraphics", "Ptr", g, "UInt*", &borderState)
-        try {
-            for idx, item in items {
-                if item.factor <= 0.02 && Abs(idx - focusPos) >= 1
-                    continue
-                size := item.iconSize
-                Gp("SetClipRect", "Ptr", g, "Float", item.cx - size / 2, "Float", item.iconY - size / 2,
-                    "Float", size, "Float", size, "Int", 4)
-            }
-            PaintGlassBorderEffects(g, capPath, bounds, glowMs, frame.scale, glowStrength * opacity,
-                ptrLocal, pal.primary, pal.tint, neon, pal.secondary,
-                warped ? "" : "cap|" bounds.x "|" bounds.y "|" bounds.w "|" bounds.h "|" radius "|" frame.scale)
-        } finally Gp("RestoreGraphics", "Ptr", g, "UInt", borderState)
     } finally {
         if capPath
             Gp("DeletePath", "Ptr", capPath)
