@@ -20,7 +20,7 @@ export function normalizeRoute(value) {
   return String(value ?? '').trim().toLowerCase() === 'tangmao' ? 'tangmao' : 'openai';
 }
 
-export function readRoute(settingsPath = path.join(HERE, 'settings.ini')) {
+export function readRoute(settingsPath = path.join(HERE, '..', 'data', 'settings.ini')) {
   let text;
   try { text = fs.readFileSync(settingsPath, 'utf8'); }
   catch { return 'openai'; }

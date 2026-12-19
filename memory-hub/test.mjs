@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFile } from 'node:child_process';
 import { once, EventEmitter } from 'node:events';
 import { buildCliArgs, createDispatcher, resolveCodexEffort, splitCommandLine, launchDesktopApp } from './dispatch.mjs';
-import { routeOverrides } from '../codex-cli.mjs';
+import { routeOverrides } from '../scripts/codex-cli.mjs';
 import { copyFile, mkdir, mkdtemp, rm, writeFile, readFile, stat, utimes } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';

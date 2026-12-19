@@ -229,6 +229,7 @@ function serializeIni(results, now = new Date()) {
 function writeAtomic(output, content) {
   const temp = `${output}.${randomUUID()}.tmp`;
   try {
+    fs.mkdirSync(path.dirname(output), { recursive: true });
     fs.writeFileSync(temp, content, { encoding: 'utf8', flag: 'wx' });
     fs.renameSync(temp, output);
   } finally {
@@ -315,7 +316,7 @@ function selftest() {
 if (require.main === module) {
   const argument = process.argv[2];
   if (argument === '--selftest') selftest();
-  else writeAtomic(argument || path.join(__dirname, 'context-cache.ini'), serializeIni({
+  else writeAtomic(argument || path.join(__dirname, '..', 'data', 'context-cache.ini'), serializeIni({
     Codex: readCodex(), Antigravity: readAntigravity(), 'Qoder CN': readQoder(),
   }));
 }

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { applyRoute, buildEnv, resolveRoute, ROUTE_FALLBACK_WARNING } from '../codex-cli.mjs';
+import { applyRoute, buildEnv, resolveRoute, ROUTE_FALLBACK_WARNING } from '../scripts/codex-cli.mjs';
 
 function reject(message, status = 400) {
   throw Object.assign(new Error(message), { status });
@@ -253,7 +253,7 @@ export function splitCommandLine(cmd) {
   return args;
 }
 
-export async function launchDesktopApp(appName, appsIniPath = fileURLToPath(new URL('../apps.ini', import.meta.url))) {
+export async function launchDesktopApp(appName, appsIniPath = fileURLToPath(new URL('../data/apps.ini', import.meta.url))) {
   validateApp(appName);
   const ini = await fs.promises.readFile(appsIniPath, 'utf8');
   let section;

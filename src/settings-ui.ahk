@@ -1187,7 +1187,7 @@ class SettingsWindow {
         this.curRect := this.rect
         this.handles := []
         this.LoadWindowIcons()
-        this.badge := LoadDockIcons([{icon: A_ScriptDir "\icons\ai-dock.png"}])[1]
+        this.badge := LoadDockIcons([{icon: A_ScriptDir "\assets\icons\ai-dock.png"}])[1]
         this.saveTimer := ObjBindMethod(this, "Flush")
         this.mouseHandler := ObjBindMethod(this, "Mouse")
         this.messages := [0x201, 0x200, 0x202, 0x2A3, 0x215]
@@ -1203,7 +1203,7 @@ class SettingsWindow {
         this.handles := []
         for i, size in [16, 32] {
             px := Max(16, Round(size * this.scale))
-            icon := DllCall("LoadImageW", "Ptr", 0, "Str", A_ScriptDir "\icons\ai-dock.ico",
+            icon := DllCall("LoadImageW", "Ptr", 0, "Str", A_ScriptDir "\assets\icons\ai-dock.ico",
                 "UInt", 1, "Int", px, "Int", px, "UInt", 0x10, "Ptr")
             if icon {
                 this.handles.Push(icon)
@@ -2332,7 +2332,7 @@ RenderSettingsPreviews(outDir) {
     png := Buffer(16)
     if DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", png)
         throw Error("Invalid PNG encoder")
-    scale := 1.5, apps := LoadApps(A_ScriptDir "\apps.ini")
+    scale := 1.5, apps := LoadApps(A_ScriptDir "\data\apps.ini")
     icons := 0, badgeIcons := 0, iconMap := Map()
     EmptyFx() => {seg: Map(), knob: Map(), thumb: Map(), morph: Map(), hover: Map(), pulse: Map(), grab: Map(), pressKey: "", press: 0.0}
     PaintPreview(frame, g) {
@@ -2347,7 +2347,7 @@ RenderSettingsPreviews(outDir) {
     }
     try {
         icons := LoadDockIcons(apps)
-        badgeIcons := LoadDockIcons([{icon: A_ScriptDir "\icons\ai-dock.png"}])
+        badgeIcons := LoadDockIcons([{icon: A_ScriptDir "\assets\icons\ai-dock.png"}])
         for i, app in apps
             iconMap[app.name] := icons[i]
         MakeFrame(tab, settings, appData, fx) => {layout: BuildSettingsLayout(tab, settings, appData, scale),
@@ -2460,7 +2460,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
     Check(checks, SettingStepSize("magRadius") = 0.05 && SettingStepSize("quotaRefreshSec") = 5 && SettingStepSize("jellyBounce") = 5 && SettingStepSize("breathScale") = 5
         && SettingStepSize("borderGlow") = 5 && SettingStepSize("glowNeon") = 5 && SettingStepSize("expandMs") = 10 && SettingStepSize("warnPct") = 1, "Numeric step sizes")
     for ext in ["ico", "png"]
-        Check(checks, !!FileExist(A_ScriptDir "\icons\ai-dock." ext), "Settings asset " ext)
+        Check(checks, !!FileExist(A_ScriptDir "\assets\icons\ai-dock." ext), "Settings asset " ext)
     path := A_Temp "\ai-dock-settings-" DllCall("GetCurrentProcessId") ".tmp"
     s := DefaultSettings("right")
     Check(checks, s.edge = "right" && s.magEnabled && s.magMaxScale = 1.44 && s.magLift = 13

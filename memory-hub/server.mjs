@@ -29,9 +29,9 @@ try {
   coach = null;
   coachLint = null;
 }
-const defaultQuota = fileURLToPath(new URL('../quota-cache.ini', import.meta.url));
-const defaultCache = fileURLToPath(new URL('../memory-cache.ini', import.meta.url));
-const defaultAppsIni = fileURLToPath(new URL('../apps.ini', import.meta.url));
+const defaultQuota = fileURLToPath(new URL('../data/quota-cache.ini', import.meta.url));
+const defaultCache = fileURLToPath(new URL('../data/memory-cache.ini', import.meta.url));
+const defaultAppsIni = fileURLToPath(new URL('../data/apps.ini', import.meta.url));
 const defaultCwd = process.env.AMH_DEFAULT_CWD || os.homedir();
 const local = '127.0.0.1';
 const assets = new Map([

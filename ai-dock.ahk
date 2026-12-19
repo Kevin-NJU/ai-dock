@@ -4,10 +4,12 @@
 #NoTrayIcon
 #Warn VarUnset, StdOut
 #Warn Unreachable, StdOut
-#Include settings-ui.ahk
-#Include quota-deck.ahk
-#Include quota-extras.ahk
-#Include selftests.ahk
+#Include src\settings-ui.ahk
+#Include src\quota-deck.ahk
+#Include src\quota-extras.ahk
+#Include src\selftests.ahk
+
+DirCreate(A_ScriptDir "\data")
 
 MAG_SPREAD_PX := 52.0
 BALANCE_GAP_PX := 12
@@ -88,7 +90,7 @@ if !dockMutex
     ExitApp()
 
 try {
-    dock := AIDock(LoadApps(A_ScriptDir "\apps.ini"))
+    dock := AIDock(LoadApps(A_ScriptDir "\data\apps.ini"))
 } catch as err {
     LogDockError(err, "Startup")
     ExitApp(1)
@@ -115,7 +117,7 @@ AcquireDesktopMutex() {
 
 LogDockError(err, mode := "", logPath := "") {
     try {
-        path := logPath != "" ? logPath : A_ScriptDir "\ai-dock-error.log"
+        path := logPath != "" ? logPath : A_ScriptDir "\data\ai-dock-error.log"
         if FileExist(path) && FileGetSize(path) > 65536
             FileDelete(path)
 
@@ -209,8 +211,6 @@ ParseIniUtf8(path) {
 
 LoadApps(path) {
     apps := []
-    SplitPath(path,, &dir)
-    dir := dir != "" ? dir : A_WorkingDir
     sections := ParseIniUtf8(path)
     for name in StrSplit(sections["Apps"]["order"], ",", " `t") {
         entries := sections.Get(name, Map())
@@ -225,7 +225,7 @@ LoadApps(path) {
         badge := entries.Get("badge", SubStr(name, 1, 2))
         icon := entries.Get("icon", "")
         if icon != "" && !RegExMatch(icon, "^([A-Za-z]:\\|\\\\)")
-            icon := dir "\" icon
+            icon := A_ScriptDir "\" icon
         apps.Push({
             name: name,
             icon: icon,
@@ -3267,7 +3267,7 @@ SetDeckTubeBlend(brush, colors, positions) {
 }
 
 DeckGlassModulePath() {
-    return A_ScriptDir "\quota-glass15.dll"
+    return A_ScriptDir "\native\quota-glass.dll"
 }
 
 PaintDeckGlassTube(g, r, start, sweep, stroke, color, progress, context) {
@@ -3885,7 +3885,7 @@ RenderMemoryPreviews(outDir) {
     attention.latestJobTitle := "Review learning draft", attention.latestJobTarget := "Qoder CN"
     attention.latestJobStatus := "pending"
     icon := 0
-    iconPath := A_ScriptDir "\icons\memory-hub.png"
+    iconPath := A_ScriptDir "\assets\icons\memory-hub.png"
     if FileExist(iconPath)
         DllCall("gdiplus\GdipLoadImageFromFile", "WStr", iconPath, "Ptr*", &icon)
     SavePreview(name, rect, painter) {
@@ -3917,8 +3917,8 @@ RenderDockPreviews(outDir) {
     png := Buffer(16)
     if DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", png)
         throw Error("Invalid PNG encoder")
-    s := LoadSettings(A_ScriptDir "\settings.ini", "top")
-    apps := LoadApps(A_ScriptDir "\apps.ini")
+    s := LoadSettings(A_ScriptDir "\data\settings.ini", "top")
+    apps := LoadApps(A_ScriptDir "\data\apps.ini")
     metrics := QueryDisplayMetrics(0, 0)
     scale := metrics.scale
     full := ComputeDockedRect(s.edge, true, metrics.wa, scale, apps.Length)
@@ -4213,8 +4213,8 @@ DockLiveFrameKey(contentKey, now, timeKey, inside, pointerX, pointerY) {
 
 BenchDockFrames(outFile) {
     StartDockGdi()
-    s := LoadSettings(A_ScriptDir "\settings.ini", "top")
-    apps := LoadApps(A_ScriptDir "\apps.ini")
+    s := LoadSettings(A_ScriptDir "\data\settings.ini", "top")
+    apps := LoadApps(A_ScriptDir "\data\apps.ini")
     metrics := QueryDisplayMetrics(0, 0)
     scale := metrics.scale
     full := ComputeDockedRect(s.edge, true, metrics.wa, scale, apps.Length)
@@ -5021,11 +5021,11 @@ class AIDock {
         this.startupLink := A_Startup "\AI-Dock.lnk"
         this.wantedExes := Map()
         this.wantedExes.CaseSense := "Off"
-        this.statePath := A_ScriptDir "\state.ini"
+        this.statePath := A_ScriptDir "\data\state.ini"
         this.edge := StrLower(IniRead(this.statePath, "Dock", "edge", "left"))
         if !RegExMatch(this.edge, "^(left|right|top|bottom)$")
             this.edge := "left"
-        this.settingsPath := A_ScriptDir "\settings.ini"
+        this.settingsPath := A_ScriptDir "\data\settings.ini"
         this.settings := LoadSettings(this.settingsPath, this.edge)
         enabledCount := Max(1, ResolveEffectiveApps(apps, this.settings).enabled.Length)
         this.scale := ComputeFitScale(this.rawScale, this.wa, this.settings.edge, enabledCount)
@@ -5051,7 +5051,7 @@ class AIDock {
         this.popGui := Gui("-Caption +ToolWindow +AlwaysOnTop -DPIScale +E0x80000 +E0x08000000 +E0x20", "AI Dock Quota")
         this.islandGui := Gui("-Caption +ToolWindow +AlwaysOnTop -DPIScale +E0x80000 +E0x08000000", "AI Dock Context")
         this.memIslandGui := Gui("-Caption +ToolWindow +AlwaysOnTop -DPIScale +E0x80000 +E0x08000000", "AI Dock Memory")
-        this.memCachePath := A_ScriptDir "\memory-cache.ini"
+        this.memCachePath := A_ScriptDir "\data\memory-cache.ini"
         this.memCacheMtime := ""
         this.memoryCache := this.LoadCurrentMemoryCache()
         this.lastMemPoll := 0
@@ -5060,11 +5060,11 @@ class AIDock {
         this.memIslandCacheBmp := this.memIslandT := this.memIslandMotion := this.memIslandRect := 0
         this.memIslandCacheKey := this.memIslandDrawKey := this.memIslandPresentedKey := ""
         this.lastMemGlowAt := 0, this.lastMemGlowSig := ""
-        this.contextPath := A_ScriptDir "\context-cache.ini"
+        this.contextPath := A_ScriptDir "\data\context-cache.ini"
         this.contextMtime := ""
         this.contexts := this.LoadCurrentContext()
         this.contextPid := this.contextStartedAt := this.lastContextRefresh := this.lastContextPoll := this.contextBusyUntil := 0
-        this.quotaPath := A_ScriptDir "\quota-cache.ini"
+        this.quotaPath := A_ScriptDir "\data\quota-cache.ini"
         this.quotaMtime := ""
         this.quotas := this.LoadCurrentQuota()
         this.quotaBusyUntil := 0
@@ -5400,15 +5400,15 @@ class AIDock {
     }
 
     SetupTray() {
-        if FileExist(A_ScriptDir "\icons\ai-dock.ico")
-            TraySetIcon(A_ScriptDir "\icons\ai-dock.ico")
+        if FileExist(A_ScriptDir "\assets\icons\ai-dock.ico")
+            TraySetIcon(A_ScriptDir "\assets\icons\ai-dock.ico")
         A_TrayMenu.Delete()
         A_TrayMenu.Add("Show / Hide Dock", ObjBindMethod(this, "ToggleDock"))
         A_TrayMenu.Add("Settings...", ObjBindMethod(this, "OpenSettings"))
         A_TrayMenu.Add("Pin / Auto-Hide", ObjBindMethod(this, "ToggleDock"))
         A_TrayMenu.Add("Refresh Quotas", ObjBindMethod(this, "RefreshQuota", true))
         A_TrayMenu.Add("Open Memory Hub", ObjBindMethod(this, "OpenMemoryHub"))
-        A_TrayMenu.Add("Open Config (apps.ini)", (*) => RunHiddenNoWindow('notepad.exe "' A_ScriptDir '\apps.ini"', A_ScriptDir, true))
+        A_TrayMenu.Add("Open Config (apps.ini)", (*) => RunHiddenNoWindow('notepad.exe "' A_ScriptDir '\data\apps.ini"', A_ScriptDir, true))
         A_TrayMenu.Add("Launch at Startup", ObjBindMethod(this, "ToggleStartup"))
         A_TrayMenu.Add("Reload", ReloadDesktop)
         A_TrayMenu.Add("Exit", (*) => ExitApp())
@@ -5486,7 +5486,7 @@ class AIDock {
     SetStartupEnabled(enabled) {
         try {
             if enabled {
-                icon := A_ScriptDir "\icons\ai-dock.ico"
+                icon := A_ScriptDir "\assets\icons\ai-dock.ico"
                 FileCreateShortcut(A_AhkPath, this.startupLink, A_ScriptDir,
                     '"' A_ScriptFullPath '"', "AI Dock", FileExist(icon) ? icon : "", , 1)
                 A_TrayMenu.Check("Launch at Startup")
@@ -5555,12 +5555,12 @@ class AIDock {
         this.quotaDeferred := false
         if NowMs() < this.quotaBusyUntil || this.IsQuotaCollectorRunning()
             return
-        if !FileExist(A_ScriptDir "\quota-collector.cjs")
+        if !FileExist(A_ScriptDir "\scripts\quota-collector.cjs")
             return
         this.quotaBusyUntil := NowMs() + (manual ? 10000 : 25000)
         nodeExe := FileExist("C:\Program Files\nodejs\node.exe") ? '"C:\Program Files\nodejs\node.exe"' : "node.exe"
         try {
-            pid := RunHiddenNoWindow(nodeExe ' "' A_ScriptDir '\quota-collector.cjs"', A_ScriptDir)
+            pid := RunHiddenNoWindow(nodeExe ' "' A_ScriptDir '\scripts\quota-collector.cjs"', A_ScriptDir)
             this.quotaPid := pid
             this.quotaStartedAt := NowMs()
             this.lastQuotaRefresh := NowMs()
@@ -5611,7 +5611,7 @@ class AIDock {
         now := NowMs()
         if (!manual && now < this.contextBusyUntil) || this.IsContextCollectorRunning()
             return
-        collector := A_ScriptDir "\context-collector.cjs"
+        collector := A_ScriptDir "\scripts\context-collector.cjs"
         if !FileExist(collector)
             return
         this.contextBusyUntil := now + this.settings.contextRefreshSec * 1000
@@ -5650,7 +5650,7 @@ class AIDock {
     }
 
     LoadMemoryIcon() {
-        path := A_ScriptDir "\icons\memory-hub.png"
+        path := A_ScriptDir "\assets\icons\memory-hub.png"
         img := 0
         if FileExist(path) && !DllCall("gdiplus\GdipLoadImageFromFile", "WStr", path, "Ptr*", &img)
             return img

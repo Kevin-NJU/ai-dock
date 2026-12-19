@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export function logPath() {
-  return process.env.AMH_LOG_FILE || fileURLToPath(new URL('../memory-hub.log', import.meta.url));
+  return process.env.AMH_LOG_FILE || fileURLToPath(new URL('../data/memory-hub.log', import.meta.url));
 }
 
 export function logLine(message) {

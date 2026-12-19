@@ -933,25 +933,25 @@ RenderDeckPreviews(outDir) {
     if DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", png)
         throw Error("Invalid PNG encoder")
     apps := [
-        {name: "Antigravity", badge: "AG", icon: A_ScriptDir "\icons\antigravity.png", lines: [
+        {name: "Antigravity", badge: "AG", icon: A_ScriptDir "\assets\icons\antigravity.png", lines: [
             Row("Gemini 5h", 82, "82%", "Resets 14:35", 67, "antigravity", "gemini", "5h"),
             Row("Gemini Weekly", 47, "47%", "Resets 12/21 13:38", 62, "antigravity", "gemini", "weekly"),
             Row("Claude/GPT 5h", 71, "71%", "Resets 13:20", 68, "antigravity", "claude-gpt", "5h"),
             Row("Claude/GPT Weekly", 94, "94%", "Resets 12/22 09:30", 74, "antigravity", "claude-gpt", "weekly")],
             views: [["ag-rest", [0, 0], 0, 0], ["ag-entrance", [0, 0], 0, 0, 360],
                 ["ag-tilt", [0, 0], 1, 0], ["ag-extract-1", [1, 0], 1, 1], ["ag-extract-2", [0, 1], 1, 2]]},
-        {name: "Qoder CN", badge: "QD", icon: A_ScriptDir "\icons\qoder.png", lines: [
+        {name: "Qoder CN", badge: "QD", icon: A_ScriptDir "\assets\icons\qoder.png", lines: [
             Row("Primary", 68, "1448/2130", "Resets 01/01", 51, "qoder.primary", "primary"),
             Row("Org Shared", 92, "9204/10000", "Resets 01/01", 51, "qoder.org", "org"),
             Row("Qoder Bot", 100, "998/1000", "Exp 12/17", -1, "qoder.dedicated.bot", "dedicated.bot")],
             views: [["qoder-rest", [0, 0, 0], 0, 0], ["qoder-tilt", [0, 0, 0], 1, 0],
                 ["qoder-extract-1", [1, 0, 0], 1, 1]]},
-        {name: "Codex", badge: "CX", icon: A_ScriptDir "\icons\codex.png", lines: [
+        {name: "Codex", badge: "CX", icon: A_ScriptDir "\assets\icons\codex.png", lines: [
             Row("5h Window", 28, "28%", "Resets 00:07", 9, "codex", "core", "5h"),
             Row("7d Window", 85, "85%", "Resets 12/23 23:10", 85, "codex", "core", "weekly")],
             views: [["codex-rest", [0], 0, 0], ["codex-extract-1", [1], 1, 1]]},
         ; The live Qoder rows, whose long usage fractions are what the callout has to fit.
-        {name: "Qoder CN", badge: "QL", icon: A_ScriptDir "\icons\qoder.png", lines: [
+        {name: "Qoder CN", badge: "QL", icon: A_ScriptDir "\assets\icons\qoder.png", lines: [
             Row("Primary", 0, "0/2130", "Resets 12/31", 40, "qoder.primary", "primary"),
             Row("Org Shared", 45, "13602/30000", "Resets 12/31", 40, "qoder.org", "org")],
             views: [["qoder-live-rest", [0, 0], 0, 0]]}]

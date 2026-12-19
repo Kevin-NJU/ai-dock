@@ -30,7 +30,7 @@ RunSelfTest() {
     Check(checks, drag8 > 0 && drag8 < drag16
         && Abs(ApplyDragDamping(drag8, 100, 100, 30, 20, 8.0) - drag16) < 0.0001,
         "two 8 ms drag steps match one 16 ms step")
-    appsPath := FileExist(A_ScriptDir "\apps.ini") ? A_ScriptDir "\apps.ini" : A_ScriptDir "\apps.example.ini"
+    appsPath := FileExist(A_ScriptDir "\data\apps.ini") ? A_ScriptDir "\data\apps.ini" : A_ScriptDir "\config\apps.example.ini"
     apps := LoadApps(appsPath)
     expected := ["ChatGPT", "Codex", "Gemini", "Antigravity", "Claude", "Qoder CN", "Doubao"]
     Check(checks, apps.Length = expected.Length, "load all seven apps")
@@ -509,7 +509,7 @@ TestMemoryGlass(checks, count, wa, process) {
     probe.memIcon := probe.LoadMemoryIcon()
     plainCoachDot := 0
     try {
-        Check(checks, !!FileExist(A_ScriptDir "\icons\memory-hub.png") && !!probe.memIcon, "Memory PNG loaded")
+        Check(checks, !!FileExist(A_ScriptDir "\assets\icons\memory-hub.png") && !!probe.memIcon, "Memory PNG loaded")
         for edge in ["left", "right", "top", "bottom"] {
             dock := ComputeDockedRect(edge, true, wa, 1, count)
             for direction in [0, -1, 1] {

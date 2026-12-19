@@ -368,6 +368,7 @@ async function collect(output) {
     const wallet = tangmaoEntry(results[names.length].value, previous.get(tangmaoSection), updatedAt);
     const temp = output + '.' + randomUUID() + '.tmp';
     try {
+        fs.mkdirSync(path.dirname(output), { recursive: true });
         fs.writeFileSync(temp, serialize(entries, updatedAt, meta.codexExe, wallet), { encoding: 'utf8', flag: 'wx' });
         fs.renameSync(temp, output);
     } finally {
@@ -448,7 +449,7 @@ function selftest() {
 }
 
 Promise.resolve().then(() => process.argv[2] === '--selftest' ? selftest()
-    : collect(process.argv[2] || path.join(__dirname, 'quota-cache.ini'))).catch(() => {
+    : collect(process.argv[2] || path.join(__dirname, '..', 'data', 'quota-cache.ini'))).catch(() => {
     console.error('FAIL quota collector');
     process.exitCode = 1;
 });
