@@ -756,7 +756,7 @@ TestQuotaDeck(checks) {
 
     agRect := {x: 0, y: 0, w: 440, h: 38 + 28 + QuotaDeckHeight(2)}
     restFrame := {rect: agRect, full: agRect, scale: 1, quota: qAg,
-        deck: {layers: agLayers, values: [0.0, 0.0], tiltT: 0, reveal: 1.0, hover: 0}, showPaceTicks: true, badge: "AG"}
+        deck: {layers: agLayers, values: [0.0, 0.0], reveal: 1.0, hover: 0}, showPaceTicks: true, badge: "AG"}
     layout := ComputeQuotaDeckLayout(restFrame)
     Flat(xf) => xf.m11 = 1 && xf.m12 = 0 && xf.m21 = 0 && xf.m22 = 1
     first := layout.items[1], second := layout.items[2]
@@ -770,12 +770,16 @@ TestQuotaDeck(checks) {
         && Abs((first.cx + second.cx) / 2 - (layout.area.x + layout.area.w / 2)) <= 1 && second.r < first.r,
         "Resting stack is horizontally centered with front-to-back depth scaling")
     Check(checks, aligned, "One flat disc per source shares the horizontal centerline with the icon inside the first ring")
+    iconInner := 60 - Round(8.5) - DeckTubeWidth(DeckStroke(0, 1), 1) / 2 - 0.45
+    iconMark := QuotaDeckIconGeometry(restFrame, first)
+    Check(checks, iconMark && Abs(iconMark.size - 0.59 * iconInner * Sqrt(2.0) * DECK_FLAT_ICON_SCALE) < 0.001,
+        "Multi-layer centre icon keeps the size the tilted stack used to give it")
     Check(checks, first.pill.y = layout.area.y + layout.area.h - 21 && first.pill.h = 16 && first.pill.w = 88
         && first.pill.x + first.pill.w < second.pill.x && second.pill.x + second.pill.w <= layout.area.x + layout.area.w
         && QuotaDeckHitTest(restFrame, second.pill.x + 4, second.pill.y + 9) = 2,
         "Bottom source pills fit the stage and select their own layer")
     selectedFrame := restFrame.Clone()
-    selectedFrame.deck := {layers: agLayers, values: [1.0, 0.0], tiltT: 1, reveal: 1.0, hover: 1}
+    selectedFrame.deck := {layers: agLayers, values: [1.0, 0.0], reveal: 1.0, hover: 1}
     selectedLayout := ComputeQuotaDeckLayout(selectedFrame), selected := selectedLayout.items[1]
     Check(checks, selectedLayout.maxT = 1 && selected.restCx = selectedLayout.splitBaseX
         && selected.restCy = selectedLayout.baseY && selected.cx = selectedLayout.targetCx
@@ -784,7 +788,8 @@ TestQuotaDeck(checks) {
         && selectedLayout.items[2].cy = selectedLayout.baseY,
         "Selecting a source grows it in place and leaves the other one where it was")
     Check(checks, Abs(selected.r - 79 - DeckOuterBand(1, 1)) < 0.000001 && Flat(selected.xf)
-        && Abs(selectedLayout.items[2].yaw - 26) < 0.000001 && Abs(selectedLayout.items[2].pitch - 15) < 0.000001
+        && Flat(selectedLayout.items[2].xf) && !selectedLayout.items[2].HasOwnProp("yaw")
+        && !selectedLayout.items[2].HasOwnProp("pitch") && !selectedLayout.HasOwnProp("tiltT")
         && QuotaDeckHitTest(selectedFrame, selected.cx, selected.cy) = 1
         && QuotaDeckHitTest(selectedFrame, first.cx, first.cy) = 1
         && QuotaDeckHitTest(selectedFrame, selectedLayout.items[2].cx, selectedLayout.items[2].cy) = 2
@@ -794,7 +799,7 @@ TestQuotaDeck(checks) {
     parkedX := first.restCx + 23, parkedY := first.restCy
     locked := true
     Loop 101 {
-        selectedFrame.deck.tiltT := selectedFrame.deck.values[1] := (A_Index - 1) / 100.0
+        selectedFrame.deck.values[1] := (A_Index - 1) / 100.0
         locked := locked && QuotaDeckHitTest(selectedFrame, parkedX, parkedY) = 1
     }
     Check(checks, locked && QuotaDeckHitTest(restFrame, second.restCx, second.restCy) = 2
@@ -804,7 +809,7 @@ TestQuotaDeck(checks) {
     qSweepQuota := qAg
     qRect := agRect
     qFrame := {rect: qRect, full: qRect, scale: 1, quota: qSweepQuota,
-        deck: {layers: agLayers, values: [0.0, 0.0], tiltT: 1, reveal: 1.0, hover: 0}, badge: "AG"}
+        deck: {layers: agLayers, values: [0.0, 0.0], reveal: 1.0, hover: 0}, badge: "AG"}
     qLayout := ComputeQuotaDeckLayout(qFrame)
     sweepStart := qLayout.splitBaseX - 45, sweepEnd := qLayout.splitBaseX + 2 * qLayout.splitStepX + 50
     sweepCommitted := false, sweepX := sweepStart
@@ -873,9 +878,10 @@ TestQuotaDeck(checks) {
     emptyX := layout.area.x + 4, emptyY := layout.baseY
     probe.UpdateQuotaDeckState(disp, 2083, emptyX, emptyY)
     probe.UpdateQuotaDeckState(disp, 2089, emptyX, emptyY)
-    tilted := restFrame.Clone(), tilted.deck := disp.deck
-    Check(checks, !probe.deckHoverLayer && probe.tiltAnim.to > 0 && ComputeQuotaDeckLayout(tilted).items[1].xf.m12 != 0,
-        "Hovering the empty stage tilts the stack independently")
+    hovered := restFrame.Clone(), hovered.deck := disp.deck
+    Check(checks, !probe.deckHoverLayer && !disp.deck.HasOwnProp("tiltT")
+        && Flat(ComputeQuotaDeckLayout(hovered).items[1].xf),
+        "Hovering the empty stage leaves the stack flat")
     for tick in [2090, 2170] {
         probe.UpdateQuotaDeckState(disp, tick, parkedX, parkedY)
         Check(checks, !probe.deckHoverLayer && !disp.deck.hover && !probe.deckValues[1]
@@ -974,7 +980,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         previousDisplay := probe.popDisplay, previousSnapshotKey := previousDisplay.snapshotKey
         previousStructKey := previousDisplay.deckStructKey, previousDeckKey := probe.deckKey
         previousHover := probe.deckHoverLayer, previousValues := probe.deckValues
-        previousTilt := probe.tiltAnim.val, previousEntrance := probe.deckEntranceStarted
+        previousEntrance := probe.deckEntranceStarted
         previousPaint := probe.lastDeckPaintAt
         updated := q.Clone()
         updated.lines := []
@@ -993,7 +999,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         Check(checks, probe.popDisplay != previousDisplay && probe.popDisplay.snapshotKey != previousSnapshotKey
             && probe.popDisplay.deckStructKey = previousStructKey && probe.deckKey = previousDeckKey
             && previousHover = 2 && probe.deckHoverLayer = previousHover && probe.deckValues = previousValues
-            && probe.deckValues[1] = 0 && probe.deckValues[2] = 1 && probe.tiltAnim.val = previousTilt
+            && probe.deckValues[1] = 0 && probe.deckValues[2] = 1
             && previousEntrance && probe.deckEntranceStarted && probe.popDisplay.deck.layers = updatedLayers
             && probe.popDisplay.deck.layers[1].rows[1].pct = 64 && cache.renders = 2
             && previousPaint < 3002 && probe.lastDeckPaintAt = 3002,

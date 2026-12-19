@@ -20,6 +20,10 @@ ROUTE_ROW_PX := 50
 ROUTE_TRACK_PAD_PX := 4
 ROUTE_TRACK_GAP_PX := 6
 TANGMAO_USD_PER_RMB := 10.0
+; The deck used to tilt 26 degrees of yaw and 15 degrees of pitch, which squeezed the centre icon to
+; this fraction of its flat size. The rings no longer tilt, so a multi-layer deck keeps the factor
+; or the icon would silently grow by about 15 percent.
+DECK_FLAT_ICON_SCALE := 0.8681683818352179
 OnError(HandleDockError)
 EnablePerMonitorDpi()
 
@@ -3124,9 +3128,12 @@ QuotaDeckIconGeometry(frame, item) {
     arcR := Round(reference * scale) * (0.84 + 0.16 * item.appear) - Round(8.5 * scale)
     stroke := DeckStroke(0, scale)
     inner := arcR - DeckTubeWidth(stroke, scale) / 2 - 0.45 * scale
-    ; Fit an upright square inside the shortest projected inner radius.
+    ; Fit an upright square inside the shortest projected inner radius. A multi-layer deck keeps the
+    ; squeeze the removed tilt used to apply, so the icon stays the size it has always been drawn at.
     projection := 0.5 * (Sqrt((xf.m11 + xf.m22) ** 2 + (xf.m12 - xf.m21) ** 2)
         - Sqrt((xf.m11 - xf.m22) ** 2 + (xf.m12 + xf.m21) ** 2))
+    if frame.deck.layers.Length > 1
+        projection *= DECK_FLAT_ICON_SCALE
     size := 0.59 * Max(0.0, inner * projection) * Sqrt(2.0)
     return size > 0 ? {cx: item.cx, cy: item.cy, size: size, opacity: opacity, hasIcon: hasIcon} : 0
 }
@@ -4012,7 +4019,6 @@ RenderGlassPreviewCrops(outDir, png) {
         ["ag-extract-2", "quota-extracted", 253, 244, 168, 174],
         ["ag-rest", "quota-two-layer", 131, 257, 178, 154],
         ["codex-rest", "quota-rest", 132, 227, 176, 162],
-        ["qoder-tilt", "quota-three-layer-tilt", 123, 205, 194, 137],
         ["dock-hover-1", "dock-capsule-rim", 42, 124, 187, 107],
         ["popover-glow-200", "popover-rim", 0, 0, 115, 87]]
     for mode in ["r5-thin", "r5-clip", "r5-both", "r7-falloff"]
@@ -4091,7 +4097,7 @@ RunGlassRenderingChecks() {
     row := {label: "Primary", pct: 25, value: "25%", reset: "Daily", timePct: 15}
     layer := {kind: "single", label: "Source", order: 1, rows: [row]}
     frame := {rect: rect, full: rect, scale: 1, quota: {lines: [row]}, showPaceTicks: false,
-        deck: {layers: [layer], values: [0.0], tiltT: 0.0, reveal: 1.0, hover: 0}}
+        deck: {layers: [layer], values: [0.0], reveal: 1.0, hover: 0}}
     item := ComputeQuotaDeckLayout(frame).items[1], radius := item.coreR - Round(8.5)
     Pixel(bmp, deg) {
         rad := deg * 0.0174532925199433
@@ -4340,7 +4346,7 @@ BenchQuotaDeckOverlay(scale) {
     }
     rect := {x: 0, y: 0, w: Round(440 * scale), h: Round(400 * scale)}
     frame := {rect: rect, full: rect, scale: scale, badge: "QD", quota: {lines: rows}, showPaceTicks: true,
-        deck: {layers: layers, values: [0.0, 0.0, 0.0], tiltT: 1.0, reveal: 1.0, hover: 0}}
+        deck: {layers: layers, values: [0.0, 0.0, 0.0], reveal: 1.0, hover: 0}}
     surface := LayeredSurface(), painter := PaintGlassQuotaDeck.Bind(frame)
     total := peak := 0.0
     Loop 130 {
@@ -5982,7 +5988,6 @@ class AIDock {
     ResetQuotaDeck() {
         this.deckKey := "", this.deckLastTick := 0
         this.deckEntranceStarted := false, this.deckRevealAt := 0
-        this.tiltAnim := {val: 0.0, from: 0.0, to: 0.0, t0: 0.0, vel: 0.0}
         this.deckValues := [], this.deckAnim := [], this.deckTargets := []
         this.deckPendingLayer := 0, this.deckPendingSince := 0
         this.deckHoverLayer := 0, this.deckActive := false, this.lastPopDeckSig := ""
@@ -5997,7 +6002,7 @@ class AIDock {
             return ""
         ; The entrance is fully described by reveal, which saturates once it is over. Raw elapsed
         ; time keeps climbing for ten seconds and would force a full popover repaint every frame.
-        sig := Round(deck.reveal * 10000) "|" deck.hover "|" Round(deck.tiltT * 10000)
+        sig := Round(deck.reveal * 10000) "|" deck.hover
         if deck.HasOwnProp("petal")
             sig .= "|" deck.petal
         if deck.HasOwnProp("petalT")
@@ -6042,7 +6047,7 @@ class AIDock {
             return false
         disp.deck := {layers: disp.layers, values: this.deckValues,
             reveal: 1.0 - (1.0 - revealT) ** 3,
-            elapsedMs: elapsedMs, tiltT: this.tiltAnim.val, pointerX: x, pointerY: y,
+            elapsedMs: elapsedMs, pointerX: x, pointerY: y,
             hover: this.deckHoverLayer, petal: this.deckPetal}
         ; The hit test has to see last frame's lifts, or a band that already moved outwards can no
         ; longer be reached by the pointer that is following it.
@@ -6097,11 +6102,6 @@ class AIDock {
         target := this.deckHoverLayer
         disp.deck.hover := target
         pendingDwell := (this.deckPendingLayer != this.deckHoverLayer)
-        stageArea := QuotaDeckArea({rect: r, full: r, scale: disp.scale, quota: disp.quota,
-            extraTop: disp.HasOwnProp("extraTop") ? disp.extraTop : 0,
-            extraBottom: disp.HasOwnProp("extraBottom") ? disp.extraBottom : 0})
-        inStage := tracking && DockContains(stageArea, x, y)
-        tiltTarget := disp.layers.Length > 1 && (inStage || target > 0) ? 1.0 : 0.0
         ; Springs keep their velocity, so a target that flips mid-flight carries its momentum instead
         ; of restarting from rest.
         steps := Ceil(dtMs / 8.0), dtSec := dtMs / (1000.0 * steps)
@@ -6125,8 +6125,6 @@ class AIDock {
             }
             return true
         }
-        tiltMoving := StepSpring(this.tiltAnim, tiltTarget, 130.0, 21.0)
-        disp.deck.tiltT := this.tiltAnim.val
         anyLayerMoving := false
         Loop disp.layers.Length {
             i := A_Index, desired := this.deckTargets[i] := i = target ? 1.0 : 0.0
@@ -6174,7 +6172,7 @@ class AIDock {
                 this.calloutKey := ""
         }
         disp.deck.calloutKey := this.calloutKey
-        this.deckActive := !this.deckEntranceStarted || elapsedMs < totalMs || pendingDwell || tiltMoving || petalMoving || anyLayerMoving
+        this.deckActive := !this.deckEntranceStarted || elapsedMs < totalMs || pendingDwell || petalMoving || anyLayerMoving
         return this.deckActive
     }
 
