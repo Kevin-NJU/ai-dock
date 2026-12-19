@@ -46,13 +46,21 @@ SettingsCodexRoute(settings) {
     return NormalizeCodexRoute(settings.HasOwnProp("codexCliRoute") ? settings.codexCliRoute : "openai")
 }
 
-CodexRouteKeyAvailable() {
+CodexRouteKeyAvailable(refresh := false) {
+    ; The registry read blocks the UI thread, so the answer is cached for the process lifetime.
+    static cache := {ready: false, value: false}
+    if !refresh && cache.ready
+        return cache.value
+    available := false
     try {
         if Trim(RegRead("HKCU\Environment", "TANGMAO_API_KEY")) != ""
-            return true
+            available := true
     } catch {
     }
-    return Trim(EnvGet("TANGMAO_API_KEY")) != ""
+    if !available && Trim(EnvGet("TANGMAO_API_KEY")) != ""
+        available := true
+    cache.ready := true, cache.value := available
+    return available
 }
 
 DefaultSettings(fallbackEdge := "left") {
@@ -249,13 +257,20 @@ BuildSettingsLayout(tab, settings, appData, scale) {
                 ["critTokensK", "Compact Context Tokens", "k"], ["warnPct", "High Context Ratio", "%"],
                 ["critPct", "Compact Context Ratio", "%"]]
         case "Apps":
+            count := appData.orderedAll.Length
+            ; Rows share the 246 px app well, so eight or more apps shrink instead of
+            ; landing on the Shortcuts heading below it.
+            rowStep := Max(16, Min(35, Floor(246 / Max(1, count))))
+            btnH := Min(24, rowStep - 6), toggleH := Min(22, rowStep - 8)
+            layout.rowStep := rowStep
             for i, app in appData.orderedAll {
-                y := 87 + (i - 1) * 35
+                y := 87 + (i - 1) * rowStep
                 enabled := !appData.disabled.Has(app.name)
                 layout.rows.Push({name: app.name, y: y, enabled: enabled})
-                Add("up." i, "button", 466, y + 5, 28, 24, "↑", i = 1)
-                Add("down." i, "button", 500, y + 5, 28, 24, "↓", i = appData.orderedAll.Length)
-                Add("app." i, "toggle", 546, y + 6, 40, 22, "", enabled && appData.enabled.Length = 1).value := enabled
+                Add("up." i, "button", 466, y + (rowStep - btnH) / 2, 28, btnH, "↑", i = 1)
+                Add("down." i, "button", 500, y + (rowStep - btnH) / 2, 28, btnH, "↓", i = count)
+                Add("app." i, "toggle", 546, y + (rowStep - toggleH) / 2, 40, toggleH, "",
+                    enabled && appData.enabled.Length = 1).value := enabled
             }
             return layout
     }
@@ -297,8 +312,11 @@ SettingsHitTest(layout, lx, ly) {
     for key, c in layout.controls {
         if c.kind = "slider" && y >= c.y && y < c.y + c.h && x >= c.x - 8 && x <= c.x + c.w + 8
             return key
-        if DockContains(c, x, y)
-            return c.locked ? "" : key
+        if DockContains(c, x, y) {
+            ; A locked control must not swallow a control underneath it.
+            if !c.locked
+                return key
+        }
     }
     return ""
 }
@@ -465,6 +483,12 @@ PaintSettingsControlKnob(g, cx, cy, rx, ry, depth := 0, active := 0.0, grabbed :
     }
 }
 
+; The settings panel is opaque: a solid plate under the glass stops text behind it from showing.
+SettingsPanelPlate() => 0xFF161B23
+; The unfolding shell uses the same solid fills so the panel never turns translucent mid-animation.
+SettingsShellFillTop() => 0xFF292B30
+SettingsShellFillBot() => 0xFF16171B
+
 PaintSettingsGlass(frame, g) {
     layout := frame.layout, tab := layout.tab
     depth := SurfaceDepthMode(frame)
@@ -474,6 +498,8 @@ PaintSettingsGlass(frame, g) {
     hoverKey := frame.HasOwnProp("hoverKey") ? frame.hoverKey : ""
     glassOpacity := frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88
     op := Min(1.0, Max(0.55, glassOpacity / 100.0))
+    ; An opaque backing keeps text from windows behind the panel from reading through the glass.
+    GlassShape(g, 1, 1, 618, 474, 24, SettingsPanelPlate())
     GlassShape(g, 1, 1, 618, 474, 24, ScaleArgbAlpha(0xF0272D38, op), 0x54DDEFFF, 0.9,
         ScaleArgbAlpha(0xF60E141D, op))
     GlassShape(g, 4, 4, 612, 468, 21, 0, depth ? 0x0AFFFFFF : 0x06D6EDFF, 0.8)
@@ -489,6 +515,10 @@ PaintSettingsGlass(frame, g) {
     status := frame.HasOwnProp("status") ? frame.status : ""
     GlassText(g, status, 12, 383, 144, 24, 11, 1, status = "Saved" ? 0xFF72EDCB : muted, 1)
     if tab = "Apps" {
+        step := layout.HasOwnProp("rowStep") ? layout.rowStep : 35
+        k := step / 35.0
+        iconSize := Max(12, 18 * k), textPx := Max(9.5, 13 * k)
+        pillH := Max(12, 20 * k), pillPx := Max(8, 10 * k)
         GlassText(g, "Dock Apps", 194, 56, 200, 24, 13, 1, muted)
         PaintSettingsWell(g, 186, 86, 410, 247, 15, 0x6419232E, 0x780D151E, depth)
         for i, row in layout.rows {
@@ -496,11 +526,12 @@ PaintSettingsGlass(frame, g) {
             if i > 1
                 PaintEtchedDivider(g, 202, y, 377, 1.0, depth)
             if icon
-                GlassImage(g, icon, 202, y + 8, 18, 18, row.enabled ? 1 : 0.48)
-            GlassText(g, row.name, 231, y, 132, 34, 13, 1, row.enabled ? white : muted)
+                GlassImage(g, icon, 202, y + (step - iconSize) / 2, iconSize, iconSize, row.enabled ? 1 : 0.48)
+            GlassText(g, row.name, 231, y, 132, step, textPx, 1, row.enabled ? white : muted)
             if IsTelemetryApp(row.name) {
-                PaintSettingsRaised(g, 368, y + 7, 77, 20, 9, 0x8047CFC0, 0x641B857E, depth)
-                GlassText(g, "Telemetry", 368, y + 7, 77, 20, 10, 1, 0xFFB5F7E9, 1)
+                PaintSettingsRaised(g, 368, y + (step - pillH) / 2, 77, pillH, Min(9, pillH / 2),
+                    0x8047CFC0, 0x641B857E, depth)
+                GlassText(g, "Telemetry", 368, y + (step - pillH) / 2, 77, pillH, pillPx, 1, 0xFFB5F7E9, 1)
             }
         }
         GlassText(g, "Shortcuts (Read-Only)", 194, 341, 310, 24, 13, 1, muted)
@@ -716,7 +747,7 @@ PaintSettingsGlass(frame, g) {
                 PaintSettingsRaised(g, x, y, w, h, key = "reset" ? 10 : Min(12, h / 2), top, bot, depth,
                     pressed, hot, glow, pulse)
                 GlassText(g, c.label, x, y - 1 + 0.9 * Max(0, pressed) - 0.30 * hot, w, h,
-                    key = "reset" ? 12 : 16, 1, ink, 1)
+                    key = "reset" ? 12 : (h >= 22 ? 16 : Max(10, h * 0.72)), 1, ink, 1)
         }
     }
     if frame.HasOwnProp("glowMs") {
@@ -1034,93 +1065,6 @@ ComputeSettingsTargetRect(edge, dockRect, wa, scale, w, h) {
     return {x: x, y: y, w: w, h: h, edge: edge}
 }
 
-ComputeSettingsYieldTarget(edge, baseRect, wa, scale, magBulgePx := 0, popRect := 0, popVisible := false) {
-    bulgeNeed := magBulgePx > 0 ? Round(magBulgePx + 8 * scale) : 0
-    margin := Round(10 * scale), popNeed := 0
-    horizontal := edge = "top" || edge = "bottom"
-    lo := horizontal ? baseRect.y : baseRect.x
-    hi := lo + (horizontal ? baseRect.h : baseRect.w)
-    forward := edge = "top" || edge = "left"
-    limit := forward ? (horizontal ? wa.b : wa.r) - hi : lo - (horizontal ? wa.t : wa.l)
-    maxYield := Max(0, limit - margin)
-    if popVisible && IsObject(popRect) {
-        overlaps := horizontal
-            ? popRect.x < baseRect.x + baseRect.w && popRect.x + popRect.w > baseRect.x
-            : popRect.y < baseRect.y + baseRect.h && popRect.y + popRect.h > baseRect.y
-        if overlaps {
-            pad := Round(14 * scale)
-            near := horizontal ? popRect.y : popRect.x
-            far := near + (horizontal ? popRect.h : popRect.w)
-            popNeed := Max(0, pad + (forward ? far - lo : hi - near))
-        }
-    }
-    return Min(maxYield, Max(bulgeNeed, popNeed))
-}
-
-RectsOverlap(ax, ay, aw, ah, b, pad) => ax < b.x + b.w + pad && ax + aw > b.x - pad
-    && ay < b.y + b.h + pad && ay + ah > b.y - pad
-
-ComputeSettingsYieldOffset2D(edge, baseRect, wa, scale, magBulgePx := 0, popRect := 0, popVisible := false) {
-    primary := ComputeSettingsYieldTarget(edge, baseRect, wa, scale, magBulgePx, popRect, popVisible)
-    pdx := edge = "left" ? primary : edge = "right" ? -primary : 0
-    pdy := edge = "top" ? primary : edge = "bottom" ? -primary : 0
-    if !popVisible || !IsObject(popRect)
-        return {dx: pdx, dy: pdy, overlaps: false}
-    pad := Round(12 * scale), margin := Round(10 * scale)
-    if !RectsOverlap(baseRect.x + pdx, baseRect.y + pdy, baseRect.w, baseRect.h, popRect, pad)
-        return {dx: pdx, dy: pdy, overlaps: false}
-
-    bulgePrimary := ComputeSettingsYieldTarget(edge, baseRect, wa, scale, magBulgePx, 0, false)
-    bdx := edge = "left" ? bulgePrimary : edge = "right" ? -bulgePrimary : 0
-    bdy := edge = "top" ? bulgePrimary : edge = "bottom" ? -bulgePrimary : 0
-    candidates := []
-    if edge = "top" || edge = "bottom" {
-        candY := baseRect.y + bdy
-        for rawX in [popRect.x - pad - baseRect.w, popRect.x + popRect.w + pad]
-            candidates.Push({x: Max(wa.l + margin, Min(rawX, wa.r - margin - baseRect.w)), y: candY})
-    } else {
-        candX := baseRect.x + bdx
-        for rawY in [popRect.y - pad - baseRect.h, popRect.y + popRect.h + pad]
-            candidates.Push({x: candX, y: Max(wa.t + margin, Min(rawY, wa.b - margin - baseRect.h))})
-    }
-
-    clear := 0, clearDistance := 0, fallback := 0, fallbackArea := 0
-    for cand in candidates {
-        overlapW := Max(0, Min(cand.x + baseRect.w, popRect.x + popRect.w) - Max(cand.x, popRect.x))
-        overlapH := Max(0, Min(cand.y + baseRect.h, popRect.y + popRect.h) - Max(cand.y, popRect.y))
-        area := overlapW * overlapH
-        if !fallback || area < fallbackArea
-            fallback := cand, fallbackArea := area
-        if RectsOverlap(cand.x, cand.y, baseRect.w, baseRect.h, popRect, pad)
-            continue
-        distance := Abs(cand.x - baseRect.x) + Abs(cand.y - baseRect.y)
-        if !clear || distance < clearDistance
-            clear := cand, clearDistance := distance
-    }
-    if clear
-        return {dx: clear.x - baseRect.x, dy: clear.y - baseRect.y, overlaps: false}
-    return {dx: fallback.x - baseRect.x, dy: fallback.y - baseRect.y, overlaps: true}
-}
-
-StepSettingsYield(yieldState, targetPx, dtMs, bounce := 40) {
-    dt := Min(0.025, Max(0.001, dtMs / 1000.0))
-    steps := dt > 0.012 ? 2 : 1, stepDt := dt / steps
-    b := Min(1.0, Max(0.0, bounce / 100.0))
-    stiffness := 260.0 + 70.0 * b, zeta := 0.96 - 0.44 * (b ** 0.8)
-    damping := 2.0 * Sqrt(stiffness) * zeta
-    pos := yieldState.pos, vel := yieldState.vel
-    Loop steps {
-        vel += (stiffness * (targetPx - pos) - damping * vel) * stepDt
-        minPos := Min(0.0, pos, targetPx) - 12.0
-        maxPos := Max(0.0, pos, targetPx) + 12.0
-        pos := Max(minPos, Min(maxPos, pos + vel * stepDt))
-    }
-    yieldState.active := !(Abs(pos - targetPx) < 0.35 && Abs(vel) < 0.8)
-    yieldState.pos := yieldState.active ? pos : targetPx
-    yieldState.vel := yieldState.active ? vel : 0.0
-    return yieldState.active
-}
-
 FxStepMotion(motion, now) {
     progress := motion.dur > 0 ? Min(1.0, Max(0.0, (now - motion.start) / motion.dur)) : 1.0
     if progress >= 1.0
@@ -1131,6 +1075,8 @@ FxStepMotion(motion, now) {
 }
 
 ComputeSettingsAnimatedRect(fullRect, scale, t, dockAnchor := 0, edge := "") {
+    ; Geometry stops at t=1 so the spring overshoot cannot inflate the panel past its final size.
+    tc := Min(1.0, Max(0.0, t))
     if IsObject(dockAnchor) && dockAnchor.HasOwnProp("w") && dockAnchor.HasOwnProp("h") {
         e := edge != "" ? edge : fullRect.HasOwnProp("edge") ? fullRect.edge
             : dockAnchor.HasOwnProp("vertical") && dockAnchor.vertical ? "left" : "top"
@@ -1145,17 +1091,17 @@ ComputeSettingsAnimatedRect(fullRect, scale, t, dockAnchor := 0, edge := "") {
             sx := e = "left" ? dockAnchor.x + dockAnchor.w - sw : dockAnchor.x
             sy := dockAnchor.y + (dockAnchor.h - sh) // 2
         }
-        return {x: Round(sx + (fullRect.x - sx) * t), y: Round(sy + (fullRect.y - sy) * t),
-            w: Max(2, Round(sw + (fullRect.w - sw) * t)), h: Max(2, Round(sh + (fullRect.h - sh) * t))}
+        return {x: Round(sx + (fullRect.x - sx) * tc), y: Round(sy + (fullRect.y - sy) * tc),
+            w: Max(2, Round(sw + (fullRect.w - sw) * tc)), h: Max(2, Round(sh + (fullRect.h - sh) * tc))}
     }
     fromPt := IsObject(dockAnchor) ? dockAnchor : 0
-    s := 0.86 + 0.14 * t
+    s := 0.86 + 0.14 * tc
     w := Max(2, Round(fullRect.w * s)), h := Max(2, Round(fullRect.h * s))
     cx := fullRect.x + fullRect.w / 2, cy := fullRect.y + fullRect.h / 2
     limit := 70 * scale
     dx := fromPt ? Min(limit, Max(-limit, fromPt.x - cx)) : 0
     dy := fromPt ? Min(limit, Max(-limit, fromPt.y - cy)) : 18 * scale
-    return {x: Round(cx - w / 2 + dx * (1 - t)), y: Round(cy - h / 2 + dy * (1 - t)), w: w, h: h}
+    return {x: Round(cx - w / 2 + dx * (1 - tc)), y: Round(cy - h / 2 + dy * (1 - tc)), w: w, h: h}
 }
 
 class SettingsWindow {
@@ -1167,10 +1113,9 @@ class SettingsWindow {
         this.pressCaptureKey := "", this.pressInside := false, this.sliderDirect := false
         this.visible := this.closing := this.dirty := false
         this.animT := this.animMotion := this.animDockRect := 0
-        this.baseRect := 0, this.lastYieldAt := 0, this.userDragged := false
-        this.yieldState := {pos: 0.0, vel: 0.0, active: false}
-        this.yieldStateX := {pos: 0.0, vel: 0.0, active: false}
-        this.yieldStateY := {pos: 0.0, vel: 0.0, active: false}
+        this.baseRect := 0, this.userDragged := false
+        this.animFramePending := false
+        this.startupCached := false, this.startupCacheAt := 0, this.startupValue := false
         this.animEdge := ""
         this.fxSeg := Map(), this.fxKnob := Map(), this.fxThumb := Map(), this.fxShape := Map(), this.fxPress := 0
         this.fxHover := Map(), this.fxPulse := Map(), this.fxGrab := Map()
@@ -1228,12 +1173,24 @@ class SettingsWindow {
         finally HotIfWinActive()
     }
 
+    StartupEnabled() {
+        ; IsStartupEnabled touches the disk, so the answer is cached for a few frames.
+        now := NowMs()
+        if !this.startupCached || now - this.startupCacheAt > 250 {
+            this.startupValue := this.owner.IsStartupEnabled()
+            this.startupCached := true, this.startupCacheAt := now
+        }
+        return this.startupValue
+    }
+
+    InvalidateStartup() => this.startupCached := false
+
     ComputeUiCacheSig() {
         sig := this.scale "|" this.tab "|" this.status "|" this.hoverKey "|" this.editKey "|" this.editText
             . "|" this.editSelectAll "|" this.caretOn "|" this.captureKey
             . "|" this.pressCaptureKey "|" this.pressInside
         if this.tab = "Behavior"
-            sig .= "|" this.owner.IsStartupEnabled()
+            sig .= "|" this.StartupEnabled()
         for key, value in this.settings.OwnProps() {
             if !IsObject(value)
                 sig .= "|" key "=" value
@@ -1253,6 +1210,9 @@ class SettingsWindow {
             this.paintPending := true
             return this.uiCacheBmp
         }
+        ; An unchanged signature means the cached bitmap is still current: skip the full repaint.
+        if this.uiCacheBmp && this.uiCacheSig == this.ComputeUiCacheSig()
+            return this.uiCacheBmp
         this.uiCache.RenderToSelf(this.rect.w, this.rect.h, PaintSettingsGlass.Bind(this.BuildFrame()))
         this.uiCacheBmp := this.uiCache.image
         this.uiCacheSig := this.ComputeUiCacheSig()
@@ -1266,8 +1226,7 @@ class SettingsWindow {
     PrepareSnapshot() {
         this.settings := CloneSettings(this.owner.settings)
         this.surface.Preallocate(this.rect.w, this.rect.h)
-        if !this.uiCacheBmp || this.uiCacheSig !== this.ComputeUiCacheSig()
-            this.RenderSnapshot()
+        this.RenderSnapshot()
     }
 
     WarmUp() {
@@ -1287,10 +1246,6 @@ class SettingsWindow {
         if !this.visible || this.closing || this.animEdge = this.owner.edge
             return false
         this.SetDockAnchor(true)
-        this.yieldState := {pos: 0.0, vel: 0.0, active: false}
-        this.yieldStateX := {pos: 0.0, vel: 0.0, active: false}
-        this.yieldStateY := {pos: 0.0, vel: 0.0, active: false}
-        this.lastYieldAt := 0
         if this.userDragged {
             this.baseRect := this.rect.Clone()
         } else {
@@ -1307,31 +1262,10 @@ class SettingsWindow {
     }
 
     UpdateYield(now) {
+        ; The panel no longer glides out of the way: the popover avoids it instead.
+        ; Kept as a no-op because the frame loop still calls it.
         this.SyncDockEdge()
-        if !this.visible || this.closing || this.userDragged || this.captureKey = "drag"
-            return false
-        dtMs := this.lastYieldAt ? Min(40, Max(1, now - this.lastYieldAt)) : 8
-        this.lastYieldAt := now
-        owner := this.owner, baseRect := this.baseRect
-        magBulge := owner.CanMagnify() && owner.mag.active ? owner.magLayout.maxBulge : 0
-        popActive := !!(owner.popDisplay && (owner.popVisible || (owner.popMotion && owner.popMotion.to = 1)))
-        popRect := popActive ? owner.popDisplay.fullRect : 0
-        target2D := ComputeSettingsYieldOffset2D(this.animEdge, baseRect, owner.wa, this.scale, magBulge, popRect, popActive)
-        activeX := StepSettingsYield(this.yieldStateX, target2D.dx, dtMs, owner.settings.jellyBounce)
-        activeY := StepSettingsYield(this.yieldStateY, target2D.dy, dtMs, owner.settings.jellyBounce)
-        primaryState := this.animEdge = "left" || this.animEdge = "right" ? this.yieldStateX : this.yieldStateY
-        primarySign := this.animEdge = "right" || this.animEdge = "bottom" ? -1 : 1
-        this.yieldState := {pos: primaryState.pos * primarySign, vel: primaryState.vel * primarySign,
-            active: primaryState.active}
-        x := baseRect.x + Round(this.yieldStateX.pos), y := baseRect.y + Round(this.yieldStateY.pos)
-        if x != this.rect.x || y != this.rect.y {
-            this.rect.x := x, this.rect.y := y
-            if !this.animMotion {
-                this.curRect := this.rect
-                DllCall("SetWindowPos", "Ptr", this.gui.Hwnd, "Ptr", 0, "Int", x, "Int", y, "Int", 0, "Int", 0, "UInt", 0x15)
-            }
-        }
-        return activeX || activeY
+        return false
     }
 
     SetDockAnchor(opening) {
@@ -1378,10 +1312,6 @@ class SettingsWindow {
             target := ComputeSettingsTargetRect(this.animEdge, this.animDockRect, wa, this.scale, newW, newH)
             this.rect.x := target.x, this.rect.y := target.y, this.rect.edge := target.edge
             this.baseRect := target
-            this.yieldState := {pos: 0.0, vel: 0.0, active: false}
-            this.yieldStateX := {pos: 0.0, vel: 0.0, active: false}
-            this.yieldStateY := {pos: 0.0, vel: 0.0, active: false}
-            this.lastYieldAt := NowMs()
         } else {
             margin := Round(10 * this.scale)
             maxX := Max(wa.l + margin, wa.r - margin - newW)
@@ -1408,15 +1338,13 @@ class SettingsWindow {
                 target := ComputeSettingsTargetRect(this.animEdge, this.animDockRect, this.owner.wa, this.scale, r.w, r.h)
                 r.x := target.x, r.y := target.y, r.edge := target.edge
                 this.baseRect := target
-                this.userDragged := false, this.lastYieldAt := NowMs()
-                this.yieldState := {pos: 0.0, vel: 0.0, active: false}
-                this.yieldStateX := {pos: 0.0, vel: 0.0, active: false}
-                this.yieldStateY := {pos: 0.0, vel: 0.0, active: false}
+                this.userDragged := false
                 this.animT := 0
             }
             this.PrepareSnapshot()
             this.visible := true, this.closing := false
             now := NowMs()
+            this.animFramePending := false
             this.animMotion := {from: this.animT, to: 1, start: now}
             this.PresentAnimFrame(now)
             r := this.curRect
@@ -1434,22 +1362,29 @@ class SettingsWindow {
     }
 
     PresentAnimFrame(now := 0) {
-        if this.uiCache.painting || this.surface.painting
-            return
+        if this.uiCache.painting || this.surface.painting {
+            ; Remember the dropped frame so the next animation tick can replay it.
+            this.animFramePending := true
+            return false
+        }
+        this.animFramePending := false
         this.curRect := ComputeSettingsAnimatedRect(this.rect, this.scale, this.animT, this.animDockRect, this.animEdge)
         alpha := Min(1.0, Max(0.0, this.animT * 1.35))
         s := this.owner.settings
         glow := this.animT > 0.06 ? s.borderGlow : 0
-        op := Min(1.0, Max(0.55, s.glassOpacity / 100.0))
-        this.surface.PresentUnfolding(this.uiCache, this.curRect, this.rect, this.scale, this.animT,
-            now ? now : NowMs(), glow, s.glowNeon, 0, 24, ScaleArgbAlpha(0xEA292B30, op),
-            ScaleArgbAlpha(0xF216171B, op), 0x58FFFFFF, SurfaceGlowPalette("panel"), 1, this.gui.Hwnd, alpha, SurfaceDepthMode(s))
+        return this.surface.PresentUnfolding(this.uiCache, this.curRect, this.rect, this.scale, this.animT,
+            now ? now : NowMs(), glow, s.glowNeon, 0, 24, SettingsShellFillTop(),
+            SettingsShellFillBot(), 0x58FFFFFF, SurfaceGlowPalette("panel"), 1, this.gui.Hwnd, alpha, SurfaceDepthMode(s))
     }
 
     StepAnim(now := 0, *) {
         Critical(100)
-        if !this.animMotion
+        if !this.animMotion {
+            ; A frame dropped while a surface was busy still has to reach the screen.
+            if this.animFramePending && !this.uiCache.painting && !this.surface.painting
+                this.PresentAnimFrame(now)
             return
+        }
         durs := ComputeAnimDurations(this.owner.settings)
         bounce := this.owner.settings.jellyBounce
         step := StepPopoverMotion(this.animMotion, now ? now : NowMs(), durs.settingsOpenMs, durs.settingsCloseMs, bounce, bounce)
@@ -1458,8 +1393,12 @@ class SettingsWindow {
             return this.PresentAnimFrame(now)
         if this.animMotion.to < 1
             return this.HideImmediate()
+        ; Never settle on a dropped frame: keep ticking until the last one has been presented.
+        if this.animFramePending && (this.uiCache.painting || this.surface.painting)
+            return
         SetTimer(this.animTimer, 0)
         this.animMotion := 0
+        this.animFramePending := false
         this.curRect := this.rect
         if this.owner.settings.borderGlow > 0 {
             this.StepGlow()
@@ -1810,7 +1749,7 @@ class SettingsWindow {
         this.appData := ResolveEffectiveApps(this.owner.allApps, this.settings)
         this.layout := BuildSettingsLayout(this.tab, this.settings, this.appData, this.scale)
         if this.tab = "Behavior"
-            this.layout.controls["startup"].value := this.owner.IsStartupEnabled()
+            this.layout.controls["startup"].value := this.StartupEnabled()
         fx := this.BuildFx()
         this.fxSigCache := this.FxSig(fx)
         return {layout: this.layout, hoverKey: this.hoverKey, status: this.status,
@@ -1860,6 +1799,8 @@ class SettingsWindow {
                 } else {
                     this.curRect := this.rect
                     if this.owner.settings.borderGlow > 0 {
+                        ; RenderSnapshot keeps the cached bitmap when the signature is unchanged,
+                        ; so a steady panel only runs the glow step.
                         this.RenderSnapshot()
                         this.StepGlow()
                     } else {
@@ -1879,13 +1820,22 @@ class SettingsWindow {
 
     Apply(rebuild := false, defer := false) {
         ClampSettings(this.settings)
-        this.onApply.Call(CloneSettings(this.settings), rebuild, false)
+        copy := CloneSettings(this.settings)
+        ; A live slider preview must not tear the dock down on every pixel: when the owner offers
+        ; a light path, use it instead of the full apply.
+        if defer && this.owner.HasMethod("ApplySettingsLive")
+            this.owner.ApplySettingsLive(copy)
+        else
+            this.onApply.Call(copy, rebuild, false)
         this.dirty := true, this.status := ""
-        if defer {
-            SetTimer(this.saveTimer, -180)
-            this.Paint()
-        } else
-            this.Flush()
+        ; The INI write blocks, so it is always scheduled behind the interaction instead of
+        ; running inside the click or drag handler.
+        this.ScheduleFlush(defer ? 180 : 30)
+        this.Paint()
+    }
+
+    ScheduleFlush(delayMs := 30) {
+        SetTimer(this.saveTimer, -Max(1, delayMs))
     }
 
     Flush(*) {
@@ -1905,7 +1855,7 @@ class SettingsWindow {
     StartEdit(key) {
         if this.editKey != key {
             this.CommitEdit()
-            this.Flush()
+            this.ScheduleFlush()
             this.editKey := key
             this.editOriginal := CloneSettings(this.settings)
             this.previewed := false
@@ -2061,9 +2011,11 @@ class SettingsWindow {
                 this.tab := c.label
                 return this.Paint()
             case "reset":
-                this.settings := DefaultSettings()
+                ; Keep the dock where the user put it instead of forcing the default edge.
+                this.settings := DefaultSettings(this.owner.edge)
                 return this.Apply(true)
             case "startup":
+                this.InvalidateStartup()
                 if !this.owner.SetStartupEnabled(!c.value) {
                     this.status := "Startup failed"
                     return this.Paint()
@@ -2106,7 +2058,8 @@ class SettingsWindow {
     }
 
     SliderValueAt(c, x) {
-        t := Max(0, Min(1, (x / this.scale - c.x) / c.w))
+        ; The knob is drawn at x + 10 + apos * (w - 20), so the value has to use the same travel.
+        t := Max(0, Min(1, (x / this.scale - c.x - 10) / Max(1, c.w - 20)))
         return Round(c.lo + (c.hi - c.lo) * t, c.digits)
     }
 
@@ -2131,14 +2084,18 @@ class SettingsWindow {
             this.Paint()
     }
 
-    EndCapture() {
+    EndCapture(flushNow := false) {
         key := this.captureKey
         this.captureKey := ""
         if key != "" && key != "drag"
             this.FxThumbRelease(key)
         if DllCall("GetCapture", "Ptr") = this.gui.Hwnd
             DllCall("ReleaseCapture")
-        this.Flush()
+        ; Releasing a slider only schedules the write; teardown still writes immediately.
+        if flushNow
+            this.Flush()
+        else
+            this.ScheduleFlush()
     }
 
     MapUnfoldPoint(&x, &y) {
@@ -2220,6 +2177,8 @@ class SettingsWindow {
             r := this.rect
             r.x += Round(x - this.grabX), r.y += Round(y - this.grabY)
             this.userDragged := true, this.baseRect := r.Clone()
+            ; Hit tests read curRect, so it has to follow the drag as well.
+            this.curRect := this.rect
             if this.animMotion
                 this.PresentAnimFrame()
             else
@@ -2288,12 +2247,13 @@ class SettingsWindow {
         this.hoverKey := ""
         this.pressCaptureKey := "", this.pressInside := false, this.sliderDirect := false
         this.CommitEdit()
-        this.EndCapture()
+        this.EndCapture(true)
         this.ClearFx()
         this.closing := true
         this.SetDockAnchor(false)
         if refresh || !this.uiCacheBmp
             this.RenderSnapshot()
+        this.animFramePending := false
         this.animMotion := {from: this.animT, to: 0, start: NowMs()}
         this.StartAnimTimer()
         return true
@@ -2306,11 +2266,12 @@ class SettingsWindow {
         this.ReleaseUiCache()
         this.visible := this.closing := false
         this.animMotion := this.animDockRect := this.animT := 0
+        this.animFramePending := false
         this.curRect := this.rect
         this.hoverKey := ""
         this.pressCaptureKey := "", this.pressInside := false, this.sliderDirect := false
         this.CommitEdit()
-        this.EndCapture()
+        this.EndCapture(true)
         this.gui.Hide()
         return true
     }
@@ -2642,36 +2603,6 @@ TestSettingsAndUi(checks, apps, wa, process) {
     try {
         area := {l: -1200, t: -100, r: 0, b: 800}
         peak := EvalAppleSpring(0.26, 100)
-        state := {pos: 0.0, vel: 0.0, active: false}, maxPos := 0
-        Loop 180 {
-            StepSettingsYield(state, 100, 16, 100)
-            maxPos := Max(maxPos, state.pos)
-        }
-        Check(checks, maxPos > 100 && state.pos = 100 && !state.vel && !state.active, "Settings yield overshoot and settle")
-        Loop 240
-            StepSettingsYield(state, 0, 8)
-        Check(checks, !state.active && !state.pos && !state.vel, "Settings yield returns to baseline")
-        box := {x: 200, y: 200, w: 200, h: 200}, bounds := {l: 0, t: 0, r: 600, b: 600}
-        for edge in ["top", "bottom", "left", "right"] {
-            pop := {x: 280, y: 280, w: 40, h: 40}
-            outside := {x: 400, y: 400, w: 40, h: 40}
-            Check(checks, ComputeSettingsYieldTarget(edge, box, bounds, 1, 20, pop, true) = 134
-                && ComputeSettingsYieldTarget(edge, box, bounds, 1, 20, pop, false) = 28
-                && ComputeSettingsYieldTarget(edge, box, bounds, 1, 0, outside, true) = 0
-                && ComputeSettingsYieldTarget(edge, box, bounds, 1.5, 300) = 185
-                && ComputeSettingsYieldTarget(edge, box, bounds, 1, 140, pop, true) = 148,
-                "Settings overlap, bulge and margin " edge)
-        }
-        for size in [[1920, 1080], [1366, 768]] {
-            bounds := {l: 0, t: 0, r: size[1], b: size[2]}
-            box := {x: (size[1] - 620) // 2, y: (size[2] - 476) // 2, w: 620, h: 476}
-            pop := {x: box.x + 270, y: box.y - 20, w: 440, h: 500}
-            result := ComputeSettingsYieldOffset2D("top", box, bounds, 1, 0, pop, true)
-            Check(checks, !result.overlaps && result.dx < 0 && result.dy = 0
-                && !RectsOverlap(box.x + result.dx, box.y + result.dy, box.w, box.h, pop, 0)
-                && box.x + result.dx >= bounds.l + 10 && box.x + result.dx + box.w <= bounds.r - 10,
-                "Settings 2D tall popover clearance " size[1] "x" size[2])
-        }
         for scale in [1, 1.25, 1.5, 2] {
             for edge in ["top", "bottom", "left", "right"] {
                 anchor := ComputeDockedRect(edge, true, wa, scale, apps.Length)
@@ -2684,23 +2615,23 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 switch edge {
                     case "top":
                         aligned := start.y + start.h = anchor.y + anchor.h && centered
-                            && over.y > target.y && over.h > target.h
+                            && over.x = target.x && over.y = target.y && over.w = target.w && over.h = target.h
                     case "bottom":
                         aligned := start.y = anchor.y && centered
-                            && over.y < target.y && over.h > target.h
+                            && over.x = target.x && over.y = target.y && over.w = target.w && over.h = target.h
                     case "left":
                         aligned := start.x + start.w = anchor.x + anchor.w && centered
-                            && over.x > target.x && over.w > target.w
+                            && over.x = target.x && over.y = target.y && over.w = target.w && over.h = target.h
                     case "right":
                         aligned := start.x = anchor.x && centered
-                            && over.x < target.x && over.w > target.w
+                            && over.x = target.x && over.y = target.y && over.w = target.w && over.h = target.h
                 }
                 side := edge = "left" || edge = "right"
                 Check(checks, side ? start.h = Round(target.h * 0.24) && start.w = Max(Round(42 * scale), Round(anchor.w * 0.6))
                     : start.w = Round(target.w * 0.24) && start.h = Max(Round(42 * scale), Round(anchor.h * 0.6)),
                     "Settings narrow origin " edge " scale=" scale)
                 Check(checks, aligned && rest.x = target.x && rest.y = target.y && rest.w = target.w && rest.h = target.h,
-                    "Settings unfold, overshoot and settle " edge " scale=" scale)
+                    "Settings unfold clamps the spring and settles " edge " scale=" scale)
             }
             layout := BuildContextMenuLayout(true, scale)
             valid := layout.items.Length = 4 && layout.items[2].checked && !BuildContextMenuLayout(false, scale).items[2].checked
@@ -2738,9 +2669,10 @@ TestSettingsAndUi(checks, apps, wa, process) {
         over := ComputeSettingsAnimatedRect(win.rect, win.scale, peak, source)
         rest := ComputeSettingsAnimatedRect(win.rect, win.scale, 1, source)
         Check(checks, pulled.w < rest.w && pulled.x = plain.x - Round(70 * win.scale)
-            && pulled.y = plain.y + Round(52 * win.scale) && over.w > rest.w && over.h > rest.h
+            && pulled.y = plain.y + Round(52 * win.scale) && over.w = rest.w && over.h = rest.h
+            && over.x = rest.x && over.y = rest.y
             && rest.x = win.rect.x && rest.y = win.rect.y && rest.w = win.rect.w && rest.h = win.rect.h,
-            "Settings directional pull, default offset and spring overshoot")
+            "Settings directional pull, default offset and clamped spring")
         baseline := GdiCount()
         full := ComputeContextMenuRect(-600, 300, "left", area, owner.scale)
         frame := {layout: BuildContextMenuLayout(true, owner.scale), hoverKey: "pin"}
@@ -2874,6 +2806,12 @@ TestSettingsAndUi(checks, apps, wa, process) {
             DisposeCachedBitmap(&sb0)
             DisposeCachedBitmap(&sb1)
         }
+        ; The backing plate keeps the panel opaque even at the lowest glass opacity.
+        sf2 := sf0.Clone(), sf2.glassOpacity := 55
+        plateBmp := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf2))
+        try Check(checks, TestPixelAlpha(plateBmp, 310, 240) = 255 && TestPixelAlpha(plateBmp, 100, 300) = 255
+            && TestPixelAlpha(plateBmp, 0, 0) = 0, "Settings panel backing is opaque")
+        finally DisposeCachedBitmap(&plateBmp)
         fxA := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1000)
         fxMid := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1090)
         fxB := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1400)
@@ -3110,60 +3048,79 @@ TestSettingsAndUi(checks, apps, wa, process) {
             win.StepGlow()
         Check(checks, cached && win.uiCacheBmp = cached && !win.surface.lastBmp && GdiCount() = glowBefore,
             "Settings glow reuses UI cache and GDI handles")
+        ; A steady panel must not repaint: an unchanged signature keeps the cached snapshot.
+        layoutRef := win.layout, sigRef := win.uiCacheSig
+        win.Paint()
+        Check(checks, win.layout = layoutRef && win.uiCacheSig == sigRef && win.uiCacheBmp = cached,
+            "Unchanged signature skips the snapshot repaint")
+        ; A frame dropped while a surface is busy has to be replayed on the next tick.
+        win.animMotion := {from: 0, to: 1, start: NowMs()}
+        win.surface.painting := true
+        win.PresentAnimFrame()
+        dropped := win.animFramePending
+        win.surface.painting := false
+        win.StepAnim(win.animMotion.start)
+        Check(checks, dropped && !win.animFramePending && win.animT = 0 && win.curRect.w < win.rect.w,
+            "Dropped animation frame is replayed")
+        win.animMotion := 0, win.animT := 1, win.curRect := win.rect
+        ; Hit tests read curRect, so a title bar drag has to move it as well.
+        dragRect := win.rect.Clone()
+        win.curRect := dragRect.Clone()
+        win.captureKey := "drag", win.grabX := 0, win.grabY := 0
+        win.Mouse(0, 40 | (20 << 16), 0x200, win.gui.Hwnd)
+        Check(checks, win.rect.x = dragRect.x + 40 && win.rect.y = dragRect.y + 20
+            && win.curRect.x = win.rect.x && win.curRect.y = win.rect.y,
+            "Title bar drag keeps curRect in sync")
+        win.captureKey := "", win.userDragged := false
+        win.rect := dragRect, win.curRect := dragRect.Clone(), win.baseRect := dragRect.Clone()
+        win.InvalidateStartup()
+        Check(checks, win.StartupEnabled() = owner.IsStartupEnabled() && win.startupCached,
+            "Startup state is read once per cache window")
+        Check(checks, CodexRouteKeyAvailable() = CodexRouteKeyAvailable(true), "TANGMAO key probe is cached")
         initialRect := win.rect.Clone(), initialEdge := win.animEdge, initialOwnerEdge := owner.edge
         win.animEdge := "top", owner.edge := "top"
         win.baseRect := {x: 100, y: 100, w: win.rect.w, h: win.rect.h}
+        win.rect := win.baseRect.Clone(), win.curRect := win.rect
         owner.popDisplay := {fullRect: {x: 140, y: 60, w: 80, h: 100}}
         owner.popMotion := {to: 1}
         Loop 120
             win.UpdateYield(A_Index * 16)
-        Check(checks, win.rect.y = 181 && win.baseRect.y = 100 && !win.yieldState.active
-            && win.curRect = win.rect && win.uiCacheBmp = cached, "Opening popover moves Settings without repaint")
+        Check(checks, win.rect.x = 100 && win.rect.y = 100 && win.baseRect.y = 100
+            && win.curRect = win.rect && win.uiCacheBmp = cached && !win.HasOwnProp("yieldState"),
+            "Opening popover leaves Settings exactly where it is")
         owner.popMotion := owner.popDisplay := 0
         owner.mag.active := true, owner.magLayout.maxBulge := 20
         Loop 120
             win.UpdateYield(1920 + A_Index * 16)
-        Check(checks, win.rect.y = 132 && win.rect.x = 100, "Settings follows magnification")
+        Check(checks, win.rect.x = 100 && win.rect.y = 100, "Magnification no longer moves Settings")
         owner.mag.active := false, owner.magLayout.maxBulge := 0
         win.captureKey := "drag"
-        Check(checks, !win.UpdateYield(3856) && win.rect.y = 132, "Settings pauses yield during drag")
+        Check(checks, !win.UpdateYield(3856) && win.rect.x = 100 && win.rect.y = 100, "Settings stays put during drag")
         win.captureKey := "", win.userDragged := true
-        Check(checks, !win.UpdateYield(3872) && win.rect.y = 132, "Manual placement persists")
+        Check(checks, !win.UpdateYield(3872) && win.rect.x = 100 && win.rect.y = 100, "Manual placement persists")
         win.userDragged := false
         Loop 120
             win.UpdateYield(3872 + A_Index * 16)
-        Check(checks, win.rect.y = 100 && win.uiCacheBmp = cached, "Settings restores baseline")
+        Check(checks, win.rect.x = 100 && win.rect.y = 100 && win.uiCacheBmp = cached,
+            "Settings never leaves its baseline")
         yieldWa := owner.wa, yieldScale := win.scale
         yieldRect := win.rect.Clone(), yieldBase := win.baseRect.Clone()
         win.scale := 1, owner.wa := {l: 0, t: 0, r: 1366, b: 768}
         win.baseRect := {x: 373, y: 146, w: 620, h: 476}
-        win.rect := win.baseRect.Clone(), win.curRect := win.rect, win.lastYieldAt := 0
+        win.rect := win.baseRect.Clone(), win.curRect := win.rect
         tallPop := {x: 643, y: 126, w: 440, h: 500}
         owner.popDisplay := {fullRect: tallPop}, owner.popMotion := {to: 1}
         owner.mag.active := true, owner.magLayout.maxBulge := 20
-        Loop 8
+        Loop 120
             win.UpdateYield(8000 + A_Index * 16)
-        glideRect := win.rect.Clone()
-        Loop 112
-            win.UpdateYield(8000 + (A_Index + 8) * 16)
-        expected2D := ComputeSettingsYieldOffset2D("top", win.baseRect, owner.wa, 1, 20, tallPop, true)
-        Check(checks, glideRect.x < 373 && glideRect.x > win.rect.x && glideRect.y > 146 && glideRect.y < win.rect.y
-            && win.rect.x = 373 + expected2D.dx && win.rect.y = 146 + expected2D.dy
-            && win.rect.x < 373 && win.rect.y > 146 && !win.yieldState.active
-            && !win.yieldStateX.active && !win.yieldStateY.active && win.yieldState.pos = expected2D.dy
-            && !RectsOverlap(win.rect.x, win.rect.y, win.rect.w, win.rect.h, tallPop, 0)
-            && win.curRect = win.rect && win.uiCacheBmp = cached, "Settings glides on both axes around a tall popover")
+        Check(checks, win.rect.x = 373 && win.rect.y = 146 && win.curRect = win.rect && win.uiCacheBmp = cached,
+            "A tall popover no longer glides Settings on either axis")
         owner.popMotion := owner.popDisplay := 0
         owner.mag.active := false, owner.magLayout.maxBulge := 0
-        Loop 8
+        Loop 120
             win.UpdateYield(10000 + A_Index * 16)
-        restoreRect := win.rect.Clone()
-        Loop 112
-            win.UpdateYield(10000 + (A_Index + 8) * 16)
-        Check(checks, restoreRect.x > 11 && restoreRect.x < 340 && restoreRect.y < 174 && restoreRect.y > 146
-            && win.rect.x = 373 && win.rect.y = 146 && !win.yieldState.active
-            && !win.yieldStateX.active && !win.yieldStateY.active && win.uiCacheBmp = cached,
-            "Settings restores both axes without negative-position snapping")
+        Check(checks, win.rect.x = 373 && win.rect.y = 146 && win.uiCacheBmp = cached,
+            "Closing the popover leaves Settings untouched")
         owner.popDisplay := {fullRect: tallPop}, owner.popMotion := {to: 1}
         owner.mag.active := true, owner.magLayout.maxBulge := 20
         Loop 120
@@ -3173,13 +3130,10 @@ TestSettingsAndUi(checks, apps, wa, process) {
         owner.mag.active := false, owner.magLayout.maxBulge := 0
         heldRect := win.rect.Clone()
         Check(checks, !win.UpdateYield(14000) && win.rect.x = heldRect.x && win.rect.y = heldRect.y
-            && win.rect.x != 373 && win.rect.y != 146 && win.curRect = win.rect,
-            "Settings preserves 2D placement after manual dragging")
+            && win.rect.x = 373 && win.rect.y = 146 && win.curRect = win.rect,
+            "Manual placement and popover state both leave Settings in place")
         win.userDragged := false, win.scale := yieldScale, owner.wa := yieldWa
-        win.rect := yieldRect, win.baseRect := yieldBase, win.curRect := win.rect, win.lastYieldAt := 0
-        win.yieldState := {pos: 0.0, vel: 0.0, active: false}
-        win.yieldStateX := {pos: 0.0, vel: 0.0, active: false}
-        win.yieldStateY := {pos: 0.0, vel: 0.0, active: false}
+        win.rect := yieldRect, win.baseRect := yieldBase, win.curRect := win.rect
         manualRect := win.rect.Clone()
         win.userDragged := true, owner.edge := "right"
         win.SyncDockEdge()
@@ -3201,12 +3155,8 @@ TestSettingsAndUi(checks, apps, wa, process) {
         owner.popDisplay := {fullRect: {x: 440, y: 220, w: 90, h: 100}}, owner.popMotion := {to: 1}
         Loop 120
             win.UpdateYield(6000 + A_Index * 16)
-        expected2D := ComputeSettingsYieldOffset2D("right", win.baseRect, owner.wa, win.scale, 0,
-            owner.popDisplay.fullRect, true)
-        Check(checks, win.animEdge = "right" && win.rect.x = 500 + expected2D.dx && win.rect.y = 200 + expected2D.dy
-            && (expected2D.dx || expected2D.dy) && !win.yieldState.active && win.yieldState.pos >= 0
-            && !RectsOverlap(win.rect.x, win.rect.y, win.rect.w, win.rect.h, owner.popDisplay.fullRect, 0),
-            "Popover avoidance uses 2D clearance on the new dock edge")
+        Check(checks, win.animEdge = "right" && win.rect.x = 500 && win.rect.y = 200 && win.curRect = win.rect,
+            "Popover avoidance on the new dock edge leaves Settings in place")
         owner.popMotion := owner.popDisplay := 0
         win.curRect := win.rect := initialRect, win.baseRect := initialRect.Clone(), win.animEdge := initialEdge
         owner.edge := initialOwnerEdge
@@ -3234,7 +3184,18 @@ TestSettingsAndUi(checks, apps, wa, process) {
         Check(checks, owner.settings.magMaxScale = 1.65 && win.dirty && !FileExist(path)
             && !win.fxThumb.Has("magMaxScale"), "Live slider before save tracks directly")
         win.EndCapture()
-        Check(checks, !win.dirty && LoadSettings(path).magMaxScale = 1.65, "Slider release flush")
+        Check(checks, win.dirty && !FileExist(path), "Slider release defers the INI write")
+        win.Flush()
+        Check(checks, !win.dirty && LoadSettings(path).magMaxScale = 1.65, "Deferred slider flush writes the INI")
+        ; A live slider preview prefers the owner's light path when it offers one.
+        lightCalls := 0
+        owner.DefineProp("ApplySettingsLive", {Call: (self, copy) => (self.settings := copy, lightCalls += 1, 0)})
+        win.captureKey := "magLift"
+        win.Slide(383 * win.scale)
+        owner.DeleteProp("ApplySettingsLive")
+        win.Flush()
+        Check(checks, lightCalls = 1 && owner.settings.magLift = 0 && win.settings.magLift = 0,
+            "Live slider uses the owner light path")
         fxWin := win.visible
         win.visible := true
         win.Click(win.layout.controls["surfaceDepth.1"])
@@ -3261,6 +3222,45 @@ TestSettingsAndUi(checks, apps, wa, process) {
         win.Slide(win.grabX + fxSlider.w * 0.30 * win.scale)
         Check(checks, win.settings.magRadius = slideExpected, "Fast slider drag preserves direct value mapping")
         Check(checks, win.fxShape["magRadius"] > 1.5, "Slider velocity strengthens morph")
+        ; The value mapping has to agree with the knob the panel actually draws.
+        knobOk := true
+        for key in ["magMaxScale", "magLift", "magRadius", "glassOpacity", "borderGlow", "glowNeon", "breathScale"] {
+            c := win.layout.controls[key]
+            for pos in [0, 0.25, 0.5, 0.75, 1] {
+                knobX := (c.x + 10 + pos * (c.w - 20)) * win.scale
+                want := Round(c.lo + (c.hi - c.lo) * pos, c.digits)
+                knobOk := knobOk && Abs(win.SliderValueAt(c, knobX) - want) < 0.0001
+            }
+            pos := (win.settings.%key% - c.lo) / (c.hi - c.lo)
+            knobOk := knobOk && Abs(win.SliderValueAt(c, (c.x + 10 + pos * (c.w - 20)) * win.scale)
+                - win.settings.%key%) < 0.0001
+        }
+        Check(checks, knobOk, "Slider value mapping follows the drawn knob")
+        ; A locked control must not hide a control underneath it.
+        lockedLayout := {scale: 1, controls: Map()}
+        lockedLayout.controls["locked"] := {key: "locked", kind: "button", x: 10, y: 10, w: 40, h: 40, label: "L", locked: true}
+        lockedLayout.controls["under"] := {key: "under", kind: "button", x: 20, y: 20, w: 40, h: 40, label: "U", locked: false}
+        Check(checks, SettingsHitTest(lockedLayout, 30, 30) = "under" && SettingsHitTest(lockedLayout, 15, 15) = "",
+            "Hit test falls through a locked control")
+        ; Eight or more apps have to stay inside the 246 px app well above the shortcuts.
+        manyApps := []
+        for app in apps
+            manyApps.Push(app)
+        for extra in ["Extra One", "Extra Two", "Extra Three"] {
+            clone := apps[1].Clone()
+            clone.name := extra
+            manyApps.Push(clone)
+        }
+        manyData := ResolveEffectiveApps(manyApps, s)
+        manyLayout := BuildSettingsLayout("Apps", s, manyData, owner.scale)
+        fitsApps := manyLayout.rows.Length = manyApps.Length && manyLayout.rowStep = Floor(246 / manyApps.Length)
+            && manyLayout.rowStep < 35 && manyLayout.rows[manyApps.Length].y + manyLayout.rowStep <= 333
+            && BuildSettingsLayout("Apps", s, data, owner.scale).rowStep = 35
+        for key, c in manyLayout.controls {
+            if InStr(key, "up.") = 1 || InStr(key, "down.") = 1 || InStr(key, "app.") = 1
+                fitsApps := fitsApps && c.y >= 87 && c.y + c.h <= 333
+        }
+        Check(checks, fitsApps, "Eight or more apps stay inside the app well")
         win.FxThumbRelease("magRadius"), win.captureKey := ""
         win.StepFx(NowMs() + 1500)
         Check(checks, !win.fxShape.Has("magRadius"), "Slider release settles shape only")
@@ -3324,6 +3324,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
         win.ToggleCaret()
         Check(checks, !win.editSelectAll && !win.caretOn && win.editText = "550", "Numeric edit caret")
         win.HandleKeyDown(0x0D)
+        win.Flush()
         Check(checks, owner.settings.expandMs = 550 && LoadSettings(path).expandMs = 550
             && win.editKey = "", "Enter commits numeric edit to INI")
         original := owner.settings.collapseMs
@@ -3349,10 +3350,12 @@ TestSettingsAndUi(checks, apps, wa, process) {
             win.OnKeyMsg(Ord(ch), 0, 0x102, win.gui.Hwnd)
         win.HandleKeyDown(0x08)
         win.OnKeyMsg(0, 0, 0x008, win.gui.Hwnd)
+        win.Flush()
         Check(checks, LoadSettings(path).magRadius = 1.4 && win.editKey = "", "Focus loss commits decimal edit")
         win.StartEdit("magRadius")
         win.StepSetting("magRadius", 1)
         win.Mouse(0, Round(200 * win.scale) | (Round(100 * win.scale) << 16), 0x201, win.gui.Hwnd)
+        win.Flush()
         Check(checks, LoadSettings(path).magRadius = 1.45 && win.editKey = "", "Outside click commits step")
         c := win.layout.controls["val.magLift"]
         point := Round((c.x + c.w / 2) * win.scale) | (Round((c.y + c.h / 2) * win.scale) << 16)
@@ -3380,7 +3383,10 @@ TestSettingsAndUi(checks, apps, wa, process) {
             && owner.trackedAppIds[1] = "app2" && owner.icons[1] = owner.allIcons[apps[2].name],
             "Reordering and re-enabling preserve bindings and icons")
         win.Click(win.layout.controls["reset"])
-        Check(checks, owner.apps[1].name = apps[1].name && LoadSettings(path).magMaxScale = 1.44, "Reset restores defaults")
+        win.Flush()
+        Check(checks, owner.apps[1].name = apps[1].name && LoadSettings(path).magMaxScale = 1.44
+            && win.settings.edge = "bottom" && owner.edge = "bottom" && LoadSettings(path).edge = "bottom",
+            "Reset restores defaults and keeps the current dock edge")
         ; Rebuild the collapsed dock on a hidden layered window.
         owner.gui := Gui("-Caption -DPIScale +E0x80000 +ToolWindow")
         owner.DefineProp("EnsureTopmost", {Call: (*) => 0})
