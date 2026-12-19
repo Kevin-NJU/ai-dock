@@ -1,6 +1,6 @@
 {
   "name": "ai-dock",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "AI Dock - a glass dock with quota decks for Codex, Antigravity and Qoder CN",
   "engines": {

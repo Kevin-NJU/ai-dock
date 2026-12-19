@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.1 - 2026-12-19
+
+### 修复
+
+- 环上没有时间数据时不再显示`Time left`图例。
+- 面板展开时内容等边框放大到三分之二后才淡入，文字不再被两侧切掉。
+- 页脚在所有用量为0时补一句`nothing used yet`，和"没有数据"区分开。
+- Memory Hub的四个计数改成`Waiting / In progress / Handoffs / Projects`，顶部状态写明是交接单在等还是任务在跑，`Coach`改叫`Playbook coach`，"下一步"提到粗体白字。
+
 ## v1.2.0 - 2026-12-19
 
 ### 新增
