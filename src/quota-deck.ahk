@@ -223,13 +223,12 @@ ComputeQuotaDeckLayout(frame) {
         slide := index > 1 ? (1.0 - appear) * 0.78 : 0.0
         restCx := baseX + (index - 1) * stepX - slide * stepX
         restCy := baseY - slide * stepY
-        wave := e = 1.0 ? 0.0 : Sin(e * 3.141592653589793)
+        ; A source that is selected only grows in place: no roll and no bounce, so a two-ring deck
+        ; behaves like the single-ring ones.
         cx := restCx
-        cy := restCy - wave * S(14)
-        roll := wave * 36.0
-        ; The deck never tilts any more, so the transform only carries the roll a layer makes while
-        ; it travels out of the stack.
-        xf := ComputeDiscTransform3D(0.0, 0.0, roll)
+        cy := restCy
+        roll := 0.0
+        xf := ComputeDiscTransform3D(0.0, 0.0, 0.0)
         appearScale := 0.84 + 0.16 * appear
         depthScale := 1.0 - Min(0.12, (index - 1) * 0.032) * (1.0 - e)
         coreR := (rRest * depthScale + (rExtract - rRest * depthScale) * e) * appearScale
@@ -419,14 +418,6 @@ LiftArgb(color, amount) {
         | (Min(255, Round(g + (255 - g) * amount)) << 8) | Min(255, Round(b + (255 - b) * amount))
 }
 
-; Darken the colour only. The alpha has to stay untouched, because the glass renderer recognises
-; the liquid pass by its alpha matching the layer opacity and skips the whole tube otherwise.
-DimArgb(color, amount) {
-    a := (color >> 24) & 255
-    return (a << 24) | (Round(((color >> 16) & 255) * (1 - amount)) << 16)
-        | (Round(((color >> 8) & 255) * (1 - amount)) << 8) | Round((color & 255) * (1 - amount))
-}
-
 PaintQuotaDeckArcs(frame, g, item, opacity) {
     arcReveal := QuotaDeckArcReveal(frame.deck, item.index)
     S(px) => Round(px * frame.scale)
@@ -437,12 +428,6 @@ PaintQuotaDeckArcs(frame, g, item, opacity) {
     lifts := deck.HasOwnProp("lifts") ? deck.lifts : 0
     ; The seam gap follows the resting tube, so a lifted band never drags the other band's ends.
     gap := DeckBandGapDeg(arcR, tubeWidth, frame.scale)
-    layerLift := 0.0
-    for rowIndex, row in layer.rows {
-        key := item.index "|" rowIndex
-        if lifts && lifts.Has(key)
-            layerLift := Max(layerLift, lifts[key])
-    }
     DrawTube(r, pen, start, sweep, color, progress, timePct, tubeWidth, tubeWall, alpha := 1.0) {
         if IsObject(ctx) {
             ctx.gapDeg := 0
@@ -488,8 +473,6 @@ PaintQuotaDeckArcs(frame, g, item, opacity) {
                 ScaleArgbAlpha(0x80000000, lift * opacity), progress)
         if lift > 0
             arcColor := LiftArgb(arcColor, lift * 0.28)
-        else if layerLift > 0
-            arcColor := DimArgb(arcColor, layerLift * 0.3)
         DrawTube(r, stroke * gain, start, sweep, arcColor, progress, row.timePct, tubeWidth * gain, 0)
     }
 }

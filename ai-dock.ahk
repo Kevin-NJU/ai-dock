@@ -3179,20 +3179,9 @@ FeatherQuotaIconClearance(bmp, area, height, icon, scale) {
 }
 
 PaintGlassQuotaLayer(frame, g, item, layout, mode := "full") {
-    opacity := item.appear * (layout.activeIdx > 0 && item.index != layout.activeIdx ? (1 - 0.24 * layout.maxT) : 1)
-    opacity *= 1.0 - 0.29 * item.behind
-    deck := frame.deck
-    if deck.HasOwnProp("lifts") {
-        top := 0.0, topLayer := 0
-        for key, value in deck.lifts {
-            if value > top
-                top := value, topLayer := Integer(StrSplit(key, "|")[1])
-        }
-        hoverLayer := deck.HasOwnProp("hover") ? deck.hover : 0
-        owner := hoverLayer ? hoverLayer : topLayer
-        if top > 0 && owner && item.index != owner
-            opacity *= 1.0 - 0.25 * top
-    }
+    ; Hovering or selecting a source no longer dims the others; only the depth cue of a rear layer
+    ; that is actually covered stays.
+    opacity := item.appear * (1.0 - 0.29 * item.behind)
     if opacity <= 0.005
         return
     contexts := DeckGlassContext()
