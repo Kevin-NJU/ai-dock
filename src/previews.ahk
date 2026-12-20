@@ -45,6 +45,15 @@ RenderMemoryPreviews(outDir) {
         attentionRect := {x: 0, y: 0, w: 316, h: 312}
         attentionFrame := {rect: attentionRect, full: attentionRect, scale: 1, quota: 0, memoryDetail: attention, surfaceDepth: 1}
         SavePreview("03-memory-popover-attention", attentionRect, PaintQuotaPopover.Bind(attentionFrame))
+        ; Long titles, notes and job lines have to be seen at their worst.
+        long := attention.Clone(), long.coach := attention.coach.Clone()
+        long.latestTitle := "Handoff: 20261220-063255-qoder-handoff-with-a-name-long-enough-to-run-past-the-panel"
+        long.latestNext := "Review the next learning stage, merge the staged playbook pages and republish the wiki"
+        long.latestJobTitle := "Review the learning draft written by the coach and merge the staged playbook pages"
+        long.coach.note := "6 exemplars | 10 studied | L0 100% | 2 drafts are waiting for a mentor to review them"
+        longRect := {x: 0, y: 0, w: 316, h: 312}
+        longFrame := {rect: longRect, full: longRect, scale: 1, quota: 0, memoryDetail: long, surfaceDepth: 1}
+        SavePreview("04-memory-popover-long", longRect, PaintQuotaPopover.Bind(longFrame))
     } finally DisposeCachedBitmap(&icon)
 }
 

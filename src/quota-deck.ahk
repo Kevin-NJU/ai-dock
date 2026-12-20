@@ -565,6 +565,9 @@ StepRouteSpring(value, velocity, desired, dtMs, stiffness := 210.0, damping := 2
     return {value: value, velocity: velocity}
 }
 
+; The switch is painted and hit-tested from the same lift, so what is on screen can be clicked.
+RouteSwitchReady(lift) => lift >= 0.5
+
 RouteTrackRect(frame, layout := 0) {
     if !IsObject(layout) || !layout.HasOwnProp("calloutBox") || !IsObject(layout.calloutBox)
         || !layout.calloutBox.toggleH

@@ -654,6 +654,26 @@ TestRoutePanel(checks) {
         && RouteButtonHitTest(base, buttons[1].x - 3, buttons[1].y - 3, layout) = 0
         && !RouteButtonHitTest({rect: rect, full: rect, scale: 1, quota: q}, buttons[1].x + 5, buttons[1].y + 5, layout),
         "Route buttons share one even track inside the callout and hit-test")
+    uiProbe := {base: AIDock.Prototype, settings: DefaultSettings("top")}
+    uiDisp := {rect: rect, fullRect: rect, edge: "top", scale: 1, quota: q, routeUi: true, deck: base.deck}
+    uiFrame := uiProbe.RouteUiFrame(uiDisp)
+    uiLayout := uiProbe.RouteUiLayout(uiFrame)
+    Check(checks, uiLayout.HasOwnProp("calloutBox") && uiLayout.calloutBox.h = box.h
+        && RouteButtonRects(uiFrame, uiLayout).Length = 2, "Route switch layout follows the lifted callout")
+    uiDisp.deck := base.deck.Clone(), uiDisp.deck.lifts := Map("1|1", 0.4)
+    Check(checks, !uiProbe.RouteUiLayout(uiProbe.RouteUiFrame(uiDisp)).HasOwnProp("calloutBox"),
+        "Route switch waits until the callout is readable")
+    uiPoint := uiProbe.RouteUiPoint(uiDisp, rect, rect.x + 120, rect.y + 60)
+    Check(checks, uiPoint.x = 120 && uiPoint.y = 60, "Route switch point is card-local at rest")
+    uiAnim := ComputePopoverAnimatedRect("top", rect, 1, 0.996)
+    uiPoint := uiProbe.RouteUiPoint(uiDisp, uiAnim, uiAnim.x + uiAnim.w / 2, uiAnim.y + uiAnim.h / 2)
+    Check(checks, Abs(uiPoint.x - rect.w / 2) < 0.01 && Abs(uiPoint.y - rect.h / 2) < 0.01,
+        "Route switch point follows the unfolding transform")
+    uiDisp.deck.lifts := Map("1|1", 1.0)
+    uiButtons := RouteButtonRects(uiProbe.RouteUiFrame(uiDisp), uiProbe.RouteUiLayout(uiProbe.RouteUiFrame(uiDisp)))
+    Check(checks, RouteButtonHitTest(uiFrame, uiButtons[1].x + 5, uiButtons[1].y + 5,
+        uiProbe.RouteUiLayout(uiProbe.RouteUiFrame(uiDisp))) = 1, "Route switch hit-tests once the callout is readable")
+
     DiffCount(a, b, x0, y0, x1, y1, stepX, stepY) {
         count := 0
         x := x0
@@ -2172,6 +2192,42 @@ TestDeckMotionTrace(checks) {
     }
     Check(checks, committed && held && probe3.deckValues[1] > 0.99,
         "An extracted layer keeps its hover while the pointer stays where the ring was")
+
+    ; A pointer that moves from the petal onto its callout keeps the petal lifted, and one that
+    ; crossed the gap in a single step picks the petal up again.
+    probe5 := {base: AIDock.Prototype, popT: 1, popMotion: 0}
+    disp5 := {hover: 1, contentKey: "quota|trace5", layers: [layer], quota: quota, fullRect: rect, scale: 1}
+    probe5.UpdateQuotaDeckState(disp5, 1000, -1, -1)
+    probe5.UpdateQuotaDeckState(disp5, 3000, -1, -1)
+    layout5 := ComputeQuotaDeckLayout({rect: rect, full: rect, scale: 1, quota: quota, deck: disp5.deck})
+    item5 := layout5.items[1], arcR5 := item5.coreR - 8.5
+    rad5 := 300 * 0.017453292519943295
+    now := 3000
+    Loop 80 {
+        now += 16
+        probe5.UpdateQuotaDeckState(disp5, now, item5.cx + arcR5 * Cos(rad5), item5.cy + arcR5 * Sin(rad5))
+    }
+    box5 := QuotaCalloutBox(0, {rect: rect, full: rect, scale: 1, quota: quota, deck: disp5.deck}, layout5, item5, 1)
+    Check(checks, IsObject(box5) && probe5.deckPetal = 1, "A hovered petal has a callout to move onto")
+    if IsObject(box5) {
+        calloutX := box5.x + box5.w / 2, calloutY := box5.y + box5.h / 2
+        held := true
+        Loop 20 {
+            now += 16
+            probe5.UpdateQuotaDeckState(disp5, now, calloutX, calloutY)
+            held := held && probe5.deckPetal = 1 && probe5.petalLifts.Has("1|1") && probe5.petalLifts["1|1"].val > 0.9
+        }
+        Check(checks, held, "Moving onto the callout keeps the petal lifted")
+        now += 16
+        probe5.UpdateQuotaDeckState(disp5, now, rect.x + 2, rect.y + 2)
+        dropped := !probe5.deckPetal
+        Loop 20 {
+            now += 16
+            probe5.UpdateQuotaDeckState(disp5, now, calloutX, calloutY)
+        }
+        Check(checks, dropped && probe5.deckPetal = 1 && probe5.petalLifts.Has("1|1")
+            && probe5.petalLifts["1|1"].val > 0.9, "Landing on the callout picks the dropped petal up again")
+    }
 
     ; Touching a petal while the layer is still small has to grow the layer first, then lift the petal.
     probe4 := {base: AIDock.Prototype, popT: 1, popMotion: 0}
