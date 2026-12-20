@@ -6442,7 +6442,7 @@ class AIDock {
         }
         seq += 1
         buf.Push(Format("{},{},{},{},{},{},{},{}", Round(stateMs, 2), Round(paintMs, 2), Round(totalMs, 2),
-            flags, seq, A_TickCount, slowName, Round(slowMs, 2)))
+            flags, seq, Round(QpcMs(), 3), slowName, Round(slowMs, 2)))
         if buf.Length >= 90 {
             text := ""
             for line in buf
@@ -6704,7 +6704,18 @@ class AIDock {
         if target <= now
             target := now + FRAME_TARGET_MS
         this.nextFrameAt := target
-        SetTimer(this.frameTimer, Max(1, Round(target - now)))
+        ; SetTimer rounds a period up to a multiple of 10 or 15.6 ms, so a 16.667 ms cadence lands on
+        ; alternating 15.6 and 31.2 ms frames. timeBeginPeriod does not change SetTimer, but it does
+        ; make DllCall("Sleep") accurate to about a millisecond, so the frame waits on the clock itself
+        ; in small chunks and the timer only restarts the loop if that wait is ever skipped.
+        remaining := target - QpcMs()
+        while remaining > 1.5 {
+            DllCall("Sleep", "UInt", Min(5, Max(1, Floor(remaining) - 1)))
+            remaining := target - QpcMs()
+        }
+        if remaining > 0.2
+            DllCall("Sleep", "UInt", 1)
+        SetTimer(this.frameTimer, Max(1, Round(target - QpcMs())))
     }
 
     ; A paint runs without the message lock, so a handler can reach a release while a frame is
