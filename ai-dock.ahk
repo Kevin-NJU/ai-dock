@@ -4242,23 +4242,35 @@ FreeBackdropDib(dib) {
 FreeBackdrop(store) {
     if !IsObject(store)
         return
-    if store.image {
-        Gp("DisposeImage", "Ptr", store.image)
-        store.image := 0
-    }
-    if store.gradImage {
-        Gp("DisposeImage", "Ptr", store.gradImage)
-        store.gradImage := 0
-    }
-    if IsObject(store.mask) {
-        store.mask.Dispose()
-        store.mask := 0
-    }
-    FreeBackdropDib(store.small), FreeBackdropDib(store.big)
-    FreeBackdropDib(store.sharp), FreeBackdropDib(store.grad)
-    store.small := store.big := store.sharp := store.grad := 0
-    store.w := store.h := 0, store.key := "", store.captured := false, store.at := 0
+    ; Every handle is released even if one release fails, and each field is cleared before its
+    ; handle is released so a second call never touches a handle that is already gone.
+    store.captured := false, store.w := store.h := 0, store.key := "", store.at := 0
     store.shiftX := store.shiftY := 0
+    failure := 0
+    Release(name, action) {
+        handle := store.%name%, store.%name% := 0
+        if !handle
+            return
+        try action.Call(handle)
+        catch as err {
+            if !IsObject(failure)
+                failure := err
+        }
+    }
+    Release("image", (handle) => Gp("DisposeImage", "Ptr", handle))
+    Release("gradImage", (handle) => Gp("DisposeImage", "Ptr", handle))
+    mask := store.mask, store.mask := 0
+    if IsObject(mask) {
+        try mask.Dispose()
+        catch as err {
+            if !IsObject(failure)
+                failure := err
+        }
+    }
+    for name in ["small", "big", "sharp", "grad"]
+        Release(name, (handle) => FreeBackdropDib(handle))
+    if IsObject(failure)
+        throw failure
 }
 
 ; Drops the capture but keeps the surfaces, so the next show captures a fresh backdrop.
@@ -4636,10 +4648,12 @@ PaintCollapsedPill(frame, g) {
     if !frame.HasOwnProp("contentOnly") || !frame.contentOnly
         PaintPillGlass(g, frame, r.w, r.h, edge, innerR, outerR, top, bottom, hasTelemetry, theme, depth,
             frame.HasOwnProp("glassOrigin") ? frame.glassOrigin : 0)
+    fade := frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0
     if !hasTelemetry {
         thin := Max(1.0, 1.5 * frame.scale)
         bw := r.vertical ? thin : r.w * 0.42, bh := r.vertical ? r.h * 0.42 : thin
-        GlassShape(g, (r.w - bw) / 2, (r.h - bh) / 2, bw, bh, thin / 2, theme.coreAccent)
+        GlassShape(g, (r.w - bw) / 2, (r.h - bh) / 2, bw, bh, thin / 2,
+            ScaleArgbAlpha(theme.coreAccent, frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0))
         return
     }
     ctx := frame.context, q := frame.quota
@@ -4653,9 +4667,10 @@ PaintCollapsedPill(frame, g) {
     span := Max(2, long - 2 * pad - gap)
     first := Round(span * 0.48)
     PaintPillMeter(g, r.vertical, pad, crossStart, first, thickness,
-        ctx.ok ? Max(8, ctx.pct) : 0, ContextColor(ctx.tier), -1, depth)
+        ctx.ok ? Max(8, ctx.pct) : 0, ScaleArgbAlpha(ContextColor(ctx.tier), fade), -1, depth)
     PaintPillMeter(g, r.vertical, pad + first + gap, crossStart, span - first, thickness,
-        q && q.ok ? Max(8, q.pct) : 0, RingColor(1, q && q.ok ? q.pct : 0), ShowPaceTicks(frame) ? QuotaTimePct(q) : -1, depth)
+        q && q.ok ? Max(8, q.pct) : 0, ScaleArgbAlpha(RingColor(1, q && q.ok ? q.pct : 0), fade),
+        ShowPaceTicks(frame) ? ScaleArgbAlpha(QuotaTimePct(q), fade) : -1, depth)
 }
 
 ; The pill's glass is composed for the rect the pill has on screen right now, so the
@@ -4676,12 +4691,12 @@ PaintPillGlass(g, frame, w, h, edge, innerR, outerR, top, bottom, hasTelemetry, 
             {alpha: frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0,
             tint: GlassCoreTint(GlassTintPct) * (theme.isLight ? 0.85 : 1.0), top: glassTop, bot: glassBot,
             origin: IsObject(origin) ? origin : {x: 0, y: 0}, band: GlassBandPx(w, h, frame.scale, fade)}) {
-            top := ScaleArgbAlpha(top, frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0)
-        bottom := ScaleArgbAlpha(bottom, frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0)
+            fade := frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0
+        top := ScaleArgbAlpha(top, fade), bottom := ScaleArgbAlpha(bottom, fade)
         GlassEdgeTab(g, 1, 1, w - 2, h - 2, edge, innerR, outerR, top,
-                ScaleArgbAlpha(hasTelemetry ? theme.telOuterRim : theme.outerRim, 0.5), Max(1.0, frame.scale * 0.7), bottom)
-            GlassEdgeTab(g, 2, 2, w - 4, h - 4, edge, Max(0, innerR - 1), Max(0, outerR - 1),
-                0, ScaleArgbAlpha(hasTelemetry ? theme.telInnerRim : theme.innerRim, 0.35), Max(0.9, frame.scale * 0.55))
+                ScaleArgbAlpha(hasTelemetry ? theme.telOuterRim : theme.outerRim, 0.5 * fade), Max(1.0, frame.scale * 0.7), bottom)
+        GlassEdgeTab(g, 2, 2, w - 4, h - 4, edge, Max(0, innerR - 1), Max(0, outerR - 1),
+            0, ScaleArgbAlpha(hasTelemetry ? theme.telInnerRim : theme.innerRim, 0.35 * fade), Max(0.9, frame.scale * 0.55))
         }
     } finally Gp("DeletePath", "Ptr", pillPath)
 }
@@ -5205,12 +5220,18 @@ PaintDockGlass(frame, g) {
         if hasCanvas
             PaintCapsuleDropShadow(g, capPath, frame.scale, depth, opacity, edge)
         ; The box is the outline's own bounds, so the wave is never cut off where it lifts.
-        pathBounds := Buffer(16)
-        Gp("GetPathWorldBounds", "Ptr", capPath, "Ptr", pathBounds, "Ptr", 0, "Int", 0)
+        glassBox := {x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h}
+        try {
+            pathBounds := Buffer(16)
+            Gp("GetPathWorldBounds", "Ptr", capPath, "Ptr", pathBounds, "Ptr", 0, "Int", 0)
+            pathBox := {x: NumGet(pathBounds, 0, "Float"), y: NumGet(pathBounds, 4, "Float"),
+                w: NumGet(pathBounds, 8, "Float"), h: NumGet(pathBounds, 12, "Float")}
+            if pathBox.w > 0 && pathBox.h > 0
+                glassBox := pathBox
+        } catch {
+        }
         ; The blurred backdrop replaces the opaque backing: the shell still separates from the
         ; desktop, but what is behind it is blurred instead of hidden.
-        glassBox := {x: NumGet(pathBounds, 0, "Float"), y: NumGet(pathBounds, 4, "Float"),
-            w: NumGet(pathBounds, 8, "Float"), h: NumGet(pathBounds, 12, "Float")}
         backdropOrigin := frame.HasOwnProp("backdropOrigin") ? frame.backdropOrigin : 0
         edgeFade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
         if !PaintGradientGlass(g, frame, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
@@ -7561,14 +7582,24 @@ class AIDock {
             pillBackdrop := this.BackdropStore("pill")
             ; The pill stays on screen for hours, so what is behind it is sampled again every
             ; second. A failed sample drops to the flat plate and is tried again a second later.
-            if BackdropLive() && (!pillBackdrop.captured || now - pillBackdrop.at >= 1000) {
+            ; The sample covers the pill at rest and at the top of its float, so the glass stays
+            ; registered to the desktop through the whole breath. A failed sample drops to the
+            ; flat plate and is tried again a second later.
+            if BackdropLive() && now - pillBackdrop.at >= 1000 {
                 pillBackdrop.at := now
+                base := this.HasOwnProp("baseCollapsedRect") && IsObject(this.baseCollapsedRect) ? this.baseCollapsedRect : r
+                peak := this.PillCacheRect(r)
+                sample := {x: Min(base.x, peak.x) - 4, y: Min(base.y, peak.y) - 4,
+                    w: Max(base.x + base.w, peak.x + peak.w) - Min(base.x, peak.x) + 8,
+                    h: Max(base.y + base.h, peak.y + peak.h) - Min(base.y, peak.y) + 8}
                 try {
-                    if BackdropCapture(pillBackdrop, this.pillStoreRect := this.PillCacheRect(r))
-                        this.pillCacheKey := ""
-                    else
-                        this.pillCacheKey := ""
+                    if BackdropCapture(pillBackdrop, sample)
+                        this.pillStoreRect := sample
+                } catch as err {
+                    pillBackdrop.captured := false
+                    LogDockError(err, "PillBackdrop")
                 }
+                this.pillCacheKey := ""
             }
             if !this.HasOwnProp("pillStoreRect") || !IsObject(this.pillStoreRect)
                 this.pillStoreRect := this.PillCacheRect(r)
@@ -7710,6 +7741,7 @@ class AIDock {
         if collapsed {
             layer := {frame: this.pillFrame, rect: r, storeRect: this.pillStoreRect}
             if contentKey != this.lastFrame || r.w != this.drawnW || r.h != this.drawnH || alphaByte != this.drawnAlpha
+                || r.x != this.drawnX || r.y != this.drawnY
                 this.dockSurface.PresentPainted(r, PaintCollapsedPillLayer.Bind(layer), this.gui.Hwnd, alphaByte / 255.0)
         } else {
             bmp := this.dockCacheBmp

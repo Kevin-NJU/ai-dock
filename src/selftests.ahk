@@ -3256,9 +3256,10 @@ TestSettingsAndUi(checks, apps, wa, process) {
     sLayout.hintRect := SettingsHintRect(sLayout, "edge")
     win.layout := sLayout, win.hintKey := "edge"
     tintBefore := owner.settings.glassTint
-    cardPoint := 420 | (240 << 16)
+    cardPoint := 400 | (223 << 16)
+    wheelPoint := (win.curRect.x + 400) | ((win.curRect.y + 223) << 16)
     win.Mouse(0, cardPoint, 0x201, win.gui.Hwnd), win.Mouse(0, cardPoint, 0x202, win.gui.Hwnd)
-    win.OnKeyMsg(120 << 16, cardPoint, 0x20A, win.gui.Hwnd)
+    win.OnKeyMsg(120 << 16, wheelPoint, 0x20A, win.gui.Hwnd)
     Check(checks, owner.settings.glassTint = tintBefore && win.hintKey = "edge" && win.captureKey = ""
         && win.pressCaptureKey = "", "Clicks and the wheel on an open hint card reach nothing underneath (tint "
         owner.settings.glassTint "/" tintBefore ", hint " win.hintKey ", capture " win.captureKey ", press " win.pressCaptureKey ")")
