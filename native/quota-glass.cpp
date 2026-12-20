@@ -1,6 +1,8 @@
 #include <cmath>
 #include <algorithm>
 #include <cstdint>
+#include <immintrin.h>
+#include <memory>
 namespace {
 constexpr double rad=0.017453292519943295, tau=360*rad;
 double sat(double x){return std::clamp(x,0.,1.);}
@@ -232,4 +234,354 @@ extern "C" __declspec(dllexport) int DiffuseGlass(const uint8_t* src,int w,int h
         }
         return 1;
     }catch(...){return 0;}
+}
+
+namespace {
+// The binary vertical transform only needs the last outside sample in each direction.
+// Keep the running distances in 16-bit lanes: cap + height is at most 20481.
+template<bool merge>
+void glassVertical(const uint32_t* mask, uint16_t* row, uint16_t* running,
+                   int width, int cap) noexcept {
+    const auto one = _mm_set1_epi16(1);
+    const auto limit = _mm_set1_epi16(cap);
+    int x = 0;
+    for (; x + 8 <= width; x += 8) {
+        const auto first = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mask + x));
+        const auto second = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mask + x + 4));
+        const auto inside = _mm_packs_epi32(_mm_srai_epi32(first, 31), _mm_srai_epi32(second, 31));
+        auto* state = reinterpret_cast<__m128i*>(running + x);
+        auto* output = reinterpret_cast<__m128i*>(row + x);
+        const auto distance = _mm_and_si128(_mm_add_epi16(_mm_loadu_si128(state), one), inside);
+        _mm_storeu_si128(state, distance);
+        if constexpr (merge) {
+            _mm_storeu_si128(output, _mm_min_epi16(_mm_min_epi16(distance, _mm_loadu_si128(output)), limit));
+        } else {
+            _mm_storeu_si128(output, distance);
+        }
+    }
+    for (; x < width; ++x) {
+        running[x] = (mask[x] >> 31) ? running[x] + 1 : 0;
+        if constexpr (merge) {
+            row[x] = std::min({row[x], running[x], static_cast<uint16_t>(cap)});
+        } else {
+            row[x] = running[x];
+        }
+    }
+}
+
+int glassTrailingZeros(unsigned value) noexcept {
+#if defined(_MSC_VER)
+    unsigned long index = 0;
+    _BitScanForward(&index, value);
+    return int(index);
+#else
+    return __builtin_ctz(value);
+#endif
+}
+
+struct GlassParabola {
+    int site;
+    int base;
+    double start;
+};
+
+// Between equal vertical distances, each x already has its own best site in
+// that run. Only endpoints facing a higher run can improve another run.
+bool glassHorizontal(const uint16_t* row, int* squared, GlassParabola* envelope,
+                     int width, int transparentReach) noexcept {
+    auto largest = _mm_setzero_si128();
+    int x = 0;
+    for (; x + 8 <= width; x += 8) {
+        const auto distance = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + x));
+        largest = _mm_max_epi16(largest, distance);
+        const auto low = _mm_mullo_epi16(distance, distance);
+        const auto high = _mm_mulhi_epu16(distance, distance);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(squared + x), _mm_unpacklo_epi16(low, high));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(squared + x + 4), _mm_unpackhi_epi16(low, high));
+    }
+    largest = _mm_max_epi16(largest, _mm_srli_si128(largest, 8));
+    largest = _mm_max_epi16(largest, _mm_srli_si128(largest, 4));
+    largest = _mm_max_epi16(largest, _mm_srli_si128(largest, 2));
+    int reach = _mm_extract_epi16(largest, 0);
+    for (; x < width; ++x) {
+        squared[x] = row[x] * row[x];
+        reach = std::max(reach, int(row[x]));
+    }
+    // The horizontal pass can only reduce these distances.
+    if (reach <= transparentReach) return false;
+
+    int count = 0;
+    auto addSite = [&](int site) {
+        const int base = squared[site];
+        double start = -width;
+        while (count) {
+            const auto& previous = envelope[count - 1];
+            const int delta = site - previous.site;
+            start = 0.5 * (site + previous.site + double(base - previous.base) / delta);
+            if (start > previous.start) break;
+            --count;
+        }
+        envelope[count] = {site, base, count > 0 ? start : -double(width)};
+        ++count;
+    };
+
+    for (int left = 0; left < width;) {
+        const int value = row[left];
+        const auto lanes = _mm_set1_epi16(value);
+        int next = left + 1;
+        for (; next + 8 <= width; next += 8) {
+            const auto block = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + next));
+            const unsigned different = _mm_movemask_epi8(_mm_cmpeq_epi16(block, lanes)) ^ 0xffff;
+            if (different) {
+                next += glassTrailingZeros(different) / 2;
+                break;
+            }
+        }
+        while (next < width && row[next] == value) ++next;
+        const bool useLeft = left > 0 && row[left - 1] > value;
+        const bool useRight = next < width && row[next] > value;
+        if (useLeft) addSite(left);
+        if (useRight && (!useLeft || next - 1 != left)) addSite(next - 1);
+        left = next;
+    }
+
+    for (int i = 0; i < count; ++i) {
+        const auto& best = envelope[i];
+        const int start = std::max({0, int(std::ceil(best.start)), best.site - reach + 1});
+        const int end = std::min(width, best.site + reach);
+        const int stop = i + 1 < count ? std::min(end, int(std::ceil(envelope[i + 1].start))) : end;
+        for (int j = start; j < stop; ++j) {
+            const int delta = j - best.site;
+            squared[j] = std::min(squared[j], best.base + delta * delta);
+        }
+    }
+    return true;
+}
+
+struct GlassFalloff {
+    float band;
+    float blurBand;
+    float coreAlpha;
+    float tintAlpha;
+    int coreSquared;
+};
+
+float glassSmooth(float distance, float band) noexcept {
+    const float u = std::clamp(distance / band, 0.f, 1.f);
+    return u * u * (3.f - 2.f * u);
+}
+
+// Interpolate the subpixel offset from 0 at the inside threshold to 0.5
+// at full coverage. The original mask coverage still multiplies opacity.
+constexpr float glassCoverageOffset = 0.5f / 127.f;
+// Using the float just below 0.5 prevents a value just below the first
+// half-byte from rounding up. Exact ties still round up in the byte range.
+constexpr float glassRoundOffset = 0x1.fffffep-2f;
+
+uint32_t glassRound(float value) noexcept {
+    return uint32_t(value + glassRoundOffset);
+}
+
+void glassCompositeScalar(const uint8_t* sharp, const uint8_t* blur, const uint32_t* mask,
+                          uint32_t* dst, const int* squared, int width,
+                          const GlassFalloff& falloff, const float* tint) noexcept {
+    for (int x = 0; x < width; ++x) {
+        const auto coverage = mask[x] >> 24;
+        if (coverage < 128) {
+            dst[x] = 0;
+            continue;
+        }
+        const float distance = (std::sqrt(float(squared[x])) - 1.f)
+                             + (coverage - 128) * glassCoverageOffset;
+        const float m = glassSmooth(distance, falloff.band);
+        const float mb = glassSmooth(distance, falloff.blurBand);
+        const float opacity = falloff.coreAlpha * m * (float(coverage) / 255.f);
+        uint32_t pixel = glassRound(255.f * opacity) << 24;
+        for (int channel = 0; channel < 3; ++channel) {
+            const int offset = 3 * x + channel;
+            float color = sharp[offset] + (blur[offset] - sharp[offset]) * mb;
+            color += (tint[channel] - color) * (falloff.tintAlpha * m);
+            pixel |= glassRound(color * opacity) << (8 * channel);
+        }
+        dst[x] = pixel;
+    }
+}
+
+__m128i glassLoadChannel(const uint8_t* pixels, int channel) noexcept {
+    return _mm_setr_epi32(pixels[channel], pixels[3 + channel], pixels[6 + channel], pixels[9 + channel]);
+}
+
+__m128 glassSmooth4(__m128 distance, __m128 band) noexcept {
+    const auto u = _mm_min_ps(_mm_div_ps(distance, band), _mm_set1_ps(1.f));
+    return _mm_mul_ps(_mm_mul_ps(u, u), _mm_sub_ps(_mm_set1_ps(3.f), _mm_add_ps(u, u)));
+}
+
+__m128i glassRound4(__m128 value) noexcept {
+    return _mm_cvttps_epi32(_mm_add_ps(value, _mm_set1_ps(glassRoundOffset)));
+}
+
+__m128i glassChannel4(__m128i sharp, __m128i blur, __m128 mb, __m128 tint, __m128 tintAmount,
+                      __m128 opacity) noexcept {
+    const auto s = _mm_cvtepi32_ps(sharp), b = _mm_cvtepi32_ps(blur);
+    auto c = _mm_add_ps(s, _mm_mul_ps(_mm_sub_ps(b, s), mb));
+    c = _mm_add_ps(c, _mm_mul_ps(_mm_sub_ps(tint, c), tintAmount));
+    return glassRound4(_mm_mul_ps(c, opacity));
+}
+
+// Four pixels per step. SSE2 is the x64 baseline, so this compiles for every x64 compiler
+// and CPU without a per-function target or a runtime check.
+void glassComposite4(const uint8_t* sharp, const uint8_t* blur, const uint32_t* mask,
+                     uint32_t* dst, const int* squared, int width,
+                     const GlassFalloff& falloff, const float* tint) noexcept {
+    const auto zero = _mm_setzero_si128();
+    const auto one = _mm_set1_ps(1.f);
+    const auto maxByte = _mm_set1_ps(255.f);
+    const auto alpha = _mm_set1_ps(falloff.coreAlpha);
+    const auto band = _mm_set1_ps(falloff.band);
+    const auto blurBand = _mm_set1_ps(falloff.blurBand);
+    const auto tintAlpha = _mm_set1_ps(falloff.tintAlpha);
+    const auto tintB = _mm_set1_ps(tint[0]);
+    const auto tintG = _mm_set1_ps(tint[1]);
+    const auto tintR = _mm_set1_ps(tint[2]);
+    // Rounded panels often share one distance across much of a scanline. Reuse the centre's
+    // weights for fully covered blocks at that distance or deeper in the core.
+    const int centreSquared = squared[width / 2];
+    const float centreDistance = (std::sqrt(float(centreSquared)) - 1.f) + 0.5f;
+    const float centreOpacityWeight = glassSmooth(centreDistance, falloff.band);
+    const float centreBlurWeight = glassSmooth(centreDistance, falloff.blurBand);
+    const float centreOpacity = falloff.coreAlpha * centreOpacityWeight;
+    const bool useCore = centreSquared >= falloff.coreSquared;
+    const auto comparison = _mm_set1_epi32(useCore ? falloff.coreSquared - 1 : centreSquared);
+    const auto uniformOpacity = _mm_set1_ps(centreOpacity);
+    const auto uniformTint = _mm_set1_ps(falloff.tintAlpha * centreOpacityWeight);
+    const auto uniformBlur = _mm_set1_ps(centreBlurWeight);
+    const auto columnAlpha = _mm_set1_epi32(glassRound(255.f * centreOpacity) << 24);
+    const auto full = _mm_set1_epi32(255);
+    int x = 0;
+    for (; x + 4 <= width; x += 4) {
+        const auto maskPixels = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mask + x));
+        auto* output = reinterpret_cast<__m128i*>(dst + x);
+        if (_mm_movemask_ps(_mm_castsi128_ps(maskPixels)) == 0) {
+            _mm_storeu_si128(output, zero);
+            continue;
+        }
+        const auto cov = _mm_srli_epi32(maskPixels, 24);
+        const auto squaredLanes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(squared + x));
+        const auto uniformWeights = useCore ? _mm_cmpgt_epi32(squaredLanes, comparison)
+                                            : _mm_cmpeq_epi32(squaredLanes, comparison);
+        const auto opaque = _mm_cmpeq_epi32(cov, full);
+        if (_mm_movemask_ps(_mm_castsi128_ps(_mm_and_si128(uniformWeights, opaque))) == 15) {
+            const auto blurredB = glassLoadChannel(blur + 3 * x, 0);
+            const auto blurredG = glassLoadChannel(blur + 3 * x, 1);
+            const auto blurredR = glassLoadChannel(blur + 3 * x, 2);
+            const auto blue = glassChannel4(blurredB, blurredB, one, tintB, uniformTint, uniformOpacity);
+            const auto green = glassChannel4(blurredG, blurredG, one, tintG, uniformTint, uniformOpacity);
+            const auto red = glassChannel4(blurredR, blurredR, one, tintR, uniformTint, uniformOpacity);
+            const auto blurred = _mm_or_si128(_mm_or_si128(blue, _mm_slli_epi32(green, 8)), _mm_slli_epi32(red, 16));
+            __m128i pixel;
+            if (centreBlurWeight == 1.f)
+                pixel = blurred;
+            else {
+                const auto originalB = glassLoadChannel(sharp + 3 * x, 0);
+                const auto originalG = glassLoadChannel(sharp + 3 * x, 1);
+                const auto originalR = glassLoadChannel(sharp + 3 * x, 2);
+                const auto b2 = glassChannel4(originalB, blurredB, uniformBlur, tintB, uniformTint, uniformOpacity);
+                const auto g2 = glassChannel4(originalG, blurredG, uniformBlur, tintG, uniformTint, uniformOpacity);
+                const auto r2 = glassChannel4(originalR, blurredR, uniformBlur, tintR, uniformTint, uniformOpacity);
+                pixel = _mm_or_si128(_mm_or_si128(b2, _mm_slli_epi32(g2, 8)), _mm_slli_epi32(r2, 16));
+            }
+            _mm_storeu_si128(output, _mm_or_si128(columnAlpha, pixel));
+            continue;
+        }
+        const auto covOffset = _mm_mul_ps(_mm_cvtepi32_ps(_mm_sub_epi32(cov, _mm_set1_epi32(128))),
+            _mm_set1_ps(glassCoverageOffset));
+        const auto distance = _mm_max_ps(_mm_setzero_ps(),
+            _mm_add_ps(_mm_sub_ps(_mm_sqrt_ps(_mm_cvtepi32_ps(squaredLanes)), one), covOffset));
+        const auto m = glassSmooth4(distance, band);
+        const auto mb = glassSmooth4(distance, blurBand);
+        const auto opacity = _mm_mul_ps(_mm_mul_ps(alpha, m), _mm_div_ps(_mm_cvtepi32_ps(cov), maxByte));
+        const auto tintAmount = _mm_mul_ps(tintAlpha, m);
+        const auto originalB = glassLoadChannel(sharp + 3 * x, 0);
+        const auto originalG = glassLoadChannel(sharp + 3 * x, 1);
+        const auto originalR = glassLoadChannel(sharp + 3 * x, 2);
+        const auto blurredB = glassLoadChannel(blur + 3 * x, 0);
+        const auto blurredG = glassLoadChannel(blur + 3 * x, 1);
+        const auto blurredR = glassLoadChannel(blur + 3 * x, 2);
+        const auto blue = glassChannel4(originalB, blurredB, mb, tintB, tintAmount, opacity);
+        const auto green = glassChannel4(originalG, blurredG, mb, tintG, tintAmount, opacity);
+        const auto red = glassChannel4(originalR, blurredR, mb, tintR, tintAmount, opacity);
+        const auto pixelAlpha = _mm_slli_epi32(glassRound4(_mm_mul_ps(maxByte, opacity)), 24);
+        const auto pixel = _mm_or_si128(pixelAlpha,
+            _mm_or_si128(_mm_or_si128(blue, _mm_slli_epi32(green, 8)), _mm_slli_epi32(red, 16)));
+        const auto inside = _mm_srai_epi32(maskPixels, 31);
+        _mm_storeu_si128(output, _mm_and_si128(pixel, inside));
+    }
+    glassCompositeScalar(sharp + 3 * x, blur + 3 * x, mask + x, dst + x, squared + x, width - x, falloff, tint);
+}
+}
+
+extern "C" __declspec(dllexport) int GradientGlass(
+    const uint8_t* sharp, int sharpStride, const uint8_t* blur, int blurStride,
+    const uint32_t* mask, int maskStride, uint32_t* dst, int dstStride,
+    int w, int h, float band, float blurBias, float coreAlpha, float tintAlpha,
+    unsigned tintTop, unsigned tintBot) noexcept {
+    if (!sharp || !blur || !mask || !dst || w < 1 || h < 1 || w > 16384 || h > 16384 ||
+        w * h > 16000000 || sharpStride < 3 * w || blurStride < 3 * w ||
+        maskStride < w || dstStride < w) return 0;
+
+    // Number first makes NaNs use the same lower bound as negative infinity.
+    band = std::min(std::max(1.f, band), 4096.f);
+    blurBias = std::min(std::max(0.05f, blurBias), 1.f);
+    coreAlpha = std::min(std::max(0.f, coreAlpha), 1.f);
+    tintAlpha = std::min(std::max(0.f, tintAlpha), 1.f);
+    const double coreRadius = double(band) + 0.5;
+    const GlassFalloff falloff{band, band * blurBias, coreAlpha, tintAlpha,
+                               int(std::ceil(coreRadius * coreRadius))};
+    // Distances at or above cap saturate both smoothsteps even at coverage 128.
+    const int cap = int(std::ceil(double(band) + 1.0));
+    int transparentReach = 0;
+    int firstVisible = cap + 1;
+    while (firstVisible - transparentReach > 1) {
+        const int middle = (transparentReach + firstVisible) / 2;
+        const float maxOpacity = coreAlpha * glassSmooth(middle - 0.5f, band);
+        if (glassRound(255.f * maxOpacity) == 0) transparentReach = middle;
+        else firstVisible = middle;
+    }
+
+    try {
+        std::unique_ptr<uint16_t[]> vertical(new uint16_t[w * h]);
+        std::unique_ptr<uint16_t[]> running(new uint16_t[w]);
+        std::unique_ptr<int[]> squared(new int[w]);
+        std::unique_ptr<GlassParabola[]> envelope(new GlassParabola[w]);
+        const auto composite = glassComposite4;
+        std::fill_n(running.get(), w, cap);
+        for (int y = 0; y < h; ++y) {
+            glassVertical<false>(mask + size_t(y) * maskStride, vertical.get() + y * w,
+                                 running.get(), w, cap);
+        }
+        std::fill_n(running.get(), w, cap);
+        for (int y = h - 1; y >= 0; --y) {
+            const auto* maskRow = mask + size_t(y) * maskStride;
+            auto* row = vertical.get() + y * w;
+            glassVertical<true>(maskRow, row, running.get(), w, cap);
+            auto* destination = dst + size_t(y) * dstStride;
+            if (!glassHorizontal(row, squared.get(), envelope.get(), w, transparentReach)) {
+                std::fill_n(destination, w, uint32_t(0));
+                continue;
+            }
+
+            const float t = float(y) / std::max(1, h - 1);
+            float tint[3];
+            for (int channel = 0; channel < 3; ++channel) {
+                const float top = (tintTop >> (8 * channel)) & 255;
+                const float bottom = (tintBot >> (8 * channel)) & 255;
+                tint[channel] = top + (bottom - top) * t;
+            }
+            composite(sharp + size_t(y) * sharpStride, blur + size_t(y) * blurStride, maskRow,
+                      destination, squared.get(), w, falloff, tint);
+        }
+        return 1;
+    } catch (...) {
+        return 0;
+    }
 }

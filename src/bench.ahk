@@ -167,8 +167,8 @@ BenchUnfoldShots(outDir) {
                 canvas := PopoverWindowRect("top", rect, scale)
                 anim := {x: cur.x - canvas.x, y: cur.y - canvas.y, w: cur.w, h: cur.h}
                 full := {x: rect.x - canvas.x, y: rect.y - canvas.y, w: rect.w, h: rect.h}
-                surface.PresentUnfolding(cache, anim, full, scale, t, 13, 0xFA17191F, 0xFC101217, 0x36FFFFFF,
-                    1.5, hidden.Hwnd, Min(1, t * 1.4), depth, PaintGlassPopoverOverlay.Bind(deckFrame), canvas)
+                surface.PresentUnfolding(cache, anim, full, scale, t, 13, 1.5,
+                    hidden.Hwnd, Min(1, t * 1.4), PaintGlassPopoverOverlay.Bind(deckFrame), canvas)
                 shot := RenderToCachedBitmap(canvas.w, canvas.h, PaintUnfoldCanvasShot.Bind(scene, surface, rect, canvas))
                 try Gp("SaveImageToFile", "Ptr", shot, "WStr", outDir "\unfold-" Format("{:.2f}", t) ".png", "Ptr", png, "Ptr", 0)
                 finally DisposeCachedBitmap(&shot)

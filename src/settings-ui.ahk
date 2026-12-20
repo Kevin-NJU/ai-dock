@@ -2,7 +2,7 @@
 SettingRanges() {
     static ranges := Map("magMaxScale", [1.15, 1.65, 2], "magLift", [0, 22, 0],
         "magRadius", [1.10, 2.20, 2], "glassOpacity", [55, 100, 0], "glassTint", [60, 140, 0], "surfaceDepth", [0, 1, 0],
-        "breathLevel", [0, 2, 0], "breathScale", [0, 100, 0],
+        "breathLevel", [0, 2, 0], "breathScale", [0, 100, 0], "edgeFade", [40, 180, 0],
         "expandMs", [150, 800, 0], "collapseMs", [150, 800, 0], "jellyBounce", [0, 100, 0], "controlMotion", [0, 2, 0],
         "hideDelayMs", [100, 1200, 0], "popoverDelayMs", [0, 500, 0],
         "quotaRefreshSec", [30, 300, 0], "contextRefreshSec", [2, 30, 0],
@@ -66,7 +66,7 @@ CodexRouteKeyAvailable(refresh := false) {
 DefaultSettings(fallbackEdge := "left") {
     edge := RegExMatch(fallbackEdge, "i)^(left|right|top|bottom)$") ? StrLower(fallbackEdge) : "left"
     return {edge: edge, magEnabled: true, magMaxScale: 1.44, magLift: 13, magRadius: 1.65,
-        glassOpacity: 88, glassTint: 100, surfaceDepth: 0, breathLevel: 1, breathScale: 40, hideDelayMs: 400, popoverDelayMs: 300,
+        glassOpacity: 88, glassTint: 100, surfaceDepth: 0, breathLevel: 1, breathScale: 40, edgeFade: 100, hideDelayMs: 400, popoverDelayMs: 300,
         expandMs: 420, collapseMs: 280, jellyBounce: 40, controlMotion: 2, controlMorph: true,
         showTelemetryPill: true, showSecondIsland: true, quotaRefreshSec: 60, contextRefreshSec: 5,
         codexCliRoute: "openai",
@@ -220,96 +220,190 @@ DrawGearIcon(g, cx, cy, r, color) {
     } finally Gp("DeletePen", "Ptr", pen)
 }
 
-SettingsTabs() => ["Appearance", "Behavior", "Telemetry", "Apps"]
+SettingsPages() => ["Appearance", "Apps", "More"]
 
-BuildSettingsLayout(tab, settings, appData, scale) {
-    layout := {tab: tab, scale: scale, controls: Map(), rows: []}
+SettingsMainRows() {
+    return [["edge", "Dock Edge", ["Left", "Right", "Top", "Bottom"]],
+        ["magEnabled", "Fisheye Magnification"],
+        ["magMaxScale", "Peak Zoom", "x"],
+        ["glassTint", "Glass Frost", "%"],
+        ["edgeFade", "Edge Fade", "%"],
+        ["surfaceDepth", "Surface Depth", ["Liquid", "Sculpted"]],
+        ["breathLevel", "Collapsed Breathing", ["Off", "Subtle", "Vivid"]],
+        ["showTelemetryPill", "Quota Bars When Collapsed"],
+        ["showSecondIsland", "Context Island When Expanded"]]
+}
+
+SettingsGroup(title, rows*) => [title, rows]
+
+SettingsMoreColumns() {
+    return [
+        [
+            SettingsGroup("MOTION",
+                ["expandMs", "Expand", " ms"],
+                ["collapseMs", "Collapse", " ms"],
+                ["jellyBounce", "Bounce", "%"],
+                ["controlMotion", "Control Motion", ["Off", "Smooth", "Spring"]],
+                ["controlMorph", "Control Morph"]),
+            SettingsGroup("MAGNIFICATION",
+                ["magRadius", "Wave Reach", ""],
+                ["magLift", "Inward Lift", " px"]),
+            SettingsGroup("BREATHING",
+                ["breathScale", "Breath Stretch", "%"])
+        ],
+        [
+            SettingsGroup("TIMING",
+                ["hideDelayMs", "Auto-Hide", " ms"],
+                ["popoverDelayMs", "Popover Delay", " ms"],
+                ["quotaRefreshSec", "Quota Refresh", " s"],
+                ["contextRefreshSec", "Context Refresh", " s"]),
+            SettingsGroup("TELEMETRY",
+                ["showPaceTicks", "Pace Ticks"],
+                ["warnTokensK", "High Tokens", "k"],
+                ["critTokensK", "Compact Tokens", "k"],
+                ["warnPct", "High Ratio", "%"],
+                ["critPct", "Compact Ratio", "%"]),
+            SettingsGroup("SYSTEM",
+                ["startup", "Start With Windows"],
+                ["codexCliRoute", "CLI Route", ["OpenAI", "TANGMAO"]])
+        ]
+    ]
+}
+
+SettingsHints() {
+    static hints := Map(
+        "edge", "Which screen edge the dock sits on. Move the pointer near that edge to open it.",
+        "magEnabled", "Enlarge the icon under the pointer. Off keeps every icon the same size.",
+        "magMaxScale", "How large the icon under the pointer grows. A higher value makes a taller wave.",
+        "glassTint", "How dark the centre of the glass is. Lower shows more of the wallpaper, higher hides it.",
+        "edgeFade", "How far the glass fades out towards its edge. Lower keeps a firm edge, higher melts into the wallpaper.",
+        "surfaceDepth", "Liquid is flat and calm. Sculpted adds a stronger highlight and a shadow.",
+        "breathLevel", "A slow stretch of the collapsed dock while an app is working. Vivid moves more than Subtle.",
+        "showTelemetryPill", "Show the context and quota bars inside the dock while it is collapsed.",
+        "showSecondIsland", "Show the context island beside the dock while it is expanded.",
+        "expandMs", "How long the dock takes to open, in milliseconds.",
+        "collapseMs", "How long the dock takes to close, in milliseconds.",
+        "jellyBounce", "How far the icons overshoot and settle after a move. Zero is steady.",
+        "controlMotion", "How controls in this panel move. Off snaps, Smooth eases, Spring overshoots.",
+        "controlMorph", "Let buttons and sliders stretch slightly while they move.",
+        "magRadius", "How many neighbouring icons rise around the pointer.",
+        "magLift", "How far the icon under the pointer lifts above the dock.",
+        "breathScale", "How far the collapsed dock stretches while it breathes.",
+        "hideDelayMs", "How long the dock stays open after the pointer leaves it.",
+        "popoverDelayMs", "How long the pointer must rest before a detail card opens.",
+        "quotaRefreshSec", "How often the quota numbers are refreshed, in seconds.",
+        "contextRefreshSec", "How often the context numbers are refreshed, in seconds.",
+        "showPaceTicks", "Show the small tick that marks the reset time on the quota ring.",
+        "warnTokensK", "The context size, in thousands of tokens, that turns the indicator amber.",
+        "critTokensK", "The context size, in thousands of tokens, that turns the indicator red.",
+        "warnPct", "The context share, in percent, that turns the indicator amber.",
+        "critPct", "The context share, in percent, that turns the indicator red.",
+        "startup", "Start the dock when you sign in.",
+        "codexCliRoute", "Which account new Codex tasks are sent to.")
+    return hints
+}
+
+BuildSettingsLayout(page, settings, appData, scale) {
+    layout := {tab: page, scale: scale, controls: Map(), rows: []}
     Add(key, kind, x, y, w, h, label := "", locked := false) {
         control := {key: key, kind: kind, x: x, y: y, w: w, h: h, label: label, locked: locked}
         layout.controls[key] := control
         return control
     }
-    for i, title in SettingsTabs()
-        Add("tab." title, "tab", 12, 85 + (i - 1) * 43, 144, 37, title)
-    Add("reset", "button", 17, 417, 134, 32, "Reset Defaults")
-    Add("close", "close", 578, 16, 26, 26, "×")
-    Add("drag", "drag", 0, 0, 620, 56)
-    switch tab {
-        case "Appearance":
-            rows := [["edge", "Dock Edge", ["Left", "Right", "Top", "Bottom"]],
-                ["magEnabled", "Fisheye Magnification"], ["magMaxScale", "Peak Zoom", "x"],
-                ["magLift", "Inward Lift", " px"], ["magRadius", "Wave Reach", ""],
-                ["glassTint", "Glass Tint", "%"], ["surfaceDepth", "Surface Depth", ["Liquid", "Sculpted"]],
-                ["breathLevel", "Collapsed Breathing", ["Off", "Subtle", "Vivid"]],
-                ["breathScale", "Breath Stretch", "%"]]
-        case "Behavior":
-            rows := [["expandMs", "Expand Duration", " ms"], ["collapseMs", "Collapse Duration", " ms"],
-                ["jellyBounce", "Spring Bounce", "%"], ["controlMotion", "Control Motion", ["Off", "Smooth", "Spring"]],
-                ["controlMorph", "Control Morph"], ["hideDelayMs", "Auto-Hide Delay", " ms"], ["popoverDelayMs", "Popover Delay", " ms"],
-                ["showTelemetryPill", "Collapsed Telemetry Bar"], ["showSecondIsland", "Expanded Context Island"],
-                ["startup", "Launch at Startup"],
-                ["codexCliRoute", "CLI Route (New Tasks)", ["OpenAI", "TANGMAO"]]]
-        case "Telemetry":
-            rows := [["quotaRefreshSec", "Quota Refresh", " s"], ["contextRefreshSec", "Context Refresh", " s"],
-                ["showPaceTicks", "Reset-Time Pace Ticks"], ["warnTokensK", "High Context Tokens", "k"],
-                ["critTokensK", "Compact Context Tokens", "k"], ["warnPct", "High Context Ratio", "%"],
-                ["critPct", "Compact Context Ratio", "%"]]
-        case "Apps":
-            count := appData.orderedAll.Length
-            ; Rows share the 246 px app well, so eight or more apps shrink instead of
-            ; landing on the Shortcuts heading below it.
-            rowStep := Max(16, Min(35, Floor(246 / Max(1, count))))
-            btnH := Min(24, rowStep - 6), toggleH := Min(22, rowStep - 8)
-            layout.rowStep := rowStep
-            for i, app in appData.orderedAll {
-                y := 87 + (i - 1) * rowStep
-                enabled := !appData.disabled.Has(app.name)
-                layout.rows.Push({name: app.name, y: y, enabled: enabled})
-                Add("up." i, "button", 466, y + (rowStep - btnH) / 2, 28, btnH, "↑", i = 1)
-                Add("down." i, "button", 500, y + (rowStep - btnH) / 2, 28, btnH, "↓", i = count)
-                Add("app." i, "toggle", 546, y + (rowStep - toggleH) / 2, 40, toggleH, "",
-                    enabled && appData.enabled.Length = 1).value := enabled
-            }
-            return layout
+    AddSlider(key, x, cy, w, unit, valW, h, locked := false) {
+        bounds := SettingRanges()[key]
+        slider := Add(key, "slider", x, cy - h / 2, w, h, "", locked)
+        slider.lo := bounds[1], slider.hi := bounds[2], slider.digits := bounds[3]
+        slider.value := settings.%key%, slider.unit := unit
+        val := Add("val." key, "value", x + w + 8, cy - 12, valW, 24, "", locked)
+        val.targetKey := key, val.lo := bounds[1], val.hi := bounds[2], val.digits := bounds[3]
+        val.value := settings.%key%, val.unit := unit
+        val.label := (val.digits ? Format("{:.2f}", val.value) : val.value) unit
     }
-    rowStep := rows.Length >= 11 ? 36 : rows.Length >= 10 ? 39 : rows.Length >= 9 ? 43 : rows.Length > 7 ? 49 : 55
-    layout.rowStep := rowStep
-    segH := rowStep <= 36 ? 26 : rowStep <= 40 ? 28 : 30
-    sliderH := rowStep <= 36 ? 26 : rowStep <= 40 ? 28 : 32
-    valH := rowStep <= 36 ? 24 : rowStep <= 40 ? 26 : 28
-    layout.rowBaseY := rowStep <= 36 ? 56 : rowStep <= 40 ? 60 : 63
-    for i, row in rows {
-        key := row[1], y := layout.rowBaseY + Round(rowStep / 2) + (i - 1) * rowStep
-        layout.rows.Push({label: row[2], y: y})
-        if row.Length = 2 {
-            Add(key, "toggle", 546, y - 11, 40, 22).value := key = "startup" ? false : settings.%key%
-        } else if IsObject(row[3]) {
-            w := key = "edge" ? 58 : row[3].Length = 2 ? 84 : 64
-            for j, label in row[3] {
-                x := 586 - (row[3].Length - j + 1) * w
-                part := Add(key "." j, "segment", x, y - segH / 2, w, segH, label)
-                part.value := (key = "edge" || key = "codexCliRoute") ? StrLower(label) : j - 1
-                part.selected := settings.%key% = part.value
-            }
-        } else {
-            slider := Add(key, "slider", 383, y - sliderH / 2, 124, sliderH)
-            bounds := SettingRanges()[key]
-            slider.lo := bounds[1], slider.hi := bounds[2], slider.digits := bounds[3]
-            slider.value := settings.%key%, slider.unit := row[3]
-            val := Add("val." key, "value", 521, y - valH / 2, 66, valH)
-            val.targetKey := key, val.lo := bounds[1], val.hi := bounds[2], val.digits := bounds[3]
-            val.value := settings.%key%, val.unit := row[3]
-            val.label := (val.digits ? Format("{:.2f}", val.value) : val.value) row[3]
+    AddSegments(key, right, y, cw, h, labels) {
+        for j, label in labels {
+            part := Add(key "." j, "segment", right - (labels.Length - j + 1) * cw, y, cw, h, label)
+            part.value := (key = "edge" || key = "codexCliRoute") ? StrLower(label) : j - 1
+            part.selected := settings.%key% = part.value
         }
     }
+    AddToggle(key, x, y, w, h, value := unset) {
+        toggle := Add(key, "toggle", x, y, w, h)
+        toggle.value := IsSet(value) ? value : settings.%key%
+    }
+    Add("close", "close", 538, 61, 26, 26, "×")
+    if page = "Appearance" {
+        Add("drag", "drag", 0, 0, 456, 100)
+        Add("nav.Apps", "nav", 462, 61, 36, 26, "Apps")
+        Add("nav.More", "nav", 502, 61, 36, 26, "More")
+        y := 104
+        for row in SettingsMainRows() {
+            key := row[1]
+            layout.rows.Push({key: key, label: row[2], y: y, x: 56, w: 508})
+            Add("hint." key, "hint", 246, y + 8, 18, 18)
+            if row.Length = 2
+                AddToggle(key, 524, y + 6, 40, 22)
+            else if IsObject(row[3])
+                AddSegments(key, 564, y + 4, row[3].Length = 2 ? 72 : 62, 26, row[3])
+            else
+                AddSlider(key, 316, y + 17, 180, row[3], 58, 26, key = "magMaxScale" && !settings.magEnabled)
+            y += 34
+        }
+        layout.rowStep := 34, layout.rowStepScale := 1
+        return layout
+    }
+    Add("back", "nav", 56, 61, 62, 26, "‹ Back")
+    Add("drag", "drag", 124, 0, 332, 100)
+    if page = "Apps" {
+        count := Max(1, appData.orderedAll.Length)
+        rowStep := Max(18, Min(32, Floor(232 / count)))
+        y := 104
+        for i, app in appData.orderedAll {
+            enabled := !appData.disabled.Has(app.name)
+            layout.rows.Push({name: app.name, y: y, enabled: enabled})
+            Add("up." i, "button", 464, y + (rowStep - 22) / 2, 22, 22, "↑", i = 1)
+            Add("down." i, "button", 490, y + (rowStep - 22) / 2, 22, 22, "↓", i = count)
+            AddToggle("app." i, 524, y + (rowStep - 22) / 2, 40, 22, enabled)
+            y += rowStep
+        }
+        layout.rowStep := rowStep
+        layout.shortcutsY := 104 + count * rowStep + 14
+        return layout
+    }
+    for ci, groups in SettingsMoreColumns() {
+        x := ci = 1 ? 56 : 324
+        y := 100
+        for group in groups {
+            layout.rows.Push({label: group[1], y: y, x: x, w: 240, heading: true})
+            y += 14
+            for row in group[2] {
+                key := row[1]
+                layout.rows.Push({key: key, label: row[2], y: y, x: x, w: 240})
+                Add("hint." key, "hint", x + 104, y + 5, 15, 15)
+                if row.Length = 2
+                    AddToggle(key, x + 206, y + 2, 34, 20, key = "startup" ? false : settings.%key%)
+                else if IsObject(row[3])
+                    AddSegments(key, x + 240, y + 2, row[3].Length = 2 ? 46 : 38, 20, row[3])
+                else
+                    AddSlider(key, x + 130, y + 12, 56, row[3], 44, 20)
+                y += 25
+            }
+            y += 4
+        }
+    }
+    Add("reset", "button", 56, 402, 124, 24, "Reset Defaults")
+    layout.rowStep := 25
     return layout
 }
 
 SettingsHitTest(layout, lx, ly) {
     x := lx / layout.scale, y := ly / layout.scale
     for key, c in layout.controls {
-        if c.kind = "slider" && y >= c.y && y < c.y + c.h && x >= c.x - 8 && x <= c.x + c.w + 8
-            return key
+        if c.kind = "slider" && y >= c.y && y < c.y + c.h && x >= c.x - 8 && x <= c.x + c.w + 8 {
+            if !c.locked
+                return key
+            continue
+        }
         if DockContains(c, x, y) {
             ; A locked control must not swallow a control underneath it.
             if !c.locked
@@ -319,13 +413,28 @@ SettingsHitTest(layout, lx, ly) {
     return ""
 }
 
+SettingsWrap(text, maxChars) {
+    lines := [], line := ""
+    for word in StrSplit(text, " ") {
+        if line = ""
+            line := word
+        else if StrLen(line) + 1 + StrLen(word) <= maxChars
+            line .= " " word
+        else {
+            lines.Push(line)
+            line := word
+        }
+    }
+    if line != ""
+        lines.Push(line)
+    return lines
+}
+
 SettingsFxValue(fx, table, key, fallback := 0.0) {
     if fx && fx.HasOwnProp(table) && IsObject(fx.%table%) && fx.%table%.Has(key)
         return fx.%table%[key]
     return fallback
 }
-
-SettingsArgb(alpha, rgb) => (Round(Min(255, Max(0, alpha))) << 24) | (rgb & 0xFFFFFF)
 
 PaintSettingsGradient(g, x, y, w, h, r, colorA, colorB, mode := 1) {
     if w <= 0 || h <= 0
@@ -341,221 +450,78 @@ PaintSettingsGradient(g, x, y, w, h, r, colorA, colorB, mode := 1) {
     } finally Gp("DeletePath", "Ptr", path)
 }
 
-PaintSettingsClippedGradient(g, path, x, y, w, h, colorA, colorB) {
-    if w <= 0 || h <= 0
-        return
-    Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 0)
-    brush := 0
-    try {
-        box := Buffer(16)
-        NumPut("Float", x, "Float", y, "Float", w, "Float", h, box)
-        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", colorA, "UInt", colorB,
-            "Int", 1, "Int", 3, "Ptr*", &brush)
-        try Gp("FillRectangle", "Ptr", g, "Ptr", brush, "Float", x, "Float", y, "Float", w, "Float", h)
-        finally Gp("DeleteBrush", "Ptr", brush)
-    } finally Gp("ResetClip", "Ptr", g)
-}
-
-PaintSettingsHalo(g, x, y, w, h, r, rgb, strength, spread := 6.0) {
-    strength := Min(1.5, Max(0.0, strength))
-    if strength <= 0.005
-        return
-    for layer in [[spread, 5], [spread * 0.78, 9], [spread * 0.58, 14], [spread * 0.38, 20], [spread * 0.20, 27], [0.9, 34]] {
-        pad := layer[1], alpha := layer[2] * strength
-        GlassShape(g, x - pad, y - pad, w + 2 * pad, h + 2 * pad, r + pad,
-            SettingsArgb(alpha, rgb))
-    }
-}
-
-PaintSettingsWell(g, x, y, w, h, r, topFill, botFill, depth, focusAlpha := 0, accentRgb := 0x4D94FF) {
-    if w <= 0 || h <= 0
-        return
-    r := Min(r, w / 2, h / 2), focusAlpha := Min(255, Max(0, focusAlpha))
-    if focusAlpha > 0 {
-        PaintSettingsHalo(g, x, y, w, h, r, accentRgb, focusAlpha / 255.0, 5.5)
-        focusPath := CreateRoundedRectPath(x - 0.8, y - 0.8, w + 1.6, h + 1.6, r + 0.8)
-        try PaintPresetGradientStroke(g, focusPath, {x: x - 0.8, y: y - 0.8, w: w + 1.6, h: h + 1.6}, 1.0,
-            [SettingsArgb(focusAlpha * 0.72, accentRgb), SettingsArgb(focusAlpha * 0.46, 0xB9E7FF),
-             SettingsArgb(focusAlpha * 0.26, accentRgb), SettingsArgb(focusAlpha * 0.62, accentRgb)],
-            [0.0, 0.28, 0.76, 1.0])
-        finally Gp("DeletePath", "Ptr", focusPath)
-    }
-    PaintSettingsGradient(g, x, y, w, h, r, topFill, botFill)
-    path := CreateRoundedRectPath(x, y, w, h, r)
-    try {
-        PaintSettingsClippedGradient(g, path, x, y - 0.5, w, h * 0.30 + 0.5,
-            depth ? 0x88000000 : 0x68000000, 0x00000000)
-        PaintPresetGradientStroke(g, path, {x: x, y: y, w: w, h: h}, depth ? 1.15 : 0.9,
-            [depth ? 0xA0000000 : 0x78000000, 0x36000000, 0x10151B24,
-             depth ? 0x4ACFE5FF : 0x30B8D4EC], [0.0, 0.30, 0.76, 1.0])
-    } finally Gp("DeletePath", "Ptr", path)
-}
-
-PaintSettingsRaised(g, x, y, w, h, r, topFill, botFill, depth, pressed := 0.0, hover := 0.0, glowRgb := 0, pulse := 0.0) {
-    if w <= 0 || h <= 0
-        return
-    p := Min(1.15, Max(-0.62, pressed)), down := Max(0.0, p)
-    hov := Min(1.0, Max(0.0, hover)), pulse := Min(1.2, Max(0.0, pulse))
-    r := Min(r, w / 2, h / 2)
-    dy := 1.45 * p - 0.65 * hov
-    squeeze := 1.0 - 0.024 * down + 0.005 * hov
-    bw := w * squeeze, bh := h * (1.0 - 0.010 * down)
-    bx := x + (w - bw) / 2, by := y + dy + (h - bh) / 2
-    shadowSpread := Max(0.7, 3.3 + 1.4 * hov - 2.1 * down)
-    shadowY := 2.0 + 0.8 * hov - 1.1 * down
-    GlassShape(g, x - shadowSpread, y + shadowY, w + 2 * shadowSpread, h + shadowSpread,
-        r + shadowSpread, SettingsArgb(12 + 10 * hov - 4 * down, 0x000000))
-    GlassShape(g, x - 1.1, y + 1.3 + shadowY * 0.45, w + 2.2, h + 2.0, r + 1.2,
-        SettingsArgb(30 + 10 * hov - 9 * down, 0x000000))
-    if glowRgb {
-        glowStrength := (0.72 + 0.38 * hov) * (1.0 - 0.58 * Min(1.0, down)) + 0.95 * pulse
-        PaintSettingsHalo(g, bx, by, bw, bh, r, glowRgb, glowStrength, 5.5 + 2.5 * pulse)
-    } else if pulse > 0.01
-        PaintSettingsHalo(g, bx, by, bw, bh, r, 0xB9E7FF, pulse, 5.0 + 3.0 * pulse)
-    shade := 0.22 * Min(1.0, down)
-    top := LerpArgb(topFill, topFill & 0xFF000000, shade)
-    bot := LerpArgb(botFill, botFill & 0xFF000000, shade * 1.25)
-    PaintSettingsGradient(g, bx, by, bw, bh, r, top, bot)
-    path := CreateRoundedRectPath(bx, by, bw, bh, r)
-    try {
-        domeAlpha := Min(42, Max(8, 18 + 7 * depth + 7 * hov - 16 * down + 9 * pulse))
-        PaintSettingsClippedGradient(g, path, bx, by, bw, bh * 0.46,
-            SettingsArgb(domeAlpha, 0xF4FAFF), 0x00F4FAFF)
-        if down > 0.01
-            PaintSettingsClippedGradient(g, path, bx, by, bw, bh * 0.22,
-                SettingsArgb(30 * Min(1.0, down), 0x000000), 0x00000000)
-        bevelTop := Min(220, 120 + 34 * depth + 42 * hov + 70 * pulse - 82 * down)
-        PaintPresetGradientStroke(g, path, {x: bx, y: by, w: bw, h: bh}, depth ? 1.15 : 0.95,
-            [SettingsArgb(bevelTop, 0xFFFFFF), SettingsArgb(48 + 28 * hov, 0xCDEBFF),
-             SettingsArgb(92 + 20 * down, 0x030710), SettingsArgb(30 + 18 * hov, 0x8CC9FF)],
-            [0.0, 0.26, 0.80, 1.0])
-        inset := Min(1.25, r * 0.18)
-        jewelPath := CreateRoundedRectPath(bx + inset, by + inset, bw - 2 * inset, bh - 2 * inset,
-            Max(1.0, r - inset))
-        try PaintPresetGradientStroke(g, jewelPath,
-            {x: bx + inset, y: by + inset, w: bw - 2 * inset, h: bh - 2 * inset}, 0.65,
-            [SettingsArgb(116 + 70 * hov + 60 * pulse - 88 * down, 0xFFFFFF),
-             SettingsArgb(30 + 20 * hov, 0xD6F2FF), 0x00FFFFFF, 0x00000000],
-            [0.0, 0.34, 0.78, 1.0])
-        finally Gp("DeletePath", "Ptr", jewelPath)
-        if pulse > 0.02 && bw > 2 * r + 8 {
-            sweepW := Min(bw * 0.32, 38), travel := Max(1, bw - 2 * r - sweepW)
-            sx := bx + r + travel * (1.0 - Min(1.0, pulse))
-            GlassShape(g, sx, by + 1.0, sweepW, 1.0, 0.5, SettingsArgb(190 * pulse, 0xFFFFFF))
-        }
-    } finally Gp("DeletePath", "Ptr", path)
-}
-
-PaintSettingsControlKnob(g, cx, cy, rx, ry, depth := 0, active := 0.0, grabbed := 0.0, pulse := 0.0, accentRgb := 0x4D94FF) {
-    active := Min(1.0, Max(0.0, active)), grabbed := Min(1.0, Max(0.0, grabbed))
-    pulse := Min(1.2, Max(0.0, pulse))
-    GlassShape(g, cx - rx - 1.5, cy - ry + 2.0, 2 * rx + 3, 2 * ry + 2.5, ry + 1.2,
-        SettingsArgb(38 + 12 * grabbed, 0x000000))
-    if active > 0.01 || grabbed > 0.01 || pulse > 0.01
-        PaintSettingsHalo(g, cx - rx, cy - ry, 2 * rx, 2 * ry, Min(rx, ry), accentRgb,
-            0.38 * active + 0.62 * grabbed + pulse, 3.2 + 2.8 * grabbed + 2.0 * pulse)
-    top := LerpArgb(0xFFFDFFFF, 0xFFE5F4FF, 0.34 * grabbed)
-    bot := LerpArgb(depth ? 0xFFC8D2E0 : 0xFFDCE5F0, 0xFFB9D7F2, 0.28 * grabbed)
-    PaintSettingsGradient(g, cx - rx, cy - ry, 2 * rx, 2 * ry, Min(rx, ry), top, bot)
-    path := CreateRoundedRectPath(cx - rx, cy - ry, 2 * rx, 2 * ry, Min(rx, ry))
-    try {
-        PaintSettingsClippedGradient(g, path, cx - rx, cy - ry, 2 * rx, ry * 0.92,
-            SettingsArgb(26 + 18 * grabbed, 0xFFFFFF), 0x00FFFFFF)
-        PaintPresetGradientStroke(g, path, {x: cx - rx, y: cy - ry, w: 2 * rx, h: 2 * ry}, 0.85,
-            [0xEFFFFFFF, SettingsArgb(120 + 40 * grabbed, 0xD5EDFF), 0x80546468, 0xB8F4FBFF],
-            [0.0, 0.32, 0.78, 1.0])
-    } finally Gp("DeletePath", "Ptr", path)
-    arc := 0, pen := 0
-    try {
-        Gp("CreatePath", "Int", 0, "Ptr*", &arc)
-        Gp("AddPathArc", "Ptr", arc, "Float", cx - rx * 0.76, "Float", cy - ry * 0.80,
-            "Float", rx * 1.52, "Float", ry * 1.45, "Float", 198, "Float", 142)
-        Gp("CreatePen1", "UInt", SettingsArgb(210 - 35 * grabbed + 30 * pulse, 0xFFFFFF),
-            "Float", Max(0.75, Min(1.25, ry * 0.12)), "Int", 2, "Ptr*", &pen)
-        Gp("DrawPath", "Ptr", g, "Ptr", pen, "Ptr", arc)
-    } finally {
-        if pen
-            Gp("DeletePen", "Ptr", pen)
-        if arc
-            Gp("DeletePath", "Ptr", arc)
-    }
-}
-
-; The unfolding shell uses the same solid fills so the panel never turns translucent mid-animation.
-SettingsShellFillTop() => 0xFF292B30
-SettingsShellFillBot() => 0xFF16171B
-
 PaintSettingsGlass(frame, g) {
-    layout := frame.layout, tab := layout.tab
+    layout := frame.layout, page := layout.tab
     depth := SurfaceDepthMode(frame)
     Gp("ResetWorldTransform", "Ptr", g)
     Gp("ScaleWorldTransform", "Ptr", g, "Float", layout.scale, "Float", layout.scale, "Int", 0)
-    white := 0xFFF7FAFF, muted := 0xFFADB9CA
-    hoverKey := frame.HasOwnProp("hoverKey") ? frame.hoverKey : ""
-    glassOpacity := frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88
-    ; The panel follows the tint setting live so dragging the slider shows the glass responding.
-    op := Min(1.0, Max(0.55, glassOpacity / 100.0)) * (frame.HasOwnProp("glassTint") ? frame.glassTint : 100) / 100.0
-    ; The blurred backdrop replaces the opaque plate: what is behind the panel is blurred instead of
-    ; hidden, and the tint keeps the text readable.
+    white := 0xFFF2F6FB, muted := 0xFFA6B2C4
+    hintKey := frame.HasOwnProp("hintKey") ? frame.hintKey : ""
+    glassTint := frame.HasOwnProp("glassTint") ? frame.glassTint : 100
+    fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
     panelPath := CreateRoundedRectPath(1, 1, 618, 474, 24)
     try {
-        PaintPanelBackdrop(g, frame, panelPath, 1, 1, 618, 474, 1.0, {x: 0, y: 0})
-        PaintGlassPath(g, panelPath, 1, 1, 618, 474, ScaleArgbAlpha(0xF0272D38, op * 0.6), 0x54DDEFFF, 0.9,
-            ScaleArgbAlpha(0xF60E141D, op * 0.6))
+        if !PaintGradientGlass(g, frame, panelPath, 1, 1, 618, 474,
+            {tint: GlassCoreTint(glassTint), top: 0x1A1F2A, bot: 0x0C1018, origin: {x: 0, y: 0},
+            band: GlassBandPx(618 * layout.scale, 474 * layout.scale, layout.scale, fade)}) {
+            ; Without a sample of what is behind it the panel falls back to the neutral plate.
+            op := Min(1.0, Max(0.55, (frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88) / 100.0)) * glassTint / 100.0
+            PaintPanelBackdrop(g, frame, panelPath, 1, 1, 618, 474, 1.0, {x: 0, y: 0})
+            PaintGlassPath(g, panelPath, 1, 1, 618, 474, BackdropTint(0xF0272D38, op * 0.6), 0, 0,
+                BackdropTint(0xF60E141D, op * 0.6))
+        }
+        if depth
+            PaintGlassSheen(g, panelPath, 1, 1, 618, 474,
+                {band: GlassBandPx(618 * layout.scale, 474 * layout.scale, layout.scale, fade)})
     } finally Gp("DeletePath", "Ptr", panelPath)
-    GlassShape(g, 4, 4, 612, 468, 21, 0, depth ? 0x0AFFFFFF : 0x06D6EDFF, 0.8)
-    PaintGlassRectDepth(g, 1, 1, 618, 474, 24, 1.0, depth, 0.34)
-    PaintSettingsWell(g, 168, 7, 445, 462, 19, 0xB8141A24, 0xD00A111A, depth)
-    if frame.badge
-        GlassImage(g, frame.badge, 21, 24, 26, 26)
+    PaintSettingsHeader(g, frame, page, white, muted, depth)
+    if page = "Apps"
+        PaintSettingsApps(g, frame, layout, depth, white, muted)
     else
-        DrawGearIcon(g, 34, 37, 11, white)
-    GlassText(g, "AI Dock", 56, 15, 105, 24, 16, 1, white)
-    GlassText(g, "Settings", 56, 37, 100, 19, 12, 0, muted)
-    GlassText(g, tab, 193, 12, 350, 36, 20, 1, white)
+        PaintSettingsRows(g, layout, depth, white, muted)
+    PaintSettingsControls(g, frame, layout, depth, white, muted)
+    if hintKey != ""
+        PaintSettingsHint(g, frame, layout, hintKey, white, muted)
+}
+
+PaintSettingsHeader(g, frame, page, white, muted, depth) {
+    x := page = "Appearance" ? 56 : 128
+    if frame.HasOwnProp("badge") && frame.badge
+        GlassImage(g, frame.badge, x, 62, 26, 26)
+    else
+        DrawGearIcon(g, x + 13, 75, 11, white)
+    GlassText(g, page = "More" ? "More Settings" : page, x + 38, 58, 260, 34, 20, 1, white)
     status := frame.HasOwnProp("status") ? frame.status : ""
-    GlassText(g, status, 12, 383, 144, 24, 11, 1, status = "Saved" ? 0xFF72EDCB : muted, 1)
-    if tab = "Apps" {
-        step := layout.HasOwnProp("rowStep") ? layout.rowStep : 35
-        k := step / 35.0
-        iconSize := Max(12, 18 * k), textPx := Max(9.5, 13 * k)
-        pillH := Max(12, 20 * k), pillPx := Max(8, 10 * k)
-        GlassText(g, "Dock Apps", 194, 56, 200, 24, 13, 1, muted)
-        PaintSettingsWell(g, 186, 86, 410, 247, 15, 0x6419232E, 0x780D151E, depth)
-        for i, row in layout.rows {
-            y := row.y, icon := frame.icons.Get(row.name, 0)
-            if i > 1
-                PaintEtchedDivider(g, 202, y, 377, 1.0, depth)
-            if icon
-                GlassImage(g, icon, 202, y + (step - iconSize) / 2, iconSize, iconSize, row.enabled ? 1 : 0.48)
-            GlassText(g, row.name, 231, y, 132, step, textPx, 1, row.enabled ? white : muted)
-            if IsTelemetryApp(row.name) {
-                PaintSettingsRaised(g, 368, y + (step - pillH) / 2, 77, pillH, Min(9, pillH / 2),
-                    0x8047CFC0, 0x641B857E, depth)
-                GlassText(g, "Telemetry", 368, y + (step - pillH) / 2, 77, pillH, pillPx, 1, 0xFFB5F7E9, 1)
-            }
+    if status != ""
+        GlassText(g, status, page = "Appearance" ? 348 : 418, 62, 100, 26, 11, 2,
+            status = "Saved" ? 0xFF72EDCB : muted)
+    PaintEtchedDivider(g, 56, 96, 508, 1.0, depth)
+}
+
+PaintSettingsRows(g, layout, depth, white, muted) {
+    compact := layout.tab = "More"
+    previous := 0
+    for row in layout.rows {
+        if row.HasOwnProp("heading") {
+            GlassText(g, row.label, row.x, row.y, row.w, 14, 10, 1, muted)
+            previous := row
+            continue
         }
-        GlassText(g, "Shortcuts (Read-Only)", 194, 341, 310, 24, 13, 1, muted)
-        for i, pair in [["Previous AI", "PgUp"], ["Next AI", "PgDn"], ["Show / Hide Dock", "Home"], ["Switch Last Two", "End"]] {
-            x := 189 + Mod(i - 1, 2) * 207, y := 373 + ((i - 1) // 2) * 40
-            GlassText(g, pair[1], x, y, 98, 27, 10.5, 0, white)
-            PaintSettingsWell(g, x + 99, y, 99, 27, 8, 0x7A1B2530, 0x860F171F, depth)
-            GlassText(g, "Ctrl+Alt+" pair[2], x + 99, y, 99, 27, 10.5, 1, white, 1)
-        }
-    } else {
-        step := layout.rowStep, rowStart := layout.rowBaseY
-        PaintSettingsWell(g, 186, rowStart, 410, layout.rows.Length * step, 16, 0x5219232E, 0x680D151E, depth)
-        for i, row in layout.rows {
-            if i > 1 {
-                y := row.y - Round(step / 2)
-                PaintEtchedDivider(g, 200, y, 382, 1.0, depth)
-            }
-            GlassText(g, row.label, 201, row.y - 15, 179, 30, 12.5, 1, white)
-        }
+        if IsObject(previous) && !previous.HasOwnProp("heading")
+            PaintEtchedDivider(g, row.x, row.y - 1, row.w, 1.0, depth)
+        GlassText(g, row.label, row.x, row.y, compact ? 104 : 186, compact ? 25 : 34, compact ? 11.5 : 13, 0, white)
+        previous := row
     }
+}
+
+PaintSettingsControls(g, frame, layout, depth, white, muted) {
     fx := frame.HasOwnProp("fx") ? frame.fx : 0
-    pressKey := fx && fx.HasOwnProp("pressKey") ? fx.pressKey : ""
-    pressValue := fx && fx.HasOwnProp("press") ? fx.press : 0.0
+    hoverKey := frame.HasOwnProp("hoverKey") ? frame.hoverKey : ""
+    hintKey := frame.HasOwnProp("hintKey") ? frame.hintKey : ""
+    pressKey := IsObject(fx) && fx.HasOwnProp("pressKey") ? fx.pressKey : ""
+    pressValue := IsObject(fx) && fx.HasOwnProp("press") ? fx.press : 0.0
+    HoverAmount(key) => Min(1.0, Max(0.0, SettingsFxValue(fx, "hover", key, key = hoverKey ? 1.0 : 0.0)))
+    PressAmount(key) => pressKey = key ? Min(1.0, Max(0.0, pressValue)) : 0.0
     segGroups := []
     for key, c in layout.controls {
         if c.kind != "segment"
@@ -569,187 +535,329 @@ PaintSettingsGlass(frame, g) {
             }
         }
         if !IsObject(grp) {
-            grp := {name: grpKey, cells: [], sel: 1, x0: c.x - (idx - 1) * c.w, w: c.w}
+            grp := {name: grpKey, cells: [], sel: 1}
             segGroups.Push(grp)
         }
         grp.cells.Push({c: c, idx: idx})
         if c.selected
             grp.sel := idx
-        if c.x - (idx - 1) * c.w < grp.x0
-            grp.x0 := c.x - (idx - 1) * c.w
     }
-    for _, grp in segGroups {
-        grpKey := grp.name, w := grp.w, h := grp.cells[1].c.h, y := grp.cells[1].c.y
-        totalW := w * grp.cells.Length
-        pos := Min(grp.cells.Length - 1, Max(0, SettingsFxValue(fx, "seg", grpKey, grp.sel - 1)))
-        PaintSettingsWell(g, grp.x0, y, totalW, h, 10, 0xD2151C26, 0xE60A111A, depth)
-        Loop grp.cells.Length - 1 {
-            sx := grp.x0 + A_Index * w
-            GlassShape(g, sx - 0.4, y + 6, 0.8, h - 12, 0.4, 0x58000000)
-            GlassShape(g, sx + 0.4, y + 6, 0.5, h - 12, 0.25, 0x20D6E9FF)
-        }
-        groupPulse := 0.0, groupHot := 0.0
-        for _, cell in grp.cells {
-            key := cell.c.key
-            hv := SettingsFxValue(fx, "hover", key, key = hoverKey ? 1.0 : 0.0)
-            pv := SettingsFxValue(fx, "pulse", key, 0.0)
-            groupPulse := Max(groupPulse, pv)
-            if cell.c.selected
-                groupHot := Max(groupHot, hv)
-            else if hv > 0.01 {
-                PaintSettingsRaised(g, cell.c.x + 3, cell.c.y + 3, cell.c.w - 6, cell.c.h - 6,
-                    Min(8, (cell.c.h - 6) / 2), 0x465A718C, 0x30344450, depth,
-                    pressKey = key ? pressValue : 0.0, hv)
-            }
-        }
-        morph := SettingsFxValue(fx, "morph", grpKey, 0.0)
-        baseW := w - 4, baseH := h - 4
-        tw := baseW * (1.0 + 0.13 * morph), th := baseH * (1.0 - 0.12 * morph)
-        tx := grp.x0 + 2 + pos * w - (tw - baseW) / 2
-        tx := Max(grp.x0 + 2, Min(grp.x0 + totalW - 2 - tw, tx))
-        ty := y + 2 + (baseH - th) / 2
-        pressed := pressKey != "" && InStr(pressKey, grpKey ".") = 1 ? pressValue : 0.0
-        PaintSettingsRaised(g, tx, ty, tw, th, Min(8, th / 2), 0xF25B9FFF, 0xF0245FD0, depth,
-            pressed, groupHot, 0x4D94FF, groupPulse)
-        for _, cell in grp.cells {
-            c := cell.c, hv := SettingsFxValue(fx, "hover", c.key, c.key = hoverKey ? 1.0 : 0.0)
-            ink := c.locked ? 0x54FFFFFF : (c.selected || hv > 0.01 ? LerpArgb(0xFFC5D0DF, white, Max(c.selected, hv)) : 0xFFC5D0DF)
-            GlassText(g, c.label, c.x, c.y + 0.7 * Max(0, pressKey = c.key ? pressValue : 0), c.w, c.h,
-                11.5, 1, ink, 1)
-        }
-    }
-    tabPos := 0
-    for i, title in SettingsTabs()
-        if title = tab
-            tabPos := i - 1
-    tabPos := Min(3, Max(0, SettingsFxValue(fx, "seg", "tabs", tabPos)))
-    tabMorph := SettingsFxValue(fx, "morph", "tabs", 0.0)
-    PaintSettingsWell(g, 8, 81, 152, 174, 18, 0xC0171D26, 0xD60A1119, depth)
+    for _, grp in segGroups
+        PaintSettingsSegmented(g, grp, fx, pressKey, pressValue, HoverAmount)
     for key, c in layout.controls {
-        if c.kind != "tab" || c.label = tab
-            continue
-        hv := SettingsFxValue(fx, "hover", key, key = hoverKey ? 1.0 : 0.0)
-        if hv > 0.01
-            PaintSettingsRaised(g, c.x + 2, c.y + 2, c.w - 4, c.h - 4, 11,
-                0x40536A84, 0x302D3B4D, depth, pressKey = key ? pressValue : 0.0, hv)
-    }
-    tabW := 144 * (1.0 - 0.09 * tabMorph), tabH := 37 * (1.0 + 0.16 * tabMorph)
-    tabX := Max(12, Min(156 - tabW, 12 - (tabW - 144) / 2))
-    tabY := Max(85, Min(251 - tabH, 85 + tabPos * 43 - (tabH - 37) / 2))
-    selectedTabKey := "tab." tab
-    tabPressed := pressKey = selectedTabKey ? pressValue : 0.0
-    tabHot := SettingsFxValue(fx, "hover", selectedTabKey, selectedTabKey = hoverKey ? 1.0 : 0.0)
-    tabPulse := SettingsFxValue(fx, "pulse", selectedTabKey, 0.0)
-    PaintSettingsRaised(g, tabX, tabY, tabW, tabH, 12, 0xF2579DFF, 0xF0255ECC, depth,
-        tabPressed, tabHot, 0x4D94FF, tabPulse)
-    GlassShape(g, tabX + 5.5, tabY + 9, 5.0, tabH - 18, 2.5, 0x385FE7FF)
-    PaintSettingsGradient(g, tabX + 7, tabY + 9, 2.4, tabH - 18, 1.2, 0xFFE9FFFF, 0xFF62D9FF)
-    for key, c in layout.controls {
-        if c.kind = "segment"
-            continue
-        x := c.x, y := c.y, w := c.w, h := c.h, cy := y + h / 2
-        hot := Min(1.0, Max(0.0, SettingsFxValue(fx, "hover", key, key = hoverKey ? 1.0 : 0.0)))
-        pulse := SettingsFxValue(fx, "pulse", key, 0.0)
-        pressed := pressKey = key ? pressValue : 0.0
-        ink := c.locked ? 0x54FFFFFF : white
+        hot := HoverAmount(key), pressed := PressAmount(key)
         switch c.kind {
-            case "tab":
-                selected := tab = c.label, textColor := selected || hot > 0.01 ? LerpArgb(muted, white, Max(selected, hot)) : muted
-                textY := y + 0.75 * Max(0, pressed) - 0.30 * hot
-                if c.label = "Appearance"
-                    DrawGearIcon(g, x + 17, cy + 0.75 * Max(0, pressed) - 0.30 * hot, 7, textColor)
-                else
-                    GlassText(g, c.label = "Apps" ? "▦" : c.label = "Behavior" ? "↔" : "◴", x + 5, textY, 24, h, 16, 0, textColor, 1)
-                GlassText(g, c.label, x + 33, textY, w - 34, h, 13, 1, textColor)
-            case "toggle":
-                kp := Min(1.06, Max(-0.06, SettingsFxValue(fx, "knob", key, c.value ? 1.0 : 0.0)))
-                k := Min(1.0, Max(0.0, kp)), morph := SettingsFxValue(fx, "morph", key, 0.0)
-                down := Max(0.0, pressed), ty := y + down, th := h - 0.4 * down, tcy := ty + th / 2
-                topTrack := LerpArgb(0xF012171E, 0xF00B735B, k)
-                botTrack := LerpArgb(0xF0222A33, 0xF020C69A, k)
-                accent := LerpArgb(0x007C8DA4, 0x0034D399, k) & 0xFFFFFF
-                if c.locked {
-                    if c.value {
-                        topTrack := LerpArgb(topTrack, 0xC0182026, 0.55)
-                        botTrack := LerpArgb(botTrack, 0xD012181E, 0.55)
-                    } else {
-                        topTrack := 0xC0182026, botTrack := 0xD012181E
-                    }
-                    hot := 0, pulse := 0
-                }
-                PaintSettingsWell(g, x, ty, w, th, th / 2, topTrack, botTrack, depth,
-                    c.locked ? 0 : 38 * hot + 44 * k + 70 * pulse, accent)
-                baseRx := 8.5 * h / 22
-                rx := baseRx * (1.0 + 0.26 * down + 0.20 * morph)
-                ry := baseRx * Max(0.72, 1.0 - 0.10 * down - 0.12 * morph)
-                cx := x + h / 2 + kp * (w - h) + (kp < 0.5 ? 1 : -1) * 1.7 * down
-                cx := Max(x + rx + 1.5, Min(x + w - rx - 1.5, cx))
-                knobActive := Max(hot, k * 0.32) * (c.locked ? 0.45 : 1.0)
-                PaintSettingsControlKnob(g, cx, tcy, rx, ry, depth, knobActive, down, pulse, accent)
-                if c.locked
-                    GlassShape(g, cx - rx, tcy - ry, 2 * rx, 2 * ry, Min(rx, ry), SettingsArgb(30, 0x182026))
-            case "slider":
-                grab := Min(1.0, Max(0.0, SettingsFxValue(fx, "grab", key,
-                    frame.HasOwnProp("captureKey") && frame.captureKey = key ? 1.0 : 0.0)))
-                apos := Min(1.0, Max(0.0, SettingsFxValue(fx, "thumb", key, (c.value - c.lo) / (c.hi - c.lo))))
-                shape := SettingsFxValue(fx, "morph", key, 0.0), stretch := Max(0.0, shape - 1.0)
-                rx := 8.0 * (1.0 + 0.24 * grab + 0.30 * stretch)
-                ry := 8.0 * Max(0.76, 1.0 + 0.07 * grab - 0.09 * stretch)
-                travel := Max(1, w - 20), cx := x + 10 + apos * travel
-                activity := Max(hot, grab)
-                PaintSettingsWell(g, x, cy - 3.5, w, 7, 3.5, 0xE010151D, 0xF0080F17, depth,
-                    36 * activity + 48 * pulse, 0x4D94FF)
-                fillW := Max(0, Min(w - 2, cx - x - 1))
-                if fillW > 0.5 {
-                    if activity > 0.01 || pulse > 0.01
-                        GlassShape(g, x + 1, cy - 3.0, fillW, 6, 3, SettingsArgb(38 * activity + 42 * pulse, 0x4D94FF))
-                    PaintSettingsGradient(g, x + 1, cy - 2.5, fillW, 5, 2.5,
-                        LerpArgb(0xFF49C8E8, 0xFF75E8FF, 0.45 * activity),
-                        LerpArgb(0xFF3478E8, 0xFF5B9FFF, 0.55 * activity), 0)
-                    GlassDisc(g, x + 1 + fillW - 2.5, cy, 1.6, SettingsArgb(125 + 80 * activity, 0x9BEAFF))
-                }
-                PaintSettingsControlKnob(g, cx, cy, rx, ry, depth, activity, grab, pulse)
-            case "value":
-                editing := frame.HasOwnProp("editKey") && frame.editKey = c.targetKey
-                targetHot := SettingsFxValue(fx, "hover", c.targetKey, c.targetKey = hoverKey ? 1.0 : 0.0)
-                targetGrab := SettingsFxValue(fx, "grab", c.targetKey, 0.0)
-                targetPulse := SettingsFxValue(fx, "pulse", c.targetKey, 0.0)
-                linked := Min(1.0, Max(hot * 0.72, targetHot, targetGrab, targetPulse))
-                focusAlpha := editing ? 235 : (linked > 0.01 ? 42 + 138 * linked : 0)
-                PaintSettingsWell(g, x, y, w, h, 8,
-                    LerpArgb(0xD8151C26, 0xE8182B45, linked), LerpArgb(0xE80A111A, 0xF0102038, linked),
-                    depth, focusAlpha, 0x4D94FF)
-                if editing {
-                    GlassShape(g, x - 2.2, y - 2.2, w + 4.4, h + 4.4, 10, 0, 0x704D94FF, 1.0)
-                    GlassShape(g, x - 0.6, y - 0.6, w + 1.2, h + 1.2, 8.6, 0, 0xE08ADCFF, 1.0)
-                    text := frame.HasOwnProp("editText") ? frame.editText : ""
-                    selected := frame.HasOwnProp("editSelectAll") && frame.editSelectAll
-                    if selected && text != ""
-                        GlassShape(g, x + 7, y + 4, w - 14, h - 8, 5, 0x883B82F6)
-                    GlassText(g, text, x + 4, y, w - 8, h, 12, 1, white, 1)
-                    if !selected && frame.HasOwnProp("caretOn") && frame.caretOn {
-                        cx := Min(x + w - 8, Max(x + 8, x + w / 2 + StrLen(text) * 3.5 + 1.5))
-                        GlassShape(g, cx, y + 6, 1.5, h - 12, 0.75, white)
-                    }
-                } else
-                    GlassText(g, c.label, x + 2, y, w - 4, h, 12, 1, LerpArgb(0xFFD0D9E5, white, linked), 1)
+            case "hint":
+                PaintSettingsHintButton(g, c, hot, key = "hint." hintKey, pressed, white, muted)
+            case "nav":
+                GlassText(g, c.label, c.x, c.y - 0.4 * hot + 0.6 * pressed, c.w, c.h, 13, 0, LerpArgb(muted, white, hot), 1)
             case "close", "button":
-                if c.locked {
-                    PaintSettingsWell(g, x + 1, y + 1, w - 2, h - 2, Min(8, h / 2), 0x9010151B, 0xA00A0F14, depth)
-                    GlassText(g, c.label, x, y, w, h, 16, 1, 0x50AAB5C2, 1)
-                    continue
-                }
-                restTop := key = "close" ? 0xE8394350 : 0xE83C4A5C
-                restBot := key = "close" ? 0xE81C242E : 0xE8202B3A
-                hotTop := key = "close" ? 0xF5F58A96 : 0xF05A7190
-                hotBot := key = "close" ? 0xEBC43C5B : 0xEB2B405C
-                top := LerpArgb(restTop, hotTop, hot), bot := LerpArgb(restBot, hotBot, hot)
-                glow := key = "close" && hot > 0.01 ? 0xFF6688 : (pulse > 0.01 ? 0x7FB8FF : 0)
-                PaintSettingsRaised(g, x, y, w, h, key = "reset" ? 10 : Min(12, h / 2), top, bot, depth,
-                    pressed, hot, glow, pulse)
-                GlassText(g, c.label, x, y - 1 + 0.9 * Max(0, pressed) - 0.30 * hot, w, h,
-                    key = "reset" ? 12 : (h >= 22 ? 16 : Max(10, h * 0.72)), 1, ink, 1)
+                if c.label = "Reset Defaults"
+                    PaintSettingsPillButton(g, c, hot, pressed, white)
+                else
+                    PaintSettingsCircleButton(g, c, hot, pressed, c.locked ? LerpArgb(muted, white, 0.3) : white)
+            case "toggle":
+                PaintSettingsToggle(g, c, fx, hot, pressed)
+            case "slider":
+                PaintSettingsSlider(g, frame, c, fx, hot)
+            case "value":
+                PaintSettingsValue(g, frame, c, fx, hot, layout.tab = "More")
         }
+    }
+}
+
+PaintSettingsSegmented(g, grp, fx, pressKey, pressValue, HoverAmount) {
+    white := 0xFFF2F6FB
+    w := grp.cells[1].c.w, h := grp.cells[1].c.h, y := grp.cells[1].c.y
+    x0 := grp.cells[1].c.x, totalW := w * grp.cells.Length
+    pos := Min(grp.cells.Length - 1, Max(0, SettingsFxValue(fx, "seg", grp.name, grp.sel - 1)))
+    morph := SettingsFxValue(fx, "morph", grp.name, 0.0)
+    groupHot := 0.0
+    for _, cell in grp.cells {
+        if cell.c.selected
+            groupHot := Max(groupHot, HoverAmount(cell.c.key))
+    }
+    pressed := pressKey != "" && InStr(pressKey, grp.name ".") = 1 ? Min(1.0, Max(0.0, pressValue)) : 0.0
+    GlassShape(g, x0, y, totalW, h, h / 2, 0x12FFFFFF)
+    baseW := w - 3, baseH := h - 3
+    tw := baseW * (1.0 + 0.10 * morph), th := baseH * (1.0 - 0.10 * morph)
+    tx := x0 + 1.5 + pos * w - (tw - baseW) / 2
+    tx := Max(x0 + 1.5, Min(x0 + totalW - 1.5 - tw, tx))
+    ty := y + 1.5 + (baseH - th) / 2 + 0.6 * pressed - 0.4 * groupHot
+    GlassShape(g, tx - 1, ty + 1.4, tw + 2, th + 1.4, (th + 1.4) / 2, 0x2E000000)
+    GlassShape(g, tx, ty, tw, th, th / 2, (Round(0x2C + 0x0C * groupHot - 0x0A * pressed) << 24) | 0xFFFFFF)
+    GlassShape(g, tx + th / 2, ty + 0.8, tw - th, 1, 0.5, 0x46FFFFFF)
+    for _, cell in grp.cells {
+        c := cell.c, hv := HoverAmount(c.key)
+        if hv > 0.01 && !c.selected
+            GlassShape(g, c.x + 2, c.y + 2, c.w - 4, c.h - 4, (h - 4) / 2, (Round(0x0C + 0x12 * hv) << 24) | 0xFFFFFF)
+        ink := c.locked ? 0x50FFFFFF : LerpArgb(0xFFB4BFCE, white, Max(c.selected ? 1.0 : 0.0, hv))
+        GlassText(g, c.label, c.x, c.y + (c.selected ? 0.6 * pressed : 0), c.w, c.h, 11.5, 1, ink, 1)
+    }
+}
+
+PaintSettingsToggle(g, c, fx, hot, pressed) {
+    x := c.x, y := c.y, w := c.w, h := c.h
+    kp := Min(1.06, Max(-0.06, SettingsFxValue(fx, "knob", c.key, c.value ? 1.0 : 0.0)))
+    k := Min(1.0, Max(0.0, kp)), morph := SettingsFxValue(fx, "morph", c.key, 0.0)
+    down := Max(0.0, pressed), ty := y + 0.6 * down, th := h - 0.4 * down, tcy := ty + th / 2
+    track := LerpArgb(0x24FFFFFF, 0x8C34D399, k), knob := LerpArgb(0xFFC9D2DF, 0xFFFAFCFF, Max(hot, k))
+    if c.locked {
+        track := 0x1CFFFFFF, knob := 0x90C9D2DF
+    }
+    GlassShape(g, x, ty, w, th, th / 2, track)
+    baseRx := 8.5 * h / 22
+    rx := baseRx * (1.0 + 0.24 * down + 0.20 * morph)
+    ry := baseRx * Max(0.72, 1.0 - 0.10 * down - 0.12 * morph)
+    cx := x + h / 2 + kp * (w - h) + (kp < 0.5 ? 1 : -1) * 1.7 * down
+    cx := Max(x + rx + 1.5, Min(x + w - rx - 1.5, cx))
+    GlassDisc(g, cx, tcy + 1.3, ry + 0.6, 0x38000000)
+    GlassDisc(g, cx, tcy, rx, knob)
+    GlassDisc(g, cx - rx * 0.2, tcy - ry * 0.3, rx * 0.36, 0x5CFFFFFF)
+}
+
+PaintSettingsSlider(g, frame, c, fx, hot) {
+    key := c.key
+    x := c.x, y := c.y, w := c.w, h := c.h, cy := y + h / 2
+    grab := Min(1.0, Max(0.0, SettingsFxValue(fx, "grab", key,
+        frame.HasOwnProp("captureKey") && frame.captureKey = key ? 1.0 : 0.0)))
+    apos := Min(1.0, Max(0.0, SettingsFxValue(fx, "thumb", key, (c.value - c.lo) / (c.hi - c.lo))))
+    shape := SettingsFxValue(fx, "morph", key, 0.0), stretch := Max(0.0, shape - 1.0)
+    rx := 7.0 * (1.0 + 0.14 * grab + 0.30 * stretch)
+    ry := 7.0 * Max(0.82, 1.0 + 0.04 * grab - 0.09 * stretch)
+    cx := x + 10 + apos * (w - 20)
+    GlassShape(g, x + 2, cy - 2, w - 4, 4, 2, c.locked ? 0x12FFFFFF : 0x22FFFFFF)
+    fillW := Max(0, Min(w - 4, cx - x - 2))
+    if fillW > 0.5
+        GlassShape(g, x + 2, cy - 2, fillW, 4, 2, c.locked ? 0x30FFFFFF : LerpArgb(0xA6FFFFFF, 0xE6FFFFFF, Max(hot, grab)))
+    if c.locked {
+        GlassDisc(g, cx, cy, rx, 0x70C9D2DF)
+        return
+    }
+    GlassDisc(g, cx, cy + 1.4, ry + 0.8, 0x3A000000)
+    GlassDisc(g, cx, cy, rx, LerpArgb(0xFFF3F7FC, 0xFFFFFFFF, Max(hot, grab)))
+    GlassDisc(g, cx - rx * 0.2, cy - ry * 0.3, rx * 0.36, 0x5CFFFFFF)
+}
+
+PaintSettingsValue(g, frame, c, fx, hot, compact) {
+    x := c.x, y := c.y, w := c.w, h := c.h, white := 0xFFF2F6FB
+    editing := frame.HasOwnProp("editKey") && frame.editKey = c.targetKey
+    linked := Min(1.0, Max(hot * 0.6, SettingsFxValue(fx, "hover", c.targetKey, 0.0),
+        SettingsFxValue(fx, "grab", c.targetKey, 0.0), SettingsFxValue(fx, "pulse", c.targetKey, 0.0)))
+    if editing {
+        GlassShape(g, x - 4, y, w + 4, h, 8, 0x24FFFFFF)
+        GlassShape(g, x - 4, y, w + 4, h, 8, 0, 0x66FFFFFF, 1)
+        text := frame.HasOwnProp("editText") ? frame.editText : ""
+        selected := frame.HasOwnProp("editSelectAll") && frame.editSelectAll
+        if selected && text != ""
+            GlassShape(g, x + 4, y + 3, w - 8, h - 6, 5, 0x803B82F6)
+        GlassText(g, text, x, y, w - 6, h, compact ? 11.5 : 12.5, 1, white, 1)
+        if !selected && frame.HasOwnProp("caretOn") && frame.caretOn {
+            cx := Min(x + w - 8, Max(x + 8, x + w / 2 + StrLen(text) * 3.5 + 1.5))
+            GlassShape(g, cx, y + 5, 1.5, h - 10, 0.75, white)
+        }
+        return
+    }
+    ink := c.locked ? 0x60A6B2C4 : LerpArgb(0xFFC3CCDA, white, linked)
+    GlassText(g, c.label, x, y, w, h, compact ? 11.5 : 12.5, 1, ink, 2)
+}
+
+PaintSettingsHintButton(g, c, hot, open, pressed, white, muted) {
+    x := c.x, y := c.y, w := c.w, h := c.h
+    dy := 0.5 * Min(1.0, Max(0.0, pressed))
+    px := w >= 18 ? 11.5 : 10
+    if open {
+        GlassShape(g, x, y + dy, w, h, w / 2, 0xE6FFFFFF)
+        GlassText(g, "?", x, y + dy - 1, w, h + 2, px, 1, 0xFF151A23, 1)
+    } else {
+        GlassShape(g, x, y + dy, w, h, w / 2, (Round(0x1E + 0x16 * hot - 0x0A * Min(1.0, Max(0.0, pressed))) << 24) | 0xFFFFFF)
+        GlassText(g, "?", x, y + dy - 1, w, h + 2, px, 1, LerpArgb(muted, white, hot), 1)
+    }
+}
+
+PaintSettingsCircleButton(g, c, hot, pressed, ink) {
+    x := c.x, y := c.y, w := c.w, h := c.h
+    p := Min(1.0, Max(0.0, pressed))
+    dy := 0.6 * p - 0.5 * hot
+    fill := (Round((c.locked ? 0x08 : 0x16) + (c.locked ? 0 : 0x14) * hot - 0x08 * p) << 24) | 0xFFFFFF
+    GlassShape(g, x, y + dy, w, h, w / 2, fill)
+    GlassText(g, c.label, x, y + dy - 1, w, h + 2, c.label = "×" ? 15 : 12, 1, ink, 1)
+}
+
+PaintSettingsPillButton(g, c, hot, pressed, white) {
+    x := c.x, y := c.y, w := c.w, h := c.h
+    p := Min(1.0, Max(0.0, pressed))
+    dy := 0.6 * p - 0.5 * hot
+    GlassShape(g, x, y + dy, w, h, h / 2, (Round(0x1E + 0x10 * hot - 0x0A * p) << 24) | 0xFFFFFF)
+    GlassText(g, c.label, x, y + dy, w, h, 12, 1, white, 1)
+}
+
+PaintSettingsApps(g, frame, layout, depth, white, muted) {
+    step := layout.rowStep, k := step / 32.0
+    iconSize := Max(12, 20 * k), textPx := Max(9.5, 13 * k)
+    pillH := Max(12, 18 * k), pillPx := Max(8, 9.5 * k)
+    for i, row in layout.rows {
+        y := row.y, icon := frame.icons.Get(row.name, 0)
+        if icon
+            GlassImage(g, icon, 64, y + (step - iconSize) / 2, iconSize, iconSize, row.enabled ? 1 : 0.42)
+        GlassText(g, row.name, 96, y, 210, step, textPx, 0, row.enabled ? white : muted)
+        if IsTelemetryApp(row.name) {
+            GlassShape(g, 330, y + (step - pillH) / 2, 72, pillH, pillH / 2, 0x3C34D399)
+            GlassText(g, "Telemetry", 330, y + (step - pillH) / 2, 72, pillH, pillPx, 1, 0xFFD6FBF0, 1)
+        }
+        if i > 1
+            PaintEtchedDivider(g, 56, y - 1, 508, 1.0, depth)
+    }
+    y := layout.shortcutsY
+    GlassText(g, "SHORTCUTS", 56, y, 200, 14, 10, 1, muted)
+    for i, pair in [["Previous AI", "Ctrl+Alt+PgUp"], ["Next AI", "Ctrl+Alt+PgDn"],
+        ["Show / Hide Dock", "Ctrl+Alt+Home"], ["Switch Last Two", "Ctrl+Alt+End"]] {
+        x := 56 + Mod(i - 1, 2) * 256, ry := y + 22 + ((i - 1) // 2) * 30
+        GlassText(g, pair[1], x, ry, 126, 24, 11.5, 0, white)
+        GlassShape(g, x + 130, ry, 120, 24, 8, 0x1AFFFFFF)
+        GlassText(g, pair[2], x + 130, ry, 120, 24, 11, 1, LerpArgb(muted, white, 0.5), 1)
+    }
+}
+
+PaintSettingsCard(g, x, y, w, h) {
+    ; A sheet lifted over the rows: layered shadows keep its edge soft without a rim.
+    GlassShape(g, x + 3, y + 9, w - 6, h, 22, 0x1A000000)
+    GlassShape(g, x + 1, y + 4, w - 2, h, 20, 0x24000000)
+    GlassShape(g, x, y + 1, w, h, 18, 0x30000000)
+    GlassShape(g, x, y, w, h, 18, 0xF0131922)
+    GlassShape(g, x + 18, y + 0.8, w - 36, 1, 0.5, 0x2EFFFFFF)
+}
+
+PaintSettingsHint(g, frame, layout, hintKey, white, muted) {
+    hint := layout.controls.Get("hint." hintKey, 0)
+    if !IsObject(hint)
+        return
+    lines := SettingsWrap(SettingsHints().Get(hintKey, ""), layout.tab = "More" ? 34 : 44)
+    if layout.tab = "More" {
+        cw := 240, ch := 20 + 16 * lines.Length
+        cy := hint.y + 20 + ch <= 424 ? hint.y + 20 : hint.y - ch - 4
+        PaintSettingsCard(g, hint.x - 104, cy, cw, ch)
+        for i, line in lines
+            GlassText(g, line, hint.x - 90, cy + 9 + (i - 1) * 16, cw - 28, 18, 11.5, 0, white)
+        return
+    }
+    cw := 508, ch := 124
+    cy := hint.y + 24 + ch <= 424 ? hint.y + 24 : hint.y - ch - 6
+    PaintSettingsCard(g, 56, cy, cw, ch)
+    PaintSettingsFigure(g, hintKey, 68, cy + 10, 196, 104, frame)
+    for i, line in lines
+        GlassText(g, line, 278, cy + 12 + (i - 1) * 19, 272, 20, 12.5, 0, white)
+}
+
+SettingsFigureScene(g, x, y, w, h) {
+    GlassShape(g, x, y, w, h, 12, 0xFF0D121A)
+    GlassDisc(g, x + w * 0.22, y + h * 0.6, h * 0.5, 0x402563EB)
+    GlassDisc(g, x + w * 0.6, y + h * 0.3, h * 0.42, 0x38DB2777)
+    GlassDisc(g, x + w * 0.86, y + h * 0.72, h * 0.46, 0x3016A34A)
+}
+
+SettingsFigureFrost(g, x, y, w, h, r, coreAlpha, band, layers := 8) {
+    previous := 0.0
+    Loop layers {
+        t := A_Index / layers
+        target := coreAlpha * t * t * (3 - 2 * t)
+        a := (target - previous) / Max(0.05, 1 - previous)
+        inset := (1 - t) * band
+        GlassShape(g, x + inset, y + inset, Max(1, w - 2 * inset), Max(1, h - 2 * inset),
+            Max(1, r - inset), (Round(255 * Min(1, Max(0, a))) << 24) | 0x1C212C)
+        previous := previous + a * (1 - previous)
+    }
+}
+
+PaintSettingsFigure(g, key, x, y, w, h, frame) {
+    s := frame.HasOwnProp("settings") && IsObject(frame.settings) ? frame.settings : DefaultSettings()
+    white := 0xFFF2F6FB, muted := 0xFF7C8899
+    cx := x + w / 2, cy := y + h / 2
+    SettingsFigureScene(g, x, y, w, h)
+    switch key {
+        case "edge":
+            for edge in ["top", "right", "bottom", "left"] {
+                fill := s.edge = edge ? 0xE6FFFFFF : 0x3CFFFFFF
+                if edge = "top"
+                    GlassShape(g, cx - 20, y + 8, 40, 8, 4, fill)
+                else if edge = "bottom"
+                    GlassShape(g, cx - 20, y + h - 16, 40, 8, 4, fill)
+                else if edge = "left"
+                    GlassShape(g, x + 8, cy - 20, 8, 40, 4, fill)
+                else
+                    GlassShape(g, x + w - 16, cy - 20, 8, 40, 4, fill)
+            }
+        case "magEnabled":
+            for side in [0, 1] {
+                bx := x + 14 + side * (w / 2 + 2)
+                Loop 5 {
+                    big := side = 1 && A_Index = 3
+                    size := big ? 15 : 9
+                    GlassShape(g, bx + (A_Index - 1) * 13 + (9 - size) / 2, cy - size / 2 - (big ? 5 : 0),
+                        size, size, 2.5, 0xC8CBD5E1)
+                }
+                active := (side = 1) = !!s.magEnabled
+                GlassText(g, side ? "On" : "Off", bx - 6, y + h - 20, 70, 16, 10, 1, active ? white : muted, 1)
+            }
+        case "magMaxScale":
+            zoom := Min(2, Max(1.15, s.magMaxScale)), size := 9 * zoom
+            Loop 5 {
+                s5 := A_Index = 3 ? size : 9
+                lift := A_Index = 3 ? (size - 9) * 0.9 : 0
+                GlassShape(g, cx - 26 + (A_Index - 1) * 13 + (9 - s5) / 2, cy - s5 / 2 - lift, s5, s5, 2.5, 0xC8CBD5E1)
+            }
+            GlassText(g, "x" Format("{:.2f}", zoom), x + w - 60, y + h - 20, 50, 16, 10, 1, white, 2)
+        case "glassTint":
+            SettingsFigureFrost(g, x + 34, y + 20, w - 68, h - 40, 14, GlassCoreTint(s.glassTint), 10)
+        case "edgeFade":
+            SettingsFigureFrost(g, x + 34, y + 20, w - 68, h - 40, 14, 0.9,
+                3 + (Min(180, Max(40, s.edgeFade)) - 40) / 140 * 24)
+        case "surfaceDepth":
+            for mode in [0, 1] {
+                px := x + 18 + mode * 92, py := cy - 24
+                if mode = 0 {
+                    GlassShape(g, px, py, 76, 24, 12, 0x3CF2F6FB)
+                    GlassShape(g, px + 14, py + 2, 48, 1, 0.5, 0x40FFFFFF)
+                } else {
+                    GlassShape(g, px, py + 3, 76, 24, 12, 0x5C000000)
+                    PaintSettingsGradient(g, px, py, 76, 24, 12, 0x6CF2F6FB, 0x14F2F6FB)
+                }
+                active := (mode = 1) = !!s.surfaceDepth
+                GlassText(g, mode ? "Sculpted" : "Liquid", px - 14, y + h - 20, 104, 16, 10, 1, active ? white : muted, 1)
+            }
+        case "breathLevel":
+            for level in [0, 1, 2] {
+                bx := x + 20 + level * 58, by := cy - 8
+                GlassShape(g, bx, by, 40, 16, 8, 0x3CF2F6FB)
+                if level > 0
+                    GlassShape(g, bx - level * 2.5, by - level * 2.5, 40 + level * 5, 16 + level * 5,
+                        8 + level * 2.5, 0, 0x40FFFFFF, 1)
+                GlassText(g, ["Off", "Subtle", "Vivid"][level], bx - 14, y + h - 20, 68, 16, 10, 1,
+                    s.breathLevel = level ? white : muted, 1)
+            }
+        case "showTelemetryPill":
+            for state in [1, 0] {
+                bx := x + 20 + (1 - state) * 98
+                SettingsFigureFrost(g, bx, cy - 9, 76, 18, 9, 0.85, 4)
+                if state {
+                    GlassShape(g, bx + 10, cy - 2, 24, 4, 2, 0xE04FD1B5)
+                    GlassShape(g, bx + 42, cy - 2, 24, 4, 2, 0xE060A5FA)
+                } else
+                    GlassShape(g, bx + 26, cy - 1, 24, 2, 1, 0xB4CBD5E1)
+                GlassText(g, state ? "On" : "Off", bx - 6, y + h - 20, 88, 16, 10, 1,
+                    !!s.showTelemetryPill = !!state ? white : muted, 1)
+            }
+        case "showSecondIsland":
+            for state in [1, 0] {
+                dx := x + 16 + (1 - state) * 98, dy := cy + 4
+                SettingsFigureFrost(g, dx, dy, 64, 16, 8, 0.85, 4)
+                Loop 4
+                    GlassShape(g, dx + 8 + (A_Index - 1) * 14, dy + 4, 8, 8, 2, 0xC8CBD5E1)
+                if state
+                    SettingsFigureFrost(g, dx + 52, dy - 24, 22, 16, 7, 0.85, 4)
+                GlassText(g, state ? "On" : "Off", dx - 10, y + h - 34, 88, 16, 10, 1,
+                    !!s.showSecondIsland = !!state ? white : muted, 1)
+            }
     }
 }
 
@@ -804,18 +912,25 @@ PaintContextMenuGlass(frame, g) {
     glassOpacity := frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88
     op := Min(1.0, Max(0.55, glassOpacity / 100.0))
     w := layout.w - 2, h := layout.h - 2
-    GlassShape(g, 1, 1, w, h, 16, Argb(Round(236 * op), "2A3346"), 0x6AFFFFFF, 1, Argb(Round(244 * op), "111622"))
-    GlassShape(g, 3, 3, w - 4, h - 4, 14, 0, depth ? 0x14FFFFFF : 0x18FFFFFF, 1)
-    PaintGlassRectDepth(g, 1, 1, w, h, 16, 1.0, depth)
-    GlassShape(g, 18, 2, 170, 2, 1, 0x22FFFFFF)
+    menuPath := CreateRoundedRectPath(1, 1, w, h, 16)
+    try {
+        fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
+        if !PaintGradientGlass(g, frame, menuPath, 1, 1, w, h,
+            {tint: GlassCoreTint(GlassTintPct), top: 0x2A3346, bot: 0x111622, origin: {x: 0, y: 0},
+            band: GlassBandPx(w * layout.scale, h * layout.scale, layout.scale, fade)}) {
+            PaintGlassPath(g, menuPath, 1, 1, w, h, Argb(Round(236 * op), "2A3346"), 0, 1, Argb(Round(244 * op), "111622"))
+        }
+        if depth
+            PaintGlassSheen(g, menuPath, 1, 1, w, h, {band: GlassBandPx(w * layout.scale, h * layout.scale, layout.scale, fade)})
+    } finally Gp("DeletePath", "Ptr", menuPath)
     PaintEtchedDivider(g, 16, layout.dividerY, 174, 1.0, depth)
     for item in layout.items {
         hot := item.key = frame.hoverKey
         pressed := hot && frame.HasOwnProp("pressKey") && frame.pressKey = item.key
+        sink := hot && pressed ? 0.6 : 0
         if hot
-            PaintRaisedPill(g, item.x, item.y, item.w, item.h, 10,
-                pressed ? 0xCC2563EB : 0xD83B82F6, pressed ? 0xCC1D4ED8 : 0xD02563EB, 0x58FFFFFF, 1.0, depth, pressed)
-        cx := item.x + 17, cy := item.y + item.h / 2
+            GlassShape(g, item.x, item.y + sink, item.w, item.h, 10, pressed ? 0x2EFFFFFF : 0x1CFFFFFF)
+        cx := item.x + 17, cy := item.y + item.h / 2 + sink
         color := hot ? 0xFFFFFFFF : 0xFFC7D5E8
         switch item.icon {
             case "gear": DrawGearIcon(g, cx, cy, 6.2, color)
@@ -826,10 +941,10 @@ PaintContextMenuGlass(frame, g) {
             case "refresh": GlassText(g, "↻", item.x + 6, item.y, 22, item.h, 13.5, 1, color, 1)
             case "hide": GlassText(g, "×", item.x + 6, item.y - 1, 22, item.h, 15, 1, color, 1)
         }
-        GlassText(g, item.label, item.x + 33, item.y, item.w - (item.checked ? 62 : 40), item.h,
+        GlassText(g, item.label, item.x + 33, item.y + sink, item.w - (item.checked ? 62 : 40), item.h,
             12.5, 1, hot ? 0xFFFFFFFF : 0xFFEAF0FA)
         if item.checked
-            GlassText(g, "✓", item.x + item.w - 28, item.y, 20, item.h, 12.5, 1, hot ? 0xFFFFFFFF : 0xFF34D399, 1)
+            GlassText(g, "✓", item.x + item.w - 28, item.y + sink, 20, item.h, 12.5, 1, hot ? 0xFFFFFFFF : 0xFF34D399, 1)
     }
 }
 
@@ -840,6 +955,7 @@ class DockContextMenu {
         this.gui := Gui("-Caption +AlwaysOnTop +ToolWindow +E0x80000 +E0x08000000 -DPIScale", "AI Dock Menu")
         this.surface := LayeredSurface()
         this.cache := LayeredSurface()
+        this.backdrop := NewBackdrop()
         this.opened := this.escapeBound := false
         this.motion := this.t := this.curRect := this.cacheBmp := 0
         this.cacheKey := this.hoverKey := this.pressKey := ""
@@ -887,12 +1003,16 @@ class DockContextMenu {
         }
         sticky := this.owner.dockState.stickyOpen, opacity := this.owner.settings.glassOpacity
         depth := SurfaceDepthMode(this.owner.settings)
-        key := this.scale "|" sticky "|" opacity "|" depth "|" this.hoverKey "|" this.pressKey
+        fade := this.owner.settings.edgeFade
+        ; One sample of what is behind the menu, taken before the window is first shown.
+        BackdropRefresh(this.backdrop, this.fullRect, NowMs(), 0, this.gui.Hwnd)
+        key := this.scale "|" sticky "|" opacity "|" depth "|" fade "|" this.backdrop.serial
+            . "|" this.hoverKey "|" this.pressKey
         if this.cacheBmp && this.cacheKey = key
             return false
         this.layout := BuildContextMenuLayout(sticky, this.scale)
         frame := {layout: this.layout, hoverKey: this.hoverKey, pressKey: this.pressKey, glassOpacity: opacity,
-            surfaceDepth: depth}
+            edgeFade: fade, backdrop: this.backdrop, surfaceDepth: depth}
         this.cache.RenderToSelf(this.fullRect.w, this.fullRect.h, PaintContextMenuGlass.Bind(frame))
         this.cacheBmp := this.cache.image
         this.cacheKey := key
@@ -1012,6 +1132,8 @@ class DockContextMenu {
         for msg in this.messages
             OnMessage(msg, this.mouseHandler, 0)
         this.surface.Dispose()
+        FreeBackdrop(this.backdrop)
+        this.backdrop := 0
         this.gui.Destroy()
         this.mouseHandler := this.escape := this.owner := 0
     }
@@ -1081,7 +1203,7 @@ class SettingsWindow {
         this.inPaint := false, this.paintPending := false
         this.owner := owner, this.onApply := onApply
         this.scale := ComputeSettingsFitScale(owner.wa, owner.scale)
-        this.tab := "Appearance", this.status := this.hoverKey := this.captureKey := ""
+        this.tab := "Appearance", this.status := this.hoverKey := this.captureKey := this.hintKey := ""
         this.pressCaptureKey := "", this.pressInside := false, this.sliderDirect := false
         this.visible := this.closing := this.dirty := false
         this.animT := this.animMotion := this.animDockRect := 0
@@ -1159,10 +1281,10 @@ class SettingsWindow {
     InvalidateStartup() => this.startupCached := false
 
     ComputeUiCacheSig(fx := 0) {
-        sig := this.scale "|" this.tab "|" this.status "|" this.hoverKey "|" this.editKey "|" this.editText
+        sig := this.scale "|" this.tab "|" this.hintKey "|" this.status "|" this.hoverKey "|" this.editKey "|" this.editText
             . "|" this.editSelectAll "|" this.caretOn "|" this.captureKey
             . "|" this.pressCaptureKey "|" this.pressInside
-        if this.tab = "Behavior"
+        if this.tab = "More"
             sig .= "|" this.StartupEnabled()
         for key, value in this.settings.OwnProps() {
             if !IsObject(value)
@@ -1367,7 +1489,7 @@ class SettingsWindow {
         alpha := Min(1.0, Max(0.0, this.animT * 1.35))
         s := this.owner.settings
         return this.surface.PresentUnfolding(this.uiCache, this.curRect, this.rect, this.scale, this.animT,
-            24, SettingsShellFillTop(), SettingsShellFillBot(), 0x58FFFFFF, 1, this.gui.Hwnd, alpha, SurfaceDepthMode(s))
+            24, 1, this.gui.Hwnd, alpha)
     }
 
     StepAnim(now := 0, *) {
@@ -1498,12 +1620,6 @@ class SettingsWindow {
     FxSegPos(group, now) {
         if this.fxSeg.Has(group)
             return FxStepMotion(this.fxSeg[group], now).v
-        if group = "tabs" {
-            for i, title in SettingsTabs()
-                if title = this.tab
-                    return i - 1
-            return 0
-        }
         if !this.HasOwnProp("layout") || !this.layout
             return 0
         for key, c in this.layout.controls {
@@ -1736,7 +1852,7 @@ class SettingsWindow {
     BuildFrame(fx := 0) {
         this.appData := ResolveEffectiveApps(this.owner.allApps, this.settings)
         this.layout := BuildSettingsLayout(this.tab, this.settings, this.appData, this.scale)
-        if this.tab = "Behavior"
+        if this.layout.controls.Has("startup")
             this.layout.controls["startup"].value := this.StartupEnabled()
         if !IsObject(fx)
             fx := this.BuildFx()
@@ -1744,6 +1860,7 @@ class SettingsWindow {
         return {layout: this.layout, hoverKey: this.hoverKey, status: this.status,
             editKey: this.editKey, editText: this.editText, editSelectAll: this.editSelectAll, caretOn: this.caretOn,
             captureKey: this.captureKey, fx: fx, glassOpacity: this.settings.glassOpacity, glassTint: this.settings.glassTint,
+            edgeFade: this.settings.edgeFade, hintKey: this.hintKey, settings: this.settings,
             icons: this.owner.allIcons, badge: this.badge, surfaceDepth: SurfaceDepthMode(this.settings),
             backdrop: this.HasOwnProp("backdrop") ? this.backdrop : 0}
     }
@@ -1980,6 +2097,10 @@ class SettingsWindow {
         Critical(100)
         if this.owner.contextMenu && this.owner.contextMenu.IsOpen()
             return this.owner.contextMenu.Close()
+        if this.hintKey != "" {
+            this.hintKey := ""
+            return this.Paint()
+        }
         if this.editKey != ""
             this.CancelEdit()
         else
@@ -1988,16 +2109,20 @@ class SettingsWindow {
 
     Click(c) {
         s := this.settings, key := c.key, parts := StrSplit(key, ".")
+        if c.locked
+            return this.Paint()
         switch parts[1] {
             case "val": return this.StartEdit(c.targetKey)
             case "close": return this.Hide()
-            case "tab":
-                for i, title in SettingsTabs()
-                    if title = c.label {
-                        this.FxSegMove("tabs", i - 1)
-                        break
-                    }
-                this.tab := c.label
+            case "hint":
+            {
+                target := SubStr(key, 6)
+                this.hintKey := this.hintKey = target ? "" : target
+                return this.Paint()
+            }
+            case "nav", "back":
+                this.tab := parts[1] = "back" ? "Appearance" : parts[2]
+                this.hintKey := ""
                 return this.Paint()
             case "reset":
                 ; Keep the dock where the user put it instead of forcing the default edge.
@@ -2216,6 +2341,10 @@ class SettingsWindow {
                 this.SetHover(hit)
         } else if msg = 0x201 && hit != "" {
             c := this.layout.controls[hit]
+            if this.hintKey != "" && c.kind != "hint" {
+                this.hintKey := ""
+                this.Paint()
+            }
             if hit = "drag" || c.kind = "slider" {
                 this.captureKey := hit, this.grabX := x, this.grabY := y, this.grabAt := NowMs()
                 DllCall("SetCapture", "Ptr", hwnd)
@@ -2245,6 +2374,9 @@ class SettingsWindow {
                 this.Paint()
             }
             return 0
+        } else if msg = 0x201 && this.hintKey != "" {
+            this.hintKey := ""
+            this.Paint()
         }
     }
 

@@ -668,16 +668,20 @@ PaintQuotaPopoverStatic(frame, g) {
         ; unfolds instead of being captured again on every frame of the motion.
         shellPath := CreateRoundedRectPath(0.75, 0.75, full.w - 1.5, full.h - 1.5, radius)
         try {
-            PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5, 1.0, {x: 0, y: 0})
-            PaintGlassPath(g, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
-                BackdropTint(0xFA1B202B, 0.66 * GlassTintGain()), 0x48000000, 1, BackdropTint(0xFC0C1019, 0.78 * GlassTintGain()))
-            ; A narrow stationary reflection along the lip. No bloom or sweep.
-            PaintLinearSweepStroke(g, shellPath, {x:0.75, y:0.75, w:full.w-1.5, h:full.h-1.5},
-                48.0, Max(1, 0.8 * frame.scale), [0x62F2F7FF, 0x16E9F3FF, 0x04DCE8FA, 0x34E0EBFF], [0, 0.26, 0.68, 1])
+            fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
+            if !PaintGradientGlass(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
+                {tint: GlassCoreTint(GlassTintPct), top: 0x1B202B, bot: 0x0C1019,
+                band: GlassBandPx(full.w, full.h, frame.scale, fade), origin: {x: 0, y: 0}}) {
+                PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5, 1.0, {x: 0, y: 0})
+                PaintGlassPath(g, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
+                    BackdropTint(0xFA1B202B, 0.66 * GlassTintGain()), 0, 1, BackdropTint(0xFC0C1019, 0.78 * GlassTintGain()))
+            }
+            if depth
+                PaintGlassSheen(g, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
+                    {band: GlassBandPx(full.w, full.h, frame.scale, fade)})
         } finally Gp("DeletePath", "Ptr", shellPath)
     }
 
-    PaintGlassRectDepth(g, 0.75, 0.75, full.w - 1.5, full.h - 1.5, radius, frame.scale, depth, 0.64)
     if memoryDetail {
         PaintMemoryPopover(frame, g)
         return
@@ -1855,6 +1859,7 @@ class LayeredSurface {
     painting := false
     dc := 0
     dib := 0
+    bits := 0
     oldBitmap := 0
     image := 0
     graphics := 0
@@ -1892,6 +1897,7 @@ class LayeredSurface {
             if !oldBitmap || oldBitmap = -1
                 throw OSError()
             this.oldBitmap := oldBitmap
+            this.bits := pixels
             Gp("CreateBitmapFromScan0", "Int", w, "Int", h, "Int", w * 4,
                 "Int", 0x000E200B, "Ptr", pixels, "Ptr*", &image)
             this.image := image
@@ -2035,8 +2041,8 @@ class LayeredSurface {
 
     ; The window rectangle is `bounds` (screen coordinates); `curRect` and `fullRect` are given
     ; in the coordinates of that window, so the content lands where it belongs inside it.
-    PresentUnfolding(srcSurface, curRect, fullRect, scale, t, radius,
-        fillTop, fillBot, rimColor, inset, hwnd, windowAlpha := 1.0, depth := -1, overlayPainter := 0, bounds := 0) {
+    PresentUnfolding(srcSurface, curRect, fullRect, scale, t, radius, inset, hwnd,
+        windowAlpha := 1.0, overlayPainter := 0, bounds := 0) {
         if !srcSurface || !srcSurface.dc || !srcSurface.image
             return false
         framed := !!bounds
@@ -2060,9 +2066,8 @@ class LayeredSurface {
             Gp("SetSmoothingMode", "Ptr", g, "Int", 4)
             Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
             p := inset * scale
-            ; The shell follows the content, not the frame. The frame grows at a different rate on
-            ; each axis while the content keeps its proportions, so a shell the size of the frame
-            ; would show as a dark band on two sides of the card until the motion ends.
+            ; The glass is part of the static layer, so the scaled copy already fades out at its
+            ; outline; a plate drawn under it would put a hard edge back.
             contentA := UnfoldContentAlpha(t)
             xf := UnfoldContentTransform(curRect, fullRect, p)
             w := Max(1, xf.w), h := Max(1, xf.h)
@@ -2070,8 +2075,6 @@ class LayeredSurface {
             sx := ox + xf.dx, sy := oy + xf.dy
             shellPath := CreateRoundedRectPath(sx, sy, w, h, r)
             try {
-                PaintGlassPath(g, shellPath, sx, sy, w, h, fillTop, 0x5A000000, 1, fillBot, true)
-                Gp("Flush", "Ptr", g, "Int", 1)
                 ; The content follows the frame that is on screen and fades in from the first frame, so
                 ; the card is never blank and the shell never crops it. One transform drives both the
                 ; static layer and the overlay painter, so the two cannot drift apart.
@@ -2086,9 +2089,6 @@ class LayeredSurface {
                         }
                     } finally Gp("ResetClip", "Ptr", g)
                 }
-                GlassShape(g, sx + 1, sy + 1, w - 2, h - 2, Max(1, r - 1), 0, ScaleArgbAlpha(rimColor, 0.42))
-                if depth >= 0
-                    PaintUnfoldingBevel(g, shellPath, {x: sx, y: sy, w: w, h: h}, scale, depth, Min(1.0, Max(0.15, t * 1.15)))
                 Gp("Flush", "Ptr", g, "Int", 1)
             } finally Gp("DeletePath", "Ptr", shellPath)
             this.lastW := bounds.w, this.lastH := bounds.h
@@ -2190,7 +2190,7 @@ class LayeredSurface {
             DllCall("gdi32\DeleteObject", "Ptr", this.dib)
         if this.dc
             DllCall("gdi32\DeleteDC", "Ptr", this.dc)
-        this.graphics := this.image := this.oldBitmap := this.dib := this.dc := this.w := this.h := 0
+        this.graphics := this.image := this.oldBitmap := this.dib := this.dc := this.bits := this.w := this.h := 0
         this.lastW := this.lastH := this.lastBmp := 0
     }
 
@@ -2415,31 +2415,6 @@ StrokeGlassPath(g, path, width, color) {
     Gp("CreatePen1", "UInt", color, "Float", width, "Int", 2, "Ptr*", &pen)
     try Gp("DrawPath", "Ptr", g, "Ptr", pen, "Ptr", path)
     finally Gp("DeletePen", "Ptr", pen)
-}
-
-PaintLinearSweepStroke(g, borderPath, bounds, angleDeg, strokeW, colors, positions) {
-    box := Buffer(16), stops := Buffer(colors.Length * 4), offsets := Buffer(positions.Length * 4)
-    NumPut("Float", bounds.x, "Float", bounds.y, "Float", bounds.w, "Float", bounds.h, box)
-    for i, color in colors {
-        NumPut("UInt", color, stops, (i - 1) * 4)
-        NumPut("Float", positions[i], offsets, (i - 1) * 4)
-    }
-    brush := pen := 0
-    try {
-        Gp("CreateLineBrushFromRectWithAngle", "Ptr", box, "UInt", colors[1], "UInt", colors[-1],
-            "Float", angleDeg, "Int", 0, "Int", 3, "Ptr*", &brush)
-        Gp("SetLinePresetBlend", "Ptr", brush, "Ptr", stops, "Ptr", offsets, "Int", colors.Length)
-        Gp("CreatePen2", "Ptr", brush, "Float", strokeW, "Int", 2, "Ptr*", &pen)
-        Gp("DrawPath", "Ptr", g, "Ptr", pen, "Ptr", borderPath)
-    } finally {
-        status := 0
-        if pen
-            status |= DllCall("gdiplus\GdipDeletePen", "Ptr", pen)
-        if brush
-            status |= DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
-        if status
-            throw Error("GDI+ sweep cleanup failed",, status)
-    }
 }
 
 
@@ -3546,7 +3521,9 @@ SetDeckTubeBlend(brush, colors, positions) {
 }
 
 DeckGlassModulePath() {
-    return A_ScriptDir "\native\quota-glass.dll"
+    ; Headless runs can point at a module that is not the one the live dock has loaded.
+    override := EnvGet("AIDOCK_GLASS_DLL")
+    return override != "" ? override : A_ScriptDir "\native\quota-glass.dll"
 }
 
 DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacity,
@@ -4196,6 +4173,10 @@ GlassTintGain() {
     global GlassTintPct
     return GlassTintPct / 100.0
 }
+
+; How much of the core is tint over the blurred backdrop. The lowest tint setting keeps a light
+; frost, the highest one a heavy one.
+GlassCoreTint(pct) => 0.35 + 0.5 * Min(1.0, Max(0.0, (pct - 60) / 80.0))
 ; Previews and headless runs have no desktop behind the panel, so a neutral placeholder stands in
 ; for the blurred backdrop and the panel still renders.
 BackdropPlaceholderTop() => 0xFF4A5568
@@ -4210,18 +4191,18 @@ BackdropLive(enabled := unset) {
 }
 
 NewBackdrop() {
-    return {small: 0, big: 0, image: 0, w: 0, h: 0, key: "", at: 0,
-        cost: 0.0, downMs: 0.0, upMs: 0.0, captured: false}
+    return {small: 0, big: 0, sharp: 0, grad: 0, gradImage: 0, mask: 0, image: 0, w: 0, h: 0, key: "", at: 0,
+        cost: 0.0, downMs: 0.0, upMs: 0.0, captured: false, serial: 0, shiftX: 0, shiftY: 0}
 }
 
-NewBackdropDib(w, h) {
+NewBackdropDib(w, h, bpp := 24) {
     hdc := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
     if !hdc
         throw OSError()
     info := Buffer(40, 0)
     ; 24 bits per pixel on purpose: a screen capture leaves the alpha byte of a 32bpp DIB at zero,
     ; which would make the backdrop transparent, and a 24bpp DIB has no alpha to get wrong.
-    NumPut("UInt", 40, "Int", w, "Int", -h, "UShort", 1, "UShort", 24, info)
+    NumPut("UInt", 40, "Int", w, "Int", -h, "UShort", 1, "UShort", bpp, info)
     bits := 0
     dib := DllCall("gdi32\CreateDIBSection", "Ptr", hdc, "Ptr", info, "UInt", 0, "Ptr*", &bits,
         "Ptr", 0, "UInt", 0, "Ptr")
@@ -4230,7 +4211,7 @@ NewBackdropDib(w, h) {
         throw OSError()
     }
     DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", dib, "Ptr")
-    return {dc: hdc, dib: dib, bits: bits, w: w, h: h, stride: (w * 3 + 3) & ~3}
+    return {dc: hdc, dib: dib, bits: bits, w: w, h: h, stride: (w * (bpp // 8) + 3) & ~3}
 }
 
 FreeBackdropDib(dib) {
@@ -4249,9 +4230,19 @@ FreeBackdrop(store) {
         Gp("DisposeImage", "Ptr", store.image)
         store.image := 0
     }
+    if store.gradImage {
+        Gp("DisposeImage", "Ptr", store.gradImage)
+        store.gradImage := 0
+    }
+    if IsObject(store.mask) {
+        store.mask.Dispose()
+        store.mask := 0
+    }
     FreeBackdropDib(store.small), FreeBackdropDib(store.big)
-    store.small := store.big := 0
+    FreeBackdropDib(store.sharp), FreeBackdropDib(store.grad)
+    store.small := store.big := store.sharp := store.grad := 0
     store.w := store.h := 0, store.key := "", store.captured := false, store.at := 0
+    store.shiftX := store.shiftY := 0
 }
 
 ; Drops the capture but keeps the surfaces, so the next show captures a fresh backdrop.
@@ -4276,6 +4267,10 @@ BackdropCapture(store, rect, sourceDC := 0) {
         FreeBackdrop(store)
         store.small := NewBackdropDib(Max(2, Round(w / 4)), Max(2, Round(h / 4)))
         store.big := NewBackdropDib(w, h)
+        ; The edge band of the glass shows the backdrop unblurred, so one plain copy of it is
+        ; kept next to the blur.
+        store.sharp := NewBackdropDib(w, h)
+        store.grad := NewBackdropDib(w, h, 32)
         store.w := w, store.h := h
     }
     screen := sourceDC ? sourceDC : DllCall("user32\GetDC", "Ptr", 0, "Ptr")
@@ -4283,7 +4278,11 @@ BackdropCapture(store, rect, sourceDC := 0) {
         return false
     t0 := QpcMs(), t1 := t0, t2 := t0
     try {
-        if !BackdropStretch(store.small, screen, Round(rect.x), Round(rect.y), w, h)
+        if !DllCall("gdi32\BitBlt", "Ptr", store.sharp.dc, "Int", 0, "Int", 0, "Int", w, "Int", h,
+            "Ptr", screen, "Int", Round(rect.x), "Int", Round(rect.y), "UInt", BackdropRop())
+            return false
+        DllCall("gdi32\GdiFlush")
+        if !BackdropStretch(store.small, store.sharp.dc, 0, 0, w, h)
             return false
         DllCall("gdi32\GdiFlush")
         t1 := QpcMs()
@@ -4294,6 +4293,7 @@ BackdropCapture(store, rect, sourceDC := 0) {
             DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
     }
     store.downMs := t1 - t0, store.upMs := t2 - t1, store.cost := t2 - t0
+    store.serial += 1
     ; The GDI+ bitmap is a copy of the DIB, so it is rebuilt on every capture and the DIB stays
     ; allocated for the next one.
     image := 0
@@ -4370,6 +4370,7 @@ BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
         return false
     ; The stamp goes on the way out: BackdropCapture frees the store when the size changed, which
     ; zeroes store.at, so stamping before the attempt would lose the backoff on the first failure.
+    requested := {x: rect.x, y: rect.y}
     try {
         if !sourceDC {
             for hwnd in WinGetList("ahk_pid " DllCall("GetCurrentProcessId")) {
@@ -4392,6 +4393,9 @@ BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
             return false
         }
         store.key := Round(rect.x) "|" Round(rect.y) "|" Round(rect.w) "|" Round(rect.h)
+        ; Where the sample sits relative to the rect the caller asked for, when a window of this
+        ; process cut a strip off it.
+        store.shiftX := Round(rect.x - requested.x), store.shiftY := Round(rect.y - requested.y)
         return true
     } finally {
         store.at := Max(1, now)
@@ -4465,6 +4469,160 @@ PaintPanelBackdrop(g, frame, path, x, y, w, h, alpha := 1.0, origin := 0) {
     return false
 }
 
+GlassGradientFunction() {
+    static fn := -1
+    if fn = -1 {
+        fn := 0
+        module := DllCall("LoadLibraryW", "Str", DeckGlassModulePath(), "Ptr")
+        if module
+            fn := DllCall("GetProcAddress", "Ptr", module, "AStr", "GradientGlass", "Ptr")
+    }
+    return fn
+}
+
+; Width of the band between the outline and the full frost, in device pixels. It follows the
+; short side, so a thin bar and a tall card fade over the same share of their shape, and the
+; edge fade setting widens or narrows it.
+GlassBandPx(w, h, scale, fade := 100) {
+    short := Min(w, h) / Max(0.25, scale)
+    return Max(4.0, Min(44.0, 0.12 * short) * Max(0.25, scale) * Min(1.8, Max(0.4, fade / 100.0)))
+}
+
+; Borderless glass: nothing at the outline, the full frost one band inside it, a smooth falloff
+; in between, and no rim anywhere. The outline is rasterized once as a coverage mask and the
+; native compositor fades blur and tint along the distance to that mask, so any outline works,
+; the wavy capsule included. `path` and `origin` (the backdrop image's top-left pixel) are in the
+; caller's space. Returns false when there is no backdrop or no compositor, so the caller can
+; fall back to the flat tint.
+PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
+    store := frame.HasOwnProp("backdrop") ? frame.backdrop : 0
+    fn := GlassGradientFunction()
+    if !fn || !IsObject(store) || !store.captured || !IsObject(store.sharp)
+        return false
+    origin := opts.HasOwnProp("origin") && IsObject(opts.origin) ? opts.origin : {x: x, y: y}
+    m := 0
+    Gp("CreateMatrix", "Ptr*", &m)
+    try {
+        Gp("GetWorldTransform", "Ptr", g, "Ptr", m)
+        e := Buffer(24, 0)
+        Gp("GetMatrixElements", "Ptr", m, "Ptr", e)
+        m11 := NumGet(e, 0, "Float"), m12 := NumGet(e, 4, "Float"), m21 := NumGet(e, 8, "Float")
+        m22 := NumGet(e, 12, "Float"), dx := NumGet(e, 16, "Float"), dy := NumGet(e, 20, "Float")
+    } finally Gp("DeleteMatrix", "Ptr", m)
+    ax := m11 * x + m21 * y + dx, ay := m12 * x + m22 * y + dy
+    bx := m11 * (x + w) + m21 * y + dx, by := m12 * (x + w) + m22 * y + dy
+    cx := m11 * x + m21 * (y + h) + dx, cy := m12 * x + m22 * (y + h) + dy
+    ex := m11 * (x + w) + m21 * (y + h) + dx, ey := m12 * (x + w) + m22 * (y + h) + dy
+    left := Min(ax, bx, cx, ex), top := Min(ay, by, cy, ey)
+    right := Max(ax, bx, cx, ex), bottom := Max(ay, by, cy, ey)
+    ; The backdrop is drawn on whole pixels, so the mask and the composited glass use the same grid.
+    ox := Floor(m11 * origin.x + m21 * origin.y + dx + 0.01) + store.shiftX
+    oy := Floor(m12 * origin.x + m22 * origin.y + dy + 0.01) + store.shiftY
+    ; One pixel of clear backdrop around the outline: the distance to the outline is measured
+    ; inside the composed region, so the region has to contain the outside of the shape.
+    sx := Max(0, Floor(left - ox) - 1), sy := Max(0, Floor(top - oy) - 1)
+    sw := Min(store.w, Ceil(right - ox) + 1) - sx, sh := Min(store.h, Ceil(bottom - oy) + 1) - sy
+    if sw < 3 || sh < 3
+        return false
+    if !IsObject(store.mask)
+        store.mask := LayeredSurface()
+    mask := store.mask
+    if mask.painting
+        return false
+    mask.Ensure(store.w, store.h)
+    mg := mask.graphics
+    Gp("ResetWorldTransform", "Ptr", mg)
+    Gp("ResetClip", "Ptr", mg)
+    mask.ClearRect(store.w, store.h)
+    Gp("SetSmoothingMode", "Ptr", mg, "Int", 4)
+    Gp("SetPixelOffsetMode", "Ptr", mg, "Int", 4)
+    mm := 0, brush := 0
+    try {
+        Gp("CreateMatrix2", "Float", m11, "Float", m12, "Float", m21, "Float", m22,
+            "Float", dx - ox, "Float", dy - oy, "Ptr*", &mm)
+        Gp("SetWorldTransform", "Ptr", mg, "Ptr", mm)
+        Gp("CreateSolidFill", "UInt", 0xFFFFFFFF, "Ptr*", &brush)
+        Gp("FillPath", "Ptr", mg, "Ptr", brush, "Ptr", path)
+    } finally {
+        if brush
+            Gp("DeleteBrush", "Ptr", brush)
+        if mm
+            Gp("DeleteMatrix", "Ptr", mm)
+    }
+    Gp("Flush", "Ptr", mg, "Int", 1)
+    if !store.gradImage {
+        image := 0
+        Gp("CreateBitmapFromScan0", "Int", store.w, "Int", store.h, "Int", store.w * 4,
+            "Int", 0x000E200B, "Ptr", store.grad.bits, "Ptr*", &image)
+        store.gradImage := image
+    }
+    ; Outside the outline the mask is empty and the compositor writes zero, so the glass can be
+    ; copied over the outline's box without clipping.
+    core := Min(1.0, Max(0.0, opts.HasOwnProp("core") ? opts.core : 0.94))
+    core *= Min(1.0, Max(0.0, opts.HasOwnProp("alpha") ? opts.alpha : 1.0))
+    tint := Min(1.0, Max(0.0, opts.HasOwnProp("tint") ? opts.tint : 0.7))
+    band := Max(1.0, opts.HasOwnProp("band") ? opts.band
+        : GlassBandPx(right - left, bottom - top, Sqrt(Abs(m11 * m22 - m12 * m21))))
+    blurBias := Min(1.0, Max(0.05, opts.HasOwnProp("blurBias") ? opts.blurBias : 0.5))
+    t0 := FrameLogOn() ? QpcMs() : 0
+    ok := DllCall(fn, "Ptr", store.sharp.bits + sy * store.sharp.stride + sx * 3, "Int", store.sharp.stride,
+        "Ptr", store.big.bits + sy * store.big.stride + sx * 3, "Int", store.big.stride,
+        "Ptr", mask.bits + (sy * store.w + sx) * 4, "Int", store.w,
+        "Ptr", store.grad.bits + (sy * store.w + sx) * 4, "Int", store.w,
+        "Int", sw, "Int", sh, "Float", band, "Float", blurBias, "Float", core, "Float", tint,
+        "UInt", opts.HasOwnProp("top") ? opts.top : 0x1A1E27, "UInt", opts.HasOwnProp("bot") ? opts.bot : 0x0C1018,
+        "Int")
+    ProfEnd("gradientGlass", t0)
+    if !ok
+        return false
+    state := 0
+    Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
+    try {
+        Gp("ResetWorldTransform", "Ptr", g)
+        Gp("SetInterpolationMode", "Ptr", g, "Int", 3)
+        Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
+        Gp("DrawImageRectRect", "Ptr", g, "Ptr", store.gradImage,
+            "Float", ox + sx, "Float", oy + sy, "Float", sw, "Float", sh,
+            "Float", sx, "Float", sy, "Float", sw, "Float", sh, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
+    } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
+    return true
+}
+
+; Sculpted: the sheen peaks where the frost reaches full strength and fades out before the
+; outline, so the surface reads as a lit body while its edge stays open.
+PaintGlassSheen(g, path, x, y, w, h, opts) {
+    m := 0
+    Gp("CreateMatrix", "Ptr*", &m)
+    try {
+        Gp("GetWorldTransform", "Ptr", g, "Ptr", m)
+        e := Buffer(24, 0)
+        Gp("GetMatrixElements", "Ptr", m, "Ptr", e)
+        m11 := NumGet(e, 0, "Float"), m12 := NumGet(e, 4, "Float")
+        m21 := NumGet(e, 8, "Float"), m22 := NumGet(e, 12, "Float")
+    } finally Gp("DeleteMatrix", "Ptr", m)
+    band := opts.HasOwnProp("band") ? opts.band : GlassBandPx(w, h, 1)
+    localBand := Min(0.45, band / Max(0.25, Sqrt(Abs(m11 * m22 - m12 * m21))) / Max(1.0, h))
+    state := 0, brush := 0
+    box := Buffer(16), stops := Buffer(20), offsets := Buffer(20)
+    Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
+    try {
+        Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 0)
+        NumPut("Float", x, "Float", y, "Float", x + w, "Float", y + h, box)
+        NumPut("UInt", 0x00FFFFFF, "UInt", 0x40FFFFFF, "UInt", 0x00FFFFFF, "UInt", 0x38000000,
+            "UInt", 0x00000000, stops)
+        NumPut("Float", 0.0, "Float", localBand, "Float", 0.5, "Float", 1.0 - localBand,
+            "Float", 1.0, offsets)
+        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", 0x00FFFFFF, "UInt", 0x00000000,
+            "Int", 1, "Int", 3, "Ptr*", &brush)
+        Gp("SetLinePresetBlend", "Ptr", brush, "Ptr", stops, "Ptr", offsets, "Int", 5)
+        Gp("FillRectangle", "Ptr", g, "Ptr", brush, "Float", x, "Float", y, "Float", w, "Float", h)
+    } finally {
+        if brush
+            Gp("DeleteBrush", "Ptr", brush)
+        Gp("RestoreGraphics", "Ptr", g, "UInt", state)
+    }
+}
+
 PaintCollapsedPill(frame, g) {
     S(px) => Max(1, Round(px * frame.scale))
     r := frame.rect
@@ -4478,11 +4636,28 @@ PaintCollapsedPill(frame, g) {
     outerR := detached ? Min(r.w, r.h) * 0.5 : 0.0
     top := hasTelemetry ? theme.telTop : frame.sticky ? 0xE23B82F6 : theme.fillTop
     bottom := hasTelemetry ? theme.telBot : frame.sticky ? 0xEC2563EB : theme.fillBot
-    GlassEdgeTab(g, 0.5, 0.5, r.w - 1, r.h - 1, edge, innerR, outerR, top,
-        ScaleArgbAlpha(hasTelemetry ? theme.telOuterRim : theme.outerRim, 0.5), Max(1.0, frame.scale * 0.7), bottom)
-    GlassEdgeTab(g, 1.5, 1.5, r.w - 3, r.h - 3, edge, Max(0, innerR - 1), Max(0, outerR - 1),
-        0, ScaleArgbAlpha(hasTelemetry ? theme.telInnerRim : theme.innerRim, 0.35), Max(0.9, frame.scale * 0.55))
-    PaintEdgeTabDepth(g, 0.5, 0.5, r.w - 1, r.h - 1, edge, innerR, outerR, frame.scale, depth)
+    fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
+    ; A pill on a light backdrop is light glass, on a dark one it is dark glass.
+    if frame.HasOwnProp("sticky") && frame.sticky && !hasTelemetry
+        glassTop := 0x3B82F6, glassBot := 0x2563EB
+    else if theme.isLight
+        glassTop := 0xE8F0FA, glassBot := 0xBCCAD9
+    else
+        glassTop := 0x1B202C, glassBot := 0x12151E
+    pillPath := CreateRoundedRectPath(0.5, 0.5, r.w - 1, r.h - 1, EdgeTabRadii(edge, innerR, outerR))
+    try {
+        if !PaintGradientGlass(g, frame, pillPath, 0.5, 0.5, r.w - 1, r.h - 1,
+            {tint: GlassCoreTint(GlassTintPct) * (theme.isLight ? 0.85 : 1.0), top: glassTop, bot: glassBot,
+            origin: {x: 0, y: 0}, band: GlassBandPx(r.w, r.h, frame.scale, fade)}) {
+            GlassEdgeTab(g, 0.5, 0.5, r.w - 1, r.h - 1, edge, innerR, outerR, top,
+                ScaleArgbAlpha(hasTelemetry ? theme.telOuterRim : theme.outerRim, 0.5), Max(1.0, frame.scale * 0.7), bottom)
+            GlassEdgeTab(g, 1.5, 1.5, r.w - 3, r.h - 3, edge, Max(0, innerR - 1), Max(0, outerR - 1),
+                0, ScaleArgbAlpha(hasTelemetry ? theme.telInnerRim : theme.innerRim, 0.35), Max(0.9, frame.scale * 0.55))
+        }
+        if depth
+            PaintGlassSheen(g, pillPath, 0.5, 0.5, r.w - 1, r.h - 1,
+                {band: GlassBandPx(r.w, r.h, frame.scale, fade)})
+    } finally Gp("DeletePath", "Ptr", pillPath)
     if !hasTelemetry {
         thin := Max(1.0, 1.5 * frame.scale)
         bw := r.vertical ? thin : r.w * 0.42, bh := r.vertical ? r.h * 0.42 : thin
@@ -4532,17 +4707,24 @@ PaintPillMeter(g, vertical, start, cross, length, thickness, pct, color, timePct
 }
 
 PaintIslandShell(frame, g, palette) {
-    S(px) => Round(px * frame.scale)
     r := frame.rect, depth := SurfaceDepthMode(frame)
-    radius := S(24)
+    radius := Round(24 * frame.scale)
     shellPath := CreateRoundedRectPath(0.75, 0.75, r.w - 1.5, r.h - 1.5, radius)
     try {
-        PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5)
-        PaintGlassPath(g, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5,
-            BackdropTint(0xDF16171B, 0.55 * GlassTintGain()), 0x5A000000, 1, BackdropTint(0xEA101114, 0.55 * GlassTintGain()))
+        fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
+        if !PaintGradientGlass(g, frame, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5,
+            {tint: GlassCoreTint(GlassTintPct) * 0.9, top: 0x16171B, bot: 0x101114, origin: {x: 0, y: 0},
+            band: GlassBandPx(r.w, r.h, frame.scale, fade)}) {
+            PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5)
+            PaintGlassPath(g, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5,
+                BackdropTint(0xDF16171B, 0.55 * GlassTintGain()), 0, 1, BackdropTint(0xEA101114, 0.55 * GlassTintGain()))
+        }
+        if depth
+            PaintGlassSheen(g, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5,
+                {band: GlassBandPx(r.w, r.h, frame.scale, fade)})
     } finally Gp("DeletePath", "Ptr", shellPath)
-    GlassShape(g, 1.75, 1.75, r.w - 3.5, r.h - 3.5, radius - 1, 0, frame.HasOwnProp("hover") && frame.hover ? (depth ? 0x18FFFFFF : 0x20FFFFFF) : (depth ? 0x0CFFFFFF : 0x12FFFFFF))
-    PaintGlassRectDepth(g, 0.75, 0.75, r.w - 1.5, r.h - 1.5, radius, frame.scale, depth)
+    if frame.HasOwnProp("hover") && frame.hover
+        GlassShape(g, 1.75, 1.75, r.w - 3.5, r.h - 3.5, radius - 1, 0, depth ? 0x10FFFFFF : 0x18FFFFFF)
 }
 
 PaintMemoryIsland(frame, g) {
@@ -4874,67 +5056,14 @@ PaintPresetGradientStroke(g, path, bounds, strokeW, colors, positions) {
     }
 }
 
-PaintUnfoldingBevel(g, path, bounds, scale, depth := 0, opacity := 1.0) {
-    sc := SurfaceDepthMode(depth), op := Min(1.0, Max(0.0, opacity))
-    if op <= 0.01
-        return
-    edge := ScaleArgbAlpha(sc ? 0x38DFE9F6 : 0x29DFE9F6, op)
-    PaintLinearSweepStroke(g, path, bounds, 37.0, Max(1.3, 0.76 * scale),
-        [edge, ScaleArgbAlpha(0x1475869B, op), ScaleArgbAlpha(0x1BE4EDFA, op)], [0, 0.53, 1])
-}
-
-PaintGlassDepthOverlay(g, path, bounds, scale, depth := 0, radius := 16, opacity := 1.0) {
-    if !path || bounds.w <= 2 || bounds.h <= 2 || opacity <= 0.01
-        return
-    sc := SurfaceDepthMode(depth), op := Min(1.0, Max(0.0, opacity))
-    ; Rasterize the gradient and the curved outline in the same FillPath.
-    ; The brush extends past the screen-opposite wave so its bottom stop never wraps.
-    box := Buffer(16), stops := Buffer(16), offsets := Buffer(16), brush := 0
-    NumPut("Float", bounds.x, "Float", bounds.y - 20 * scale, "Float", bounds.w, "Float", bounds.h + 40 * scale, box)
-    light := ScaleArgbAlpha(sc ? 0x4BF4F9FF : 0x26F4F9FF, op)
-    dark := ScaleArgbAlpha(sc ? 0x7604060B : 0x3C04060B, op)
-    NumPut("UInt", light, "UInt", 0x00F4F9FF, "UInt", 0x0004060B, "UInt", dark, stops)
-    height := bounds.h + 40 * scale
-    NumPut("Float", 0.0, "Float", (20 * scale + bounds.h * 0.44) / height,
-        "Float", (20 * scale + bounds.h * 0.78) / height, "Float", 1.0, offsets)
-    Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", light, "UInt", dark, "Int", 1, "Int", 3, "Ptr*", &brush)
-    try {
-        Gp("SetLinePresetBlend", "Ptr", brush, "Ptr", stops, "Ptr", offsets, "Int", 4)
-        Gp("FillPath", "Ptr", g, "Ptr", brush, "Ptr", path)
-    } finally Gp("DeleteBrush", "Ptr", brush)
-    if sc && bounds.w > 16 * scale && bounds.h > 14 * scale {
-        insetX := Min(bounds.w * 0.22, Max(6.0 * scale, radius * 0.65))
-        spanW := bounds.w - 2 * insetX
-        GlassShape(g, bounds.x + insetX, bounds.y + 1.4 * scale, spanW, Max(1.0, 1.3 * scale),
-            Max(0.5, 0.65 * scale), ScaleArgbAlpha(0x12E6EEFA, op))
-        GlassShape(g, bounds.x + insetX, bounds.y + bounds.h - 2.3 * scale, spanW, Max(1.0, 1.1 * scale),
-            Max(0.5, 0.55 * scale), ScaleArgbAlpha(0x20020408, op))
-    }
-    PaintUnfoldingBevel(g, path, bounds, scale, sc, op)
-}
-
-PaintGlassRectDepth(g, x, y, w, h, radius, scale, depth := 0, opacity := 1.0) {
-    if w <= 2 || h <= 2 || opacity <= 0.01
-        return
-    path := CreateRoundedRectPath(x, y, w, h, radius)
-    try PaintGlassDepthOverlay(g, path, {x: x, y: y, w: w, h: h}, scale, depth, radius, opacity)
-    finally Gp("DeletePath", "Ptr", path)
-}
-
-PaintEdgeTabDepth(g, x, y, w, h, edge, innerRadius, outerRadius, scale, depth := 0) {
-    if w <= 2 || h <= 2
-        return
-    iR := Min(innerRadius, w / 2, h / 2), outerR := Min(outerRadius, w / 2, h / 2)
+EdgeTabRadii(edge, innerR, outerR) {
     switch edge {
-        case "top": radii := [outerR, outerR, iR, iR]
-        case "bottom": radii := [iR, iR, outerR, outerR]
-        case "left": radii := [outerR, iR, iR, outerR]
-        case "right": radii := [iR, outerR, outerR, iR]
-        default: radii := [iR, iR, iR, iR]
+        case "top": return [outerR, outerR, innerR, innerR]
+        case "bottom": return [innerR, innerR, outerR, outerR]
+        case "left": return [outerR, innerR, innerR, outerR]
+        case "right": return [innerR, outerR, outerR, innerR]
+        default: return [innerR, innerR, innerR, innerR]
     }
-    path := CreateRoundedRectPath(x, y, w, h, radii)
-    try PaintGlassDepthOverlay(g, path, {x: x, y: y, w: w, h: h}, scale, depth, iR, 0.92)
-    finally Gp("DeletePath", "Ptr", path)
 }
 
 PaintCapsuleDropShadow(g, path, scale, depth := 0, opacity := 1.0, edge := "top") {
@@ -5069,12 +5198,20 @@ PaintDockGlass(frame, g) {
         extra := !r.vertical && layout.totalExtra ? S(20) : 0
         ; The blurred backdrop replaces the opaque backing: the shell still separates from the
         ; desktop, but what is behind it is blurred instead of hidden.
-        PaintPanelBackdrop(g, frame, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0),
-            bounds.w, bounds.h + extra, opacity, frame.HasOwnProp("backdropOrigin") ? frame.backdropOrigin : 0)
-        PaintGlassPath(g, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0), bounds.w, bounds.h + extra,
-            BackdropTint(Fade((topA << 24) | 0x242A35), 0.61 * GlassTintGain()), 0x5A000000, 1,
-            BackdropTint(Fade((botA << 24) | 0x0D111A), 0.79 * GlassTintGain()))
-        PaintGlassDepthOverlay(g, capPath, bounds, frame.scale, depth, radius, opacity)
+        glassBox := {x: bounds.x, y: bounds.y - (edge = "bottom" ? extra : 0), w: bounds.w, h: bounds.h + extra}
+        backdropOrigin := frame.HasOwnProp("backdropOrigin") ? frame.backdropOrigin : 0
+        edgeFade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
+        if !PaintGradientGlass(g, frame, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
+            {alpha: opacity, tint: GlassCoreTint(GlassTintPct), top: 0x242A35, bot: 0x0D111A,
+            band: GlassBandPx(glassBox.w, glassBox.h, frame.scale, edgeFade), origin: backdropOrigin}) {
+            PaintPanelBackdrop(g, frame, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h, opacity, backdropOrigin)
+            PaintGlassPath(g, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
+                BackdropTint(Fade((topA << 24) | 0x242A35), 0.61 * GlassTintGain()), 0, 0,
+                BackdropTint(Fade((botA << 24) | 0x0D111A), 0.79 * GlassTintGain()))
+        }
+        if depth
+            PaintGlassSheen(g, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
+                {band: GlassBandPx(glassBox.w, glassBox.h, frame.scale, edgeFade)})
         ; Carry keyboard focus across adjacent logos without adding a selection plate.
         focusPos := frame.selection > 0 && frame.highlight > 0 ? Min(items.Length, Max(1, frame.highlight)) : 0
         for idx, item in items {
@@ -5604,6 +5741,7 @@ class AIDock {
             ctx.tier := ComputeContextTier(ctx, s)
         this.contextRevision += 1
         this.magFrame.glassOpacity := s.glassOpacity
+        this.magFrame.edgeFade := s.edgeFade
         this.magFrame.showPaceTicks := s.showPaceTicks
         this.magFrame.surfaceDepth := s.HasOwnProp("surfaceDepth") ? s.surfaceDepth : 0
         fitScale := ComputeFitScale(this.rawScale, this.wa, this.edge, Max(1, this.apps.Length))
@@ -5641,13 +5779,14 @@ class AIDock {
         depth := s.HasOwnProp("surfaceDepth") ? s.surfaceDepth : 0
         wasDepth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
         staticChanged := this.settings.glassOpacity != s.glassOpacity || wasDepth != depth
-            || this.settings.showPaceTicks != s.showPaceTicks
+            || this.settings.showPaceTicks != s.showPaceTicks || this.settings.edgeFade != s.edgeFade
         ; The collapsed pill is cached at the largest rect the breath float can reach, and that rect
         ; is derived from the breath settings, so a change to either of them has to drop the cache
         ; key as well or the pill keeps the size it was baked at.
         pillChanged := this.settings.breathScale != s.breathScale || this.settings.breathLevel != s.breathLevel
         this.settings := copy
         this.magFrame.glassOpacity := s.glassOpacity
+        this.magFrame.edgeFade := s.edgeFade
         this.magFrame.showPaceTicks := s.showPaceTicks
         this.magFrame.surfaceDepth := depth
         if !this.HasOwnProp("quotaPeriod") || this.quotaPeriod != s.quotaRefreshSec * 1000 {
@@ -6140,8 +6279,8 @@ class AIDock {
         if BackdropRefresh(memBackdrop, full, now)
             this.memIslandCacheKey := ""
         frame := {rect: full, scale: this.scale, hover: hover, surfaceDepth: depth, icon: this.memIcon,
-            memory: this.memoryCache, backdrop: memBackdrop}
-        key := this.memCacheMtime "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
+            memory: this.memoryCache, backdrop: memBackdrop, edgeFade: this.settings.edgeFade}
+        key := this.memCacheMtime "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth "|" this.settings.edgeFade
         this.PresentIslandFrame("memIsland", key, frame, full, r, PaintMemoryIsland, this.memIslandT, now)
         return hover
     }
@@ -6208,8 +6347,8 @@ class AIDock {
         islandBackdrop := this.BackdropStore("island")
         if BackdropRefresh(islandBackdrop, full, now)
             this.islandCacheKey := ""
-        frame.backdrop := islandBackdrop
-        key := frame.key "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
+        frame.backdrop := islandBackdrop, frame.edgeFade := this.settings.edgeFade
+        key := frame.key "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth "|" this.settings.edgeFade
         this.PresentIslandFrame("island", key, frame, full, r, PaintContextIsland, this.islandT, now)
         return hover
     }
@@ -6755,7 +6894,7 @@ class AIDock {
         ProfEnd("popDeckSig", p0)
         route := SettingsCodexRoute(this.settings)
         cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h "|" depth
-            . "|" this.settings.showPaceTicks "|" route
+            . "|" this.settings.showPaceTicks "|" route "|" this.settings.edgeFade
         popBackdrop := this.BackdropStore("pop")
         if BackdropRefresh(popBackdrop, disp.fullRect, now) {
             this.popCacheKey := ""
@@ -6772,7 +6911,7 @@ class AIDock {
             frame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, backdrop: popBackdrop,
                 showPaceTicks: this.settings.showPaceTicks, warnTokensK: this.settings.warnTokensK,
                 critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
-                surfaceDepth: depth, route: route,
+                surfaceDepth: depth, route: route, edgeFade: this.settings.edgeFade,
                 quota: disp.quota, name: disp.name, activeStatus: disp.activeStatus, deck: disp.deck,
                 extraBottom: disp.HasOwnProp("extraBottom") ? disp.extraBottom : 0,
                 tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
@@ -6824,7 +6963,7 @@ class AIDock {
             radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
             p0 := FrameLogOn() ? QpcMs() : 0
             this.popSurface.PresentUnfolding(this.popCache, anim, full, disp.scale, this.popT,
-                radius, 0xFA17191F, 0xFC101217, 0x36FFFFFF, 1.5, this.popGui.Hwnd, alphaByte / 255.0, depth, deckOverlay, canvas)
+                radius, 1.5, this.popGui.Hwnd, alphaByte / 255.0, deckOverlay, canvas)
             ProfEnd("popPresent", p0)
             if disp.deck
                 this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig, this.popGlintBucket := glintBucket
@@ -7408,6 +7547,15 @@ class AIDock {
                 . "|" this.edge "|" lumaBucket "|" detached "|d" depth
             if this.focusedTelemetry
                 contentKey .= "|" this.contextRevision "|" this.quotaMtime
+            pillBackdrop := this.BackdropStore("pill")
+            ; The pill stays on screen for hours, so what is behind it is sampled again every
+            ; second instead of once per opening.
+            if pillBackdrop.captured && now - pillBackdrop.at >= 1000
+                BackdropInvalidate(pillBackdrop)
+            if BackdropRefresh(pillBackdrop, this.PillCacheRect(r), now, 0, this.gui.Hwnd)
+                this.pillCacheKey := ""
+            if pillBackdrop.captured
+                contentKey .= "|b" pillBackdrop.serial
             if contentKey != this.pillCacheKey || !this.pillCacheBmp {
                 telemetry := this.focusedTelemetry ? this.TelemetryFrame(this.activeTelemetryApp) : 0
                 bmp := this.pillCacheBmp
@@ -7416,6 +7564,7 @@ class AIDock {
                 cacheRect := this.PillCacheRect(r)
                 frame := {rect: cacheRect, scale: this.scale, sticky: sticky, hasTelemetry: !!telemetry, showPaceTicks: this.settings.showPaceTicks,
                     edge: this.edge, backdropLuma: lumaBucket / 24.0, detached: detached, surfaceDepth: depth,
+                    backdrop: pillBackdrop, edgeFade: this.settings.edgeFade,
                     context: telemetry ? telemetry.context : this.emptyContext, quota: telemetry ? telemetry.quota : 0}
                 this.pillCacheBmp := RenderToCachedBitmap(cacheRect.w, cacheRect.h, PaintCollapsedPill.Bind(frame))
                 this.pillCacheKey := contentKey
@@ -7447,7 +7596,7 @@ class AIDock {
                 . "|" this.highlightPos "|" this.selection "|" hover "|" hint "|" this.dragging
             for window in this.windows
                 contentKey .= "|" (!!window)
-            contentKey .= this.DockQuotaKey() "|d" depth
+            contentKey .= this.DockQuotaKey() "|d" depth "|f" this.settings.edgeFade
             settled := this.expandT >= 0.99 && !this.expandMotion && !this.dragging && !this.snapMotion
             breathActive := settled && this.HasRunningWindow() && this.iconBreathFade > 0.001
             magnified := this.CanMagnify() && this.mag.active
@@ -7522,6 +7671,7 @@ class AIDock {
                     windows: this.windows, scale: this.scale, quotas: this.quotas, backdrop: dockBackdrop,
                     backdropOrigin: this.DockBackdropOrigin(),
                     glassOpacity: this.settings.glassOpacity, showPaceTicks: this.settings.showPaceTicks,
+                    edgeFade: this.settings.edgeFade,
                     surfaceDepth: depth, indicators: this.HasOwnProp("indicators") ? this.indicators : 0,
                     expandT: 1.0, sticky: sticky, active: active, selection: this.selection,
                     highlight: this.highlightPos, hover: hover, snapHint: hint, dragging: this.dragging}
