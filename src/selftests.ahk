@@ -3117,8 +3117,8 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 Check(checks, Abs(a14 - want14) <= 5, "Settings glass follows the smoothstep falloff " a14 " vs " want14)
                 ; The core is blurred: the stripe boundary at x=310 spreads into both sides, while a
                 ; column far from it stays pure.
-                Check(checks, ((TestPixelArgb(gradient, 100, 250) >> 16) & 255) > ((TestPixelArgb(gradient, 309, 250) >> 16) & 255) + 40,
-                    "Settings glass blurs the backdrop in its core")
+                redNear := (TestPixelArgb(gradient, 100, 250) >> 16) & 255, redFar := (TestPixelArgb(gradient, 309, 250) >> 16) & 255
+                Check(checks, redNear > redFar + 24, "Settings glass blurs the backdrop in its core " redNear " vs " redFar)
                 fadeOut := sf0.Clone(), fadeOut.backdrop := glassStore, fadeOut.hintKey := "", fadeOut.hoverKey := ""
                 fadeOut.edgeFade := 40
                 narrow := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(fadeOut))

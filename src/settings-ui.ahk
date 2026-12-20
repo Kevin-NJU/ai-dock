@@ -2409,6 +2409,7 @@ class SettingsWindow {
         this.animFramePending := false
         this.curRect := this.rect
         this.hoverKey := ""
+        this.hintKey := ""
         this.pressCaptureKey := "", this.pressInside := false, this.sliderDirect := false
         this.CommitEdit()
         this.EndCapture(true)
