@@ -231,7 +231,7 @@ SettingsMainRows() {
         ["surfaceDepth", "Surface Depth", ["Liquid", "Sculpted"]],
         ["breathLevel", "Collapsed Breathing", ["Off", "Subtle", "Vivid"]],
         ["showTelemetryPill", "Quota Bars When Collapsed"],
-        ["showSecondIsland", "Context Island When Expanded"]]
+        ["showSecondIsland", "Context Island When Open"]]
 }
 
 SettingsGroup(title, rows*) => [title, rows]
@@ -243,7 +243,7 @@ SettingsMoreColumns() {
                 ["expandMs", "Expand", " ms"],
                 ["collapseMs", "Collapse", " ms"],
                 ["jellyBounce", "Bounce", "%"],
-                ["controlMotion", "Control Motion", ["Off", "Smooth", "Spring"]],
+                ["controlMotion", "Control Motion", ["Off", "Ease", "Spring"]],
                 ["controlMorph", "Control Morph"]),
             SettingsGroup("MAGNIFICATION",
                 ["magRadius", "Wave Reach", ""],
@@ -264,7 +264,7 @@ SettingsMoreColumns() {
                 ["warnPct", "High Ratio", "%"],
                 ["critPct", "Compact Ratio", "%"]),
             SettingsGroup("SYSTEM",
-                ["startup", "Start With Windows"],
+                ["startup", "Start at Login"],
                 ["codexCliRoute", "CLI Route", ["OpenAI", "TANGMAO"]])
         ]
     ]
@@ -340,7 +340,7 @@ BuildSettingsLayout(page, settings, appData, scale) {
         for row in SettingsMainRows() {
             key := row[1]
             layout.rows.Push({key: key, label: row[2], y: y, x: 56, w: 508})
-            Add("hint." key, "hint", 246, y + 8, 18, 18)
+            Add("hint." key, "hint", 258, y + 8, 18, 18)
             if row.Length = 2
                 AddToggle(key, 524, y + 6, 40, 22)
             else if IsObject(row[3])
@@ -379,11 +379,11 @@ BuildSettingsLayout(page, settings, appData, scale) {
             for row in group[2] {
                 key := row[1]
                 layout.rows.Push({key: key, label: row[2], y: y, x: x, w: 240})
-                Add("hint." key, "hint", x + 104, y + 5, 15, 15)
+                Add("hint." key, "hint", x + 102, y + 5, 15, 15)
                 if row.Length = 2
                     AddToggle(key, x + 206, y + 2, 34, 20, key = "startup" ? false : settings.%key%)
                 else if IsObject(row[3])
-                    AddSegments(key, x + 240, y + 2, row[3].Length = 2 ? 46 : 38, 20, row[3])
+                    AddSegments(key, x + 240, y + 2, row[3].Length = 2 ? 52 : 40, 20, row[3])
                 else
                     AddSlider(key, x + 130, y + 12, 56, row[3], 44, 20)
                 y += 25
@@ -462,17 +462,14 @@ PaintSettingsGlass(frame, g) {
     panelPath := CreateRoundedRectPath(1, 1, 618, 474, 24)
     try {
         if !PaintGradientGlass(g, frame, panelPath, 1, 1, 618, 474,
-            {tint: GlassCoreTint(glassTint), top: 0x1A1F2A, bot: 0x0C1018, origin: {x: 0, y: 0},
+            {tint: GlassCoreTint(glassTint), top: depth ? 0x272F3D : 0x1A1F2A, bot: depth ? 0x080B11 : 0x11151E, origin: {x: 0, y: 0},
             band: GlassBandPx(618 * layout.scale, 474 * layout.scale, layout.scale, fade)}) {
             ; Without a sample of what is behind it the panel falls back to the neutral plate.
             op := Min(1.0, Max(0.55, (frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88) / 100.0)) * glassTint / 100.0
             PaintPanelBackdrop(g, frame, panelPath, 1, 1, 618, 474, 1.0, {x: 0, y: 0})
-            PaintGlassPath(g, panelPath, 1, 1, 618, 474, BackdropTint(0xF0272D38, op * 0.6), 0, 0,
-                BackdropTint(0xF60E141D, op * 0.6))
+            PaintGlassPath(g, panelPath, 1, 1, 618, 474, BackdropTint(depth ? 0xF0272F3D : 0xF0272D38, op * 0.6), 0, 0,
+                BackdropTint(depth ? 0xF6080B11 : 0xF60E141D, op * 0.6))
         }
-        if depth
-            PaintGlassSheen(g, panelPath, 1, 1, 618, 474,
-                {band: GlassBandPx(618 * layout.scale, 474 * layout.scale, layout.scale, fade)})
     } finally Gp("DeletePath", "Ptr", panelPath)
     PaintSettingsHeader(g, frame, page, white, muted, depth)
     if page = "Apps"
@@ -509,7 +506,7 @@ PaintSettingsRows(g, layout, depth, white, muted) {
         }
         if IsObject(previous) && !previous.HasOwnProp("heading")
             PaintEtchedDivider(g, row.x, row.y - 1, row.w, 1.0, depth)
-        GlassText(g, row.label, row.x, row.y, compact ? 104 : 186, compact ? 25 : 34, compact ? 11.5 : 13, 0, white)
+        GlassText(g, row.label, row.x, row.y, compact ? 100 : 198, compact ? 25 : 34, compact ? 11.5 : 13, 0, white)
         previous := row
     }
 }
@@ -584,15 +581,14 @@ PaintSettingsSegmented(g, grp, fx, pressKey, pressValue, HoverAmount) {
     tx := x0 + 1.5 + pos * w - (tw - baseW) / 2
     tx := Max(x0 + 1.5, Min(x0 + totalW - 1.5 - tw, tx))
     ty := y + 1.5 + (baseH - th) / 2 + 0.6 * pressed - 0.4 * groupHot
-    GlassShape(g, tx - 1, ty + 1.4, tw + 2, th + 1.4, (th + 1.4) / 2, 0x2E000000)
-    GlassShape(g, tx, ty, tw, th, th / 2, (Round(0x2C + 0x0C * groupHot - 0x0A * pressed) << 24) | 0xFFFFFF)
-    GlassShape(g, tx + th / 2, ty + 0.8, tw - th, 1, 0.5, 0x46FFFFFF)
+    GlassShape(g, tx, ty, tw, th, th / 2, (Round(0x38 + 0x10 * groupHot - 0x0E * pressed) << 24) | 0xFFFFFF)
+    GlassShape(g, tx + th / 2, ty + 0.8, tw - th, 1, 0.5, 0x30FFFFFF)
     for _, cell in grp.cells {
         c := cell.c, hv := HoverAmount(c.key)
         if hv > 0.01 && !c.selected
             GlassShape(g, c.x + 2, c.y + 2, c.w - 4, c.h - 4, (h - 4) / 2, (Round(0x0C + 0x12 * hv) << 24) | 0xFFFFFF)
         ink := c.locked ? 0x50FFFFFF : LerpArgb(0xFFB4BFCE, white, Max(c.selected ? 1.0 : 0.0, hv))
-        GlassText(g, c.label, c.x, c.y + (c.selected ? 0.6 * pressed : 0), c.w, c.h, 11.5, 1, ink, 1)
+        GlassText(g, c.label, c.x, c.y + (c.selected ? 0.6 * pressed : 0), c.w, c.h, w <= 46 ? 10.5 : 11.5, 1, ink, 1)
     }
 }
 
@@ -832,7 +828,7 @@ PaintSettingsFigure(g, key, x, y, w, h, frame) {
                 if level > 0
                     GlassShape(g, bx - level * 2.5, by - level * 2.5, 40 + level * 5, 16 + level * 5,
                         8 + level * 2.5, 0, 0x40FFFFFF, 1)
-                GlassText(g, ["Off", "Subtle", "Vivid"][level], bx - 14, y + h - 20, 68, 16, 10, 1,
+                GlassText(g, ["Off", "Subtle", "Vivid"][level + 1], bx - 14, y + h - 20, 68, 16, 10, 1,
                     s.breathLevel = level ? white : muted, 1)
             }
         case "showTelemetryPill":
@@ -916,12 +912,11 @@ PaintContextMenuGlass(frame, g) {
     try {
         fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
         if !PaintGradientGlass(g, frame, menuPath, 1, 1, w, h,
-            {tint: GlassCoreTint(GlassTintPct), top: 0x2A3346, bot: 0x111622, origin: {x: 0, y: 0},
+            {tint: GlassCoreTint(GlassTintPct), top: depth ? 0x3A455C : 0x2A3346, bot: depth ? 0x161B27 : 0x1A2030, origin: {x: 0, y: 0},
             band: GlassBandPx(w * layout.scale, h * layout.scale, layout.scale, fade)}) {
-            PaintGlassPath(g, menuPath, 1, 1, w, h, Argb(Round(236 * op), "2A3346"), 0, 1, Argb(Round(244 * op), "111622"))
+            PaintGlassPath(g, menuPath, 1, 1, w, h, Argb(Round(236 * op), depth ? "3A455C" : "2A3346"), 0, 1,
+                Argb(Round(244 * op), depth ? "161B27" : "111622"))
         }
-        if depth
-            PaintGlassSheen(g, menuPath, 1, 1, w, h, {band: GlassBandPx(w * layout.scale, h * layout.scale, layout.scale, fade)})
     } finally Gp("DeletePath", "Ptr", menuPath)
     PaintEtchedDivider(g, 16, layout.dividerY, 174, 1.0, depth)
     for item in layout.items {

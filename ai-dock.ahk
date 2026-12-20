@@ -670,15 +670,13 @@ PaintQuotaPopoverStatic(frame, g) {
         try {
             fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
             if !PaintGradientGlass(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
-                {tint: GlassCoreTint(GlassTintPct), top: 0x1B202B, bot: 0x0C1019,
+                {tint: GlassCoreTint(GlassTintPct), top: depth ? 0x272E3C : 0x1B202B, bot: depth ? 0x090C12 : 0x111520,
                 band: GlassBandPx(full.w, full.h, frame.scale, fade), origin: {x: 0, y: 0}}) {
                 PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5, 1.0, {x: 0, y: 0})
                 PaintGlassPath(g, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
-                    BackdropTint(0xFA1B202B, 0.66 * GlassTintGain()), 0, 1, BackdropTint(0xFC0C1019, 0.78 * GlassTintGain()))
+                    BackdropTint(depth ? 0xFA272E3C : 0xFA1B202B, 0.66 * GlassTintGain()), 0, 1,
+                    BackdropTint(depth ? 0xFC0A0E15 : 0xFC0C1019, 0.78 * GlassTintGain()))
             }
-            if depth
-                PaintGlassSheen(g, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
-                    {band: GlassBandPx(full.w, full.h, frame.scale, fade)})
         } finally Gp("DeletePath", "Ptr", shellPath)
     }
 
@@ -4563,7 +4561,9 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     tint := Min(1.0, Max(0.0, opts.HasOwnProp("tint") ? opts.tint : 0.7))
     band := Max(1.0, opts.HasOwnProp("band") ? opts.band
         : GlassBandPx(right - left, bottom - top, Sqrt(Abs(m11 * m22 - m12 * m21))))
-    blurBias := Min(1.0, Max(0.05, opts.HasOwnProp("blurBias") ? opts.blurBias : 0.5))
+    ; The frost rises later than the opacity: where the glass is still faint the sharp sample
+    ; matches the desktop behind it, so the edge blends in instead of showing a lighter ring.
+    blurBias := Min(4.0, Max(0.05, opts.HasOwnProp("blurBias") ? opts.blurBias : 1.6))
     t0 := FrameLogOn() ? QpcMs() : 0
     ok := DllCall(fn, "Ptr", store.sharp.bits + sy * store.sharp.stride + sx * 3, "Int", store.sharp.stride,
         "Ptr", store.big.bits + sy * store.big.stride + sx * 3, "Int", store.big.stride,
@@ -4588,40 +4588,6 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     return true
 }
 
-; Sculpted: the sheen peaks where the frost reaches full strength and fades out before the
-; outline, so the surface reads as a lit body while its edge stays open.
-PaintGlassSheen(g, path, x, y, w, h, opts) {
-    m := 0
-    Gp("CreateMatrix", "Ptr*", &m)
-    try {
-        Gp("GetWorldTransform", "Ptr", g, "Ptr", m)
-        e := Buffer(24, 0)
-        Gp("GetMatrixElements", "Ptr", m, "Ptr", e)
-        m11 := NumGet(e, 0, "Float"), m12 := NumGet(e, 4, "Float")
-        m21 := NumGet(e, 8, "Float"), m22 := NumGet(e, 12, "Float")
-    } finally Gp("DeleteMatrix", "Ptr", m)
-    band := opts.HasOwnProp("band") ? opts.band : GlassBandPx(w, h, 1)
-    localBand := Min(0.45, band / Max(0.25, Sqrt(Abs(m11 * m22 - m12 * m21))) / Max(1.0, h))
-    state := 0, brush := 0
-    box := Buffer(16), stops := Buffer(20), offsets := Buffer(20)
-    Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
-    try {
-        Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 0)
-        NumPut("Float", x, "Float", y, "Float", x + w, "Float", y + h, box)
-        NumPut("UInt", 0x00FFFFFF, "UInt", 0x40FFFFFF, "UInt", 0x00FFFFFF, "UInt", 0x38000000,
-            "UInt", 0x00000000, stops)
-        NumPut("Float", 0.0, "Float", localBand, "Float", 0.5, "Float", 1.0 - localBand,
-            "Float", 1.0, offsets)
-        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", 0x00FFFFFF, "UInt", 0x00000000,
-            "Int", 1, "Int", 3, "Ptr*", &brush)
-        Gp("SetLinePresetBlend", "Ptr", brush, "Ptr", stops, "Ptr", offsets, "Int", 5)
-        Gp("FillRectangle", "Ptr", g, "Ptr", brush, "Float", x, "Float", y, "Float", w, "Float", h)
-    } finally {
-        if brush
-            Gp("DeleteBrush", "Ptr", brush)
-        Gp("RestoreGraphics", "Ptr", g, "UInt", state)
-    }
-}
 
 PaintCollapsedPill(frame, g) {
     S(px) => Max(1, Round(px * frame.scale))
@@ -4636,14 +4602,17 @@ PaintCollapsedPill(frame, g) {
     outerR := detached ? Min(r.w, r.h) * 0.5 : 0.0
     top := hasTelemetry ? theme.telTop : frame.sticky ? 0xE23B82F6 : theme.fillTop
     bottom := hasTelemetry ? theme.telBot : frame.sticky ? 0xEC2563EB : theme.fillBot
+    if depth {
+        top := LerpArgb(top, 0xFFFFFFFF, 0.1), bottom := LerpArgb(bottom, 0xFF000000, 0.3)
+    }
     fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
     ; A pill on a light backdrop is light glass, on a dark one it is dark glass.
     if frame.HasOwnProp("sticky") && frame.sticky && !hasTelemetry
-        glassTop := 0x3B82F6, glassBot := 0x2563EB
+        glassTop := depth ? 0x5B98F8 : 0x3B82F6, glassBot := depth ? 0x1B48B8 : 0x2563EB
     else if theme.isLight
-        glassTop := 0xE8F0FA, glassBot := 0xBCCAD9
+        glassTop := depth ? 0xF2F7FD : 0xE8F0FA, glassBot := depth ? 0xA9B9CD : 0xBCCAD9
     else
-        glassTop := 0x1B202C, glassBot := 0x12151E
+        glassTop := depth ? 0x28303E : 0x1B202C, glassBot := depth ? 0x0B0E14 : 0x12151E
     pillPath := CreateRoundedRectPath(0.5, 0.5, r.w - 1, r.h - 1, EdgeTabRadii(edge, innerR, outerR))
     try {
         if !PaintGradientGlass(g, frame, pillPath, 0.5, 0.5, r.w - 1, r.h - 1,
@@ -4654,9 +4623,6 @@ PaintCollapsedPill(frame, g) {
             GlassEdgeTab(g, 1.5, 1.5, r.w - 3, r.h - 3, edge, Max(0, innerR - 1), Max(0, outerR - 1),
                 0, ScaleArgbAlpha(hasTelemetry ? theme.telInnerRim : theme.innerRim, 0.35), Max(0.9, frame.scale * 0.55))
         }
-        if depth
-            PaintGlassSheen(g, pillPath, 0.5, 0.5, r.w - 1, r.h - 1,
-                {band: GlassBandPx(r.w, r.h, frame.scale, fade)})
     } finally Gp("DeletePath", "Ptr", pillPath)
     if !hasTelemetry {
         thin := Max(1.0, 1.5 * frame.scale)
@@ -4713,15 +4679,13 @@ PaintIslandShell(frame, g, palette) {
     try {
         fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
         if !PaintGradientGlass(g, frame, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5,
-            {tint: GlassCoreTint(GlassTintPct) * 0.9, top: 0x16171B, bot: 0x101114, origin: {x: 0, y: 0},
+            {tint: GlassCoreTint(GlassTintPct) * 0.9, top: depth ? 0x22252D : 0x16171B, bot: depth ? 0x0B0C0F : 0x131418, origin: {x: 0, y: 0},
             band: GlassBandPx(r.w, r.h, frame.scale, fade)}) {
             PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5)
             PaintGlassPath(g, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5,
-                BackdropTint(0xDF16171B, 0.55 * GlassTintGain()), 0, 1, BackdropTint(0xEA101114, 0.55 * GlassTintGain()))
+                BackdropTint(depth ? 0xDF22252D : 0xDF16171B, 0.55 * GlassTintGain()), 0, 1,
+                BackdropTint(depth ? 0xEA0C0D10 : 0xEA101114, 0.55 * GlassTintGain()))
         }
-        if depth
-            PaintGlassSheen(g, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5,
-                {band: GlassBandPx(r.w, r.h, frame.scale, fade)})
     } finally Gp("DeletePath", "Ptr", shellPath)
     if frame.HasOwnProp("hover") && frame.hover
         GlassShape(g, 1.75, 1.75, r.w - 3.5, r.h - 3.5, radius - 1, 0, depth ? 0x10FFFFFF : 0x18FFFFFF)
@@ -5202,16 +5166,13 @@ PaintDockGlass(frame, g) {
         backdropOrigin := frame.HasOwnProp("backdropOrigin") ? frame.backdropOrigin : 0
         edgeFade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
         if !PaintGradientGlass(g, frame, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
-            {alpha: opacity, tint: GlassCoreTint(GlassTintPct), top: 0x242A35, bot: 0x0D111A,
+            {alpha: opacity, tint: GlassCoreTint(GlassTintPct), top: depth ? 0x2F3847 : 0x242A35, bot: depth ? 0x080B11 : 0x12161E,
             band: GlassBandPx(glassBox.w, glassBox.h, frame.scale, edgeFade), origin: backdropOrigin}) {
             PaintPanelBackdrop(g, frame, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h, opacity, backdropOrigin)
             PaintGlassPath(g, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
-                BackdropTint(Fade((topA << 24) | 0x242A35), 0.61 * GlassTintGain()), 0, 0,
-                BackdropTint(Fade((botA << 24) | 0x0D111A), 0.79 * GlassTintGain()))
+                BackdropTint(Fade((topA << 24) | (depth ? 0x2F3847 : 0x242A35)), 0.61 * GlassTintGain()), 0, 0,
+                BackdropTint(Fade((botA << 24) | (depth ? 0x0A0D13 : 0x0D111A)), 0.79 * GlassTintGain()))
         }
-        if depth
-            PaintGlassSheen(g, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
-                {band: GlassBandPx(glassBox.w, glassBox.h, frame.scale, edgeFade)})
         ; Carry keyboard focus across adjacent logos without adding a selection plate.
         focusPos := frame.selection > 0 && frame.highlight > 0 ? Min(items.Length, Max(1, frame.highlight)) : 0
         for idx, item in items {

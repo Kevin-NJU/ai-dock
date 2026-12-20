@@ -95,7 +95,9 @@ RenderDockPreviews(outDir) {
         scene := LayeredSurface(), frame.backdrop := NewBackdrop()
         try {
             scene.RenderToSelf(canvas.w, canvas.h, PreviewScene.Bind(frame.lightScene))
-            BackdropCapture(frame.backdrop, {x:canvas.capX, y:canvas.capY, w:full.w, h:full.h}, scene.dc)
+            ; The live dock samples the whole canvas behind the capsule, so the preview does too.
+            frame.backdropOrigin := {x: -canvas.capX, y: -canvas.capY}
+            BackdropCapture(frame.backdrop, {x:0, y:0, w:canvas.w, h:canvas.h}, scene.dc)
             bmp := RenderToCachedBitmap(canvas.w, canvas.h, PaintPreview.Bind(frame))
         } finally {
             FreeBackdrop(frame.backdrop)
@@ -166,82 +168,80 @@ RenderSettingsPreviews(outDir) {
     scale := 1.5, apps := LoadApps(A_ScriptDir "\data\apps.ini")
     icons := 0, badgeIcons := 0, iconMap := Map()
     EmptyFx() => {seg: Map(), knob: Map(), thumb: Map(), morph: Map(), hover: Map(), pulse: Map(), grab: Map(), pressKey: "", press: 0.0}
+    PanelScene(g) {
+        GlassShape(g, 0, 0, 930, 714, 0, 0xFF10141C)
+        GlassDisc(g, 200, 180, 150, 0x502F6BD8)
+        GlassDisc(g, 700, 120, 120, 0x48DB4A7A)
+        GlassDisc(g, 780, 560, 140, 0x4019A36A)
+        GlassDisc(g, 120, 600, 110, 0x40F0A63C)
+    }
     PaintPreview(frame, g) {
-        Gp("GraphicsClear", "Ptr", g, "UInt", 0xFF090E16)
+        PanelScene(g)
         PaintSettingsGlass(frame, g)
     }
     SavePreview(name, frame) {
         bmp := RenderToCachedBitmap(Round(620 * scale), Round(476 * scale), PaintPreview.Bind(frame))
-        try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\" name ".png", "Ptr", png, "Ptr", 0)
-        finally DisposeCachedBitmap(&bmp)
-        FileAppend("SETTINGS_PREVIEW " name "`n", "*")
+        try {
+            path := outDir "\" name ".png"
+            if FileExist(path)
+                try FileDelete(path)
+            Gp("SaveImageToFile", "Ptr", bmp, "WStr", path, "Ptr", png, "Ptr", 0)
+            FileAppend("SETTINGS_PREVIEW " name "`n", "*")
+        } finally DisposeCachedBitmap(&bmp)
     }
+    scene := LayeredSurface(), store := NewBackdrop()
     try {
         icons := LoadDockIcons(apps)
         badgeIcons := LoadDockIcons([{icon: A_ScriptDir "\assets\icons\ai-dock.png"}])
         for i, app in apps
             iconMap[app.name] := icons[i]
-        MakeFrame(tab, settings, appData, fx) => {layout: BuildSettingsLayout(tab, settings, appData, scale),
+        scene.RenderToSelf(Round(620 * scale), Round(476 * scale), PanelScene)
+        BackdropCapture(store, {x: 0, y: 0, w: Round(620 * scale), h: Round(476 * scale)}, scene.dc)
+        MakeFrame(page, settings, appData, hintKey := "") => {layout: BuildSettingsLayout(page, settings, appData, scale),
             badge: badgeIcons[1], icons: iconMap, hoverKey: "", status: "Saved", surfaceDepth: settings.surfaceDepth,
-            glassOpacity: settings.glassOpacity, fx: fx}
+            glassOpacity: settings.glassOpacity, glassTint: settings.glassTint, edgeFade: settings.edgeFade,
+            settings: settings, hintKey: hintKey, backdrop: store, fx: EmptyFx()}
+        liquid := DefaultSettings()
+        SavePreview("01-appearance-rest", MakeFrame("Appearance", liquid, ResolveEffectiveApps(apps, liquid)))
 
-        liquid := DefaultSettings(), liquid.surfaceDepth := 0, liquid.glassOpacity := 55
-        appData := ResolveEffectiveApps(apps, liquid)
-        SavePreview("01-appearance-liquid-rest", MakeFrame("Appearance", liquid, appData, EmptyFx()))
+        edgeHint := MakeFrame("Appearance", liquid, ResolveEffectiveApps(apps, liquid), "edge")
+        SavePreview("02-appearance-hint-edge", edgeHint)
 
-        interact := CloneSettings(liquid), interact.magRadius := 1.82
-        fx2 := EmptyFx()
-        fx2.hover["tab.Behavior"] := 0.90, fx2.hover["edge.3"] := 0.88
-        fx2.hover["magRadius"] := 1.0, fx2.grab["magRadius"] := 1.0, fx2.morph["magRadius"] := 1.62
-        fx2.knob["magEnabled"] := 0.56, fx2.morph["magEnabled"] := 0.72
-        fx2.pulse["edge.1"] := 0.85
-        frame2 := MakeFrame("Appearance", interact, ResolveEffectiveApps(apps, interact), fx2)
-        frame2.hoverKey := "magRadius", frame2.captureKey := "magRadius"
-        SavePreview("02-appearance-liquid-interact", frame2)
+        frost := CloneSettings(liquid), frost.glassTint := 140
+        frostHint := MakeFrame("Appearance", frost, ResolveEffectiveApps(apps, frost), "glassTint")
+        frostHint.hoverKey := "glassTint"
+        SavePreview("03-appearance-hint-glass-frost", frostHint)
 
-        sculpted := CloneSettings(liquid), sculpted.surfaceDepth := 1, sculpted.glassOpacity := 88
-        fx3 := EmptyFx()
-        fx3.hover["reset"] := 1.0, fx3.hover["glassOpacity"] := 1.0
-        fx3.pressKey := "magEnabled", fx3.press := 1.0
-        frame3 := MakeFrame("Appearance", sculpted, ResolveEffectiveApps(apps, sculpted), fx3)
-        frame3.hoverKey := "reset"
-        SavePreview("03-appearance-sculpted-interact", frame3)
+        fade := CloneSettings(liquid), fade.edgeFade := 180, fade.surfaceDepth := 1
+        fadeHint := MakeFrame("Appearance", fade, ResolveEffectiveApps(apps, fade), "edgeFade")
+        SavePreview("04-appearance-hint-edge-fade", fadeHint)
 
-        behavior := CloneSettings(liquid)
-        fx4 := EmptyFx()
-        fx4.hover["close"] := 1.0, fx4.pulse["controlMotion.3"] := 0.90
-        fx4.pressKey := "reset", fx4.press := 1.0
-        frame4 := MakeFrame("Behavior", behavior, ResolveEffectiveApps(apps, behavior), fx4)
-        frame4.hoverKey := "close", frame4.editKey := "expandMs", frame4.editText := "550"
-        frame4.editSelectAll := false, frame4.caretOn := true
-        SavePreview("04-behavior-edit-press", frame4)
+        breath := CloneSettings(liquid)
+        breathHint := MakeFrame("Appearance", breath, ResolveEffectiveApps(apps, breath), "breathLevel")
+        SavePreview("05-appearance-hint-breathing", breathHint)
 
-        appSettings := CloneSettings(liquid)
-        for i, app in apps
-            if i > 1
-                appSettings.disabledApps[app.name] := true
-        appData5 := ResolveEffectiveApps(apps, appSettings)
-        fx5 := EmptyFx()
-        fx5.hover["up.2"] := 1.0, fx5.pressKey := "down.3", fx5.press := 1.0
-        fx5.pulse["app.2"] := 0.75
-        frame5 := MakeFrame("Apps", appSettings, appData5, fx5)
-        frame5.hoverKey := "up.2"
-        SavePreview("05-apps-buttons-toggles", frame5)
-
-        routed := CloneSettings(liquid), routed.codexCliRoute := "tangmao"
-        fx6 := EmptyFx()
-        fx6.hover["codexCliRoute.2"] := 0.90
-        frame6 := MakeFrame("Behavior", routed, ResolveEffectiveApps(apps, routed), fx6)
-        frame6.hoverKey := "codexCliRoute.2"
-        SavePreview("06-behavior-route", frame6)
+        SavePreview("06-more", MakeFrame("More", liquid, ResolveEffectiveApps(apps, liquid)))
+        moreHint := MakeFrame("More", liquid, ResolveEffectiveApps(apps, liquid), "expandMs")
+        SavePreview("07-more-hint", moreHint)
+        SavePreview("08-apps", MakeFrame("Apps", liquid, ResolveEffectiveApps(apps, liquid)))
 
         menuLayout := BuildContextMenuLayout(true, 1)
-        menuFrame := {layout: menuLayout, hoverKey: "refresh", surfaceDepth: 1, glassOpacity: 88}
-        menuBmp := RenderToCachedBitmap(menuLayout.w, menuLayout.h, PaintContextMenuGlass.Bind(menuFrame))
-        try Gp("SaveImageToFile", "Ptr", menuBmp, "WStr", outDir "\07-context-menu.png", "Ptr", png, "Ptr", 0)
-        finally DisposeCachedBitmap(&menuBmp)
-        FileAppend("SETTINGS_PREVIEW 07-context-menu`n", "*")
+        menuScene := LayeredSurface(), menuStore := NewBackdrop()
+        try {
+            menuScene.RenderToSelf(menuLayout.w, menuLayout.h, (g) => GlassShape(g, 0, 0, menuLayout.w, menuLayout.h, 0, 0xFF10141C))
+            BackdropCapture(menuStore, {x: 0, y: 0, w: menuLayout.w, h: menuLayout.h}, menuScene.dc)
+            menuFrame := {layout: menuLayout, hoverKey: "refresh", surfaceDepth: 1, glassOpacity: 88, edgeFade: 100, backdrop: menuStore}
+            menuBmp := RenderToCachedBitmap(menuLayout.w, menuLayout.h, PaintContextMenuGlass.Bind(menuFrame))
+            try Gp("SaveImageToFile", "Ptr", menuBmp, "WStr", outDir "\09-context-menu.png", "Ptr", png, "Ptr", 0)
+            finally DisposeCachedBitmap(&menuBmp)
+            FileAppend("SETTINGS_PREVIEW 09-context-menu`n", "*")
+        } finally {
+            FreeBackdrop(menuStore)
+            menuScene.Dispose()
+        }
     } finally {
+        FreeBackdrop(store)
+        scene.Dispose()
         if IsObject(icons)
             DisposeDockIcons(icons)
         if IsObject(badgeIcons)

@@ -582,7 +582,7 @@ TestMemoryGlass(checks, count, wa, process) {
                     frame.glowMs := 800, frame.pointerLocal := {x: r.w // 2, y: 1}
                     lit := RenderToCachedBitmap(r.w, r.h, PaintMemoryIsland.Bind(frame))
                     x := r.w // 2
-                    Check(checks, TestPixelArgb(liquid, x, 3) != TestPixelArgb(sculpted, x, 3)
+                    Check(checks, TestPixelArgb(liquid, Round(r.w * 0.25), Round(r.h / 2)) != TestPixelArgb(sculpted, Round(r.w * 0.25), Round(r.h / 2))
                         && TestPixelArgb(sculpted, x, 1) = TestPixelArgb(lit, x, 1), "Memory island depth without glow " edge " " data.ok)
                     memDotX := data.coach.ok ? x - 22 : x - 17
                     pixel := TestPixelArgb(liquid, memDotX, r.h - 17)
@@ -1947,8 +1947,8 @@ TestIndicatorSpringAndDepth(checks, apps, wa, quotas, process) {
         dock1 := dock0.Clone(), dock1.surfaceDepth := 1
         b0 := RenderToCachedBitmap(full.w, full.h, PaintDockGlass.Bind(dock0))
         b1 := RenderToCachedBitmap(full.w, full.h, PaintDockGlass.Bind(dock1))
-        try Check(checks, TestPixelArgb(b0, full.w // 2, 4) != TestPixelArgb(b1, full.w // 2, 4)
-            && TestPixelArgb(b0, full.w // 2, full.h - 4) != TestPixelArgb(b1, full.w // 2, full.h - 4),
+        try Check(checks, TestPixelArgb(b0, full.w // 2, Round(full.h * 0.3)) != TestPixelArgb(b1, full.w // 2, Round(full.h * 0.3))
+            && TestPixelArgb(b0, full.w // 2, Round(full.h * 0.8)) != TestPixelArgb(b1, full.w // 2, Round(full.h * 0.8)),
             "Dock Liquid vs Sculpted depth rendering differs")
         finally {
             DisposeCachedBitmap(&b0)
@@ -1961,7 +1961,7 @@ TestIndicatorSpringAndDepth(checks, apps, wa, quotas, process) {
         p1 := p0.Clone(), p1.surfaceDepth := 1
         b0 := RenderToCachedBitmap(pillRect.w, pillRect.h, PaintCollapsedPill.Bind(p0))
         b1 := RenderToCachedBitmap(pillRect.w, pillRect.h, PaintCollapsedPill.Bind(p1))
-        try Check(checks, TestPixelArgb(b0, pillRect.w // 2, 3) != TestPixelArgb(b1, pillRect.w // 2, 3),
+        try Check(checks, TestPixelArgb(b0, pillRect.w // 2, pillRect.h // 2) != TestPixelArgb(b1, pillRect.w // 2, pillRect.h // 2),
             "Collapsed pill Liquid vs Sculpted depth rendering differs")
         finally {
             DisposeCachedBitmap(&b0)
@@ -1973,7 +1973,7 @@ TestIndicatorSpringAndDepth(checks, apps, wa, quotas, process) {
         i1 := i0.Clone(), i1.surfaceDepth := 1
         b0 := RenderToCachedBitmap(islRect.w, islRect.h, PaintContextIsland.Bind(i0))
         b1 := RenderToCachedBitmap(islRect.w, islRect.h, PaintContextIsland.Bind(i1))
-        try Check(checks, TestPixelArgb(b0, islRect.w // 2, 3) != TestPixelArgb(b1, islRect.w // 2, 3),
+        try Check(checks, TestPixelArgb(b0, islRect.w // 2, 24) != TestPixelArgb(b1, islRect.w // 2, 24),
             "Context island Liquid vs Sculpted depth rendering differs")
         finally {
             DisposeCachedBitmap(&b0)
@@ -1985,7 +1985,7 @@ TestIndicatorSpringAndDepth(checks, apps, wa, quotas, process) {
         qp1 := qp0.Clone(), qp1.surfaceDepth := 1
         b0 := RenderToCachedBitmap(popRect.w, popRect.h, PaintQuotaPopover.Bind(qp0))
         b1 := RenderToCachedBitmap(popRect.w, popRect.h, PaintQuotaPopover.Bind(qp1))
-        try Check(checks, TestPixelArgb(b0, popRect.w // 2, 3) != TestPixelArgb(b1, popRect.w // 2, 3),
+        try Check(checks, TestPixelArgb(b0, popRect.w // 2, 60) != TestPixelArgb(b1, popRect.w // 2, 60),
             "Context popover Liquid vs Sculpted depth rendering differs")
         finally {
             DisposeCachedBitmap(&b0)
@@ -1997,7 +1997,7 @@ TestIndicatorSpringAndDepth(checks, apps, wa, quotas, process) {
         qpOnly1 := qpOnly0.Clone(), qpOnly1.surfaceDepth := 1
         b0 := RenderToCachedBitmap(316, 166, PaintQuotaPopover.Bind(qpOnly0))
         b1 := RenderToCachedBitmap(316, 166, PaintQuotaPopover.Bind(qpOnly1))
-        try Check(checks, TestPixelArgb(b0, 158, 3) != TestPixelArgb(b1, 158, 3),
+        try Check(checks, TestPixelArgb(b0, 158, 40) != TestPixelArgb(b1, 158, 40),
             "Quota popover Liquid vs Sculpted depth rendering differs")
         finally {
             DisposeCachedBitmap(&b0)
@@ -2997,7 +2997,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
         if page = "Appearance" {
             Check(checks, layout.rows.Length = 9 && layout.rowStep = 34 && layout.rows[1].label = "Dock Edge"
                 && layout.rows[4].label = "Glass Frost" && layout.rows[5].label = "Edge Fade"
-                && layout.rows[9].label = "Context Island When Expanded"
+                && layout.rows[9].label = "Context Island When Open"
                 && !layout.controls.Has("expandMs") && !layout.controls.Has("borderGlow") && !layout.controls.Has("glowNeon"),
                 "Nine appearance rows keep only the settings that change the look")
             hints := true
@@ -3067,8 +3067,8 @@ TestSettingsAndUi(checks, apps, wa, process) {
     sf1 := sf0.Clone(), sf1.surfaceDepth := 1
     sb0 := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf0))
     sb1 := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf1))
-    try Check(checks, TestPixelArgb(sb0, 310, 3) != TestPixelArgb(sb1, 310, 3)
-        && TestPixelArgb(sb0, 310, 470) != TestPixelArgb(sb1, 310, 470),
+    try Check(checks, TestPixelArgb(sb0, 310, 150) != TestPixelArgb(sb1, 310, 150)
+        && TestPixelArgb(sb0, 310, 380) != TestPixelArgb(sb1, 310, 380),
         "Settings Liquid vs Sculpted depth rendering differs")
     finally {
         DisposeCachedBitmap(&sb0)
@@ -3219,7 +3219,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 DisposeCachedBitmap(&temp)
             }
     }
-    Check(checks, SettingsHitTest(sLayout, 255, 121) = "hint.edge", "Hint button is hit at its centre")
+    Check(checks, SettingsHitTest(sLayout, 267, 121) = "hint.edge", "Hint button is hit at its centre")
     hintFrame := sf0.Clone(), hintFrame.hintKey := "edge", hintFrame.hoverKey := ""
     plainFrame := sf0.Clone(), plainFrame.hintKey := "", plainFrame.hoverKey := ""
     withHint := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(hintFrame))
@@ -3255,7 +3255,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
         mf1 := mf0.Clone(), mf1.surfaceDepth := 1
         mb0 := RenderToCachedBitmap(mRect.w, mRect.h, PaintContextMenuGlass.Bind(mf0))
         mb1 := RenderToCachedBitmap(mRect.w, mRect.h, PaintContextMenuGlass.Bind(mf1))
-        try Check(checks, TestPixelArgb(mb0, 103, 3) != TestPixelArgb(mb1, 103, 3),
+        try Check(checks, TestPixelArgb(mb0, 103, 80) != TestPixelArgb(mb1, 103, 80),
             "Context menu Liquid vs Sculpted depth rendering differs")
         finally {
             DisposeCachedBitmap(&mb0)
