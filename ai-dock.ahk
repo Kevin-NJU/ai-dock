@@ -2890,12 +2890,29 @@ OrderDeckLayers(items) {
     return ordered
 }
 
+; The panel the dedicated-quota battery fills, or 0 when the app has no such row. Painting and
+; callout placement read this one geometry, so the callout cannot take the battery's place.
+QuotaDeckExtrasRect(frame, layout) {
+    if !frame.HasOwnProp("quota") || !frame.quota || !layout.HasOwnProp("extrasSlot") || !layout.extrasSlot
+        return 0
+    S(px) => Round(px * frame.scale)
+    index := 0
+    for row in frame.quota.lines {
+        index += 1
+        if InStr(QuotaRowGroup(frame.HasOwnProp("name") ? frame.name : "", row, index), "dedicated.") = 1 {
+            w := S(72), h := S(28)
+            return {x: Max(layout.area.x + S(2), layout.extrasSlot.right - w), y: layout.extrasSlot.cy - h / 2,
+                w: w, h: h + S(13), level: Min(1.0, Max(0.0, row.pct / 100.0)), label: TelemetryUiText(row.label)}
+        }
+    }
+    return 0
+}
+
 PaintQuotaSideExtras(frame, g, layout) {
     if !frame.HasOwnProp("quota") || !frame.quota
         return
     slot := layout.HasOwnProp("extrasSlot") ? layout.extrasSlot : 0
     S(px) => Round(px * frame.scale)
-    area := layout.area
     if frame.quota.HasOwnProp("stale") && frame.quota.stale && layout.items.Length {
         ring := layout.items[1]
         offset := (ring.r + S(5)) * 0.7071
@@ -2904,19 +2921,14 @@ PaintQuotaSideExtras(frame, g, layout) {
     ; A stacked deck leaves no room beside the first ring, so the extras would only cover it.
     if !slot
         return
-    index := 0
-    for row in frame.quota.lines {
-        index += 1
-        if InStr(QuotaRowGroup(frame.HasOwnProp("name") ? frame.name : "", row, index), "dedicated.") = 1 {
-            w := S(72), h := S(28)
-            x := Max(area.x + S(2), slot.right - w), y := slot.cy - h / 2
-            layout.extrasRect := {x: x, y: y, w: w, h: h + S(13)}
-            PaintQuotaBattery(g, x, y, w, h, Min(1.0, Max(0.0, row.pct / 100.0)))
-            ; A bare cell says nothing about what it drains, so the pack name sits under it.
-            GlassText(g, TelemetryUiText(row.label), x, y + h + S(1), w, S(13), S(10), 0,
-                ScaleArgbAlpha(0xFFCBD5E1, 1.0), 1)
-            return
-        }
+    extras := QuotaDeckExtrasRect(frame, layout)
+    if IsObject(extras) {
+        h := S(28)
+        PaintQuotaBattery(g, extras.x, extras.y, extras.w, h, extras.level)
+        ; A bare cell says nothing about what it drains, so the pack name sits under it.
+        GlassText(g, extras.label, extras.x, extras.y + h + S(1), extras.w, S(13), S(10), 0,
+            ScaleArgbAlpha(0xFFCBD5E1, 1.0), 1)
+        return
     }
     if frame.HasOwnProp("tangmao") && IsObject(frame.tangmao)
         && NormalizeCodexRoute(frame.HasOwnProp("route") ? frame.route : "openai") = "tangmao" {
@@ -2990,7 +3002,7 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
         ; The route switch keeps its width: the text shrinks, the toggle does not.
         boxW := Max(boxW, routeUi ? S(112) : S(48))
     }
-    extras := layout.HasOwnProp("extrasRect") ? layout.extrasRect : 0
+    extras := QuotaDeckExtrasRect(frame, layout)
     pillTop := area.y + area.h - S(23)
     Fits(x, y, w, h) {
         if x < area.x + S(1) || x + w > area.x + area.w - S(1)
@@ -4202,7 +4214,7 @@ BackdropLive(enabled := unset) {
 
 NewBackdrop() {
     return {small: 0, big: 0, sharp: 0, grad: 0, gradImage: 0, mask: 0, image: 0, w: 0, h: 0, key: "", at: 0,
-        cost: 0.0, downMs: 0.0, upMs: 0.0, captured: false, serial: 0, shiftX: 0, shiftY: 0}
+        cost: 0.0, downMs: 0.0, upMs: 0.0, captured: false, serial: 0, shiftX: 0, shiftY: 0, undisposed: []}
 }
 
 NewBackdropDib(w, h, bpp := 24) {
@@ -4221,6 +4233,11 @@ NewBackdropDib(w, h, bpp := 24) {
         throw OSError()
     }
     oldBitmap := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", dib, "Ptr")
+    if oldBitmap = -1 || !oldBitmap {
+        DllCall("gdi32\DeleteDC", "Ptr", hdc, "Ptr")
+        DllCall("gdi32\DeleteObject", "Ptr", dib, "Ptr")
+        throw OSError()
+    }
     return {dc: hdc, dib: dib, bits: bits, w: w, h: h, oldBitmap: oldBitmap,
         stride: (w * (bpp // 8) + 3) & ~3}
 }
@@ -4228,30 +4245,45 @@ NewBackdropDib(w, h, bpp := 24) {
 FreeBackdropDib(dib) {
     if !IsObject(dib)
         return
-    ; Each handle is cleared before its call so a second pass never touches a handle that is
-    ; already gone, and every handle is released even when an earlier release fails.
-    failure := 0, held := 0
+    ; A handle is taken off the record before its call, so a second pass never deletes one that is
+    ; already gone, and it is put back when the call fails, so the next pass tries it again.
+    failure := 0
+    Fail(err) {
+        if !IsObject(failure)
+            failure := err
+    }
+    ; A call that throws counts as a failure and does not stop the releases after it.
+    Call(name, args*) {
+        try return DllCall(name, args*)
+        catch as err {
+            Fail(err)
+            return 0
+        }
+    }
+    held := 0
     if dib.oldBitmap {
         previous := dib.oldBitmap, dib.oldBitmap := 0
-        selected := DllCall("gdi32\SelectObject", "Ptr", dib.dc, "Ptr", previous, "Ptr")
+        selected := Call("gdi32\SelectObject", "Ptr", dib.dc, "Ptr", previous, "Ptr")
         if selected = -1 || !selected {
-            ; The bitmap is still selected, so it can only be deleted once the DC is gone.
-            held := dib.dib, dib.dib := 0
-            failure := OSError()
+            ; The bitmap is still selected, so it can only go once the DC is gone.
+            Fail(OSError()), held := dib.dib, dib.dib := 0
         }
     }
     if dib.dib {
         handle := dib.dib, dib.dib := 0
-        if !DllCall("gdi32\DeleteObject", "Ptr", handle) && !IsObject(failure)
-            failure := OSError()
+        if !Call("gdi32\DeleteObject", "Ptr", handle)
+            dib.dib := handle, Fail(OSError())
     }
     if dib.dc {
         handle := dib.dc, dib.dc := 0
-        if !DllCall("gdi32\DeleteDC", "Ptr", handle) && !IsObject(failure)
-            failure := OSError()
+        if !Call("gdi32\DeleteDC", "Ptr", handle) {
+            dib.dc := handle, Fail(OSError())
+            if held
+                dib.dib := held, held := 0
+        }
     }
-    if held && !DllCall("gdi32\DeleteObject", "Ptr", held) && !IsObject(failure)
-        failure := OSError()
+    if held && !Call("gdi32\DeleteObject", "Ptr", held)
+        dib.dib := held, Fail(OSError())
     if IsObject(failure)
         throw failure
 }
@@ -4276,6 +4308,15 @@ FreeBackdrop(store) {
     }
     Release("image", (handle) => Gp("DisposeImage", "Ptr", handle))
     Release("gradImage", (handle) => Gp("DisposeImage", "Ptr", handle))
+    pending := store.HasOwnProp("undisposed") ? store.undisposed : []
+    store.undisposed := []
+    for image in pending {
+        try Gp("DisposeImage", "Ptr", image)
+        catch as err {
+            if !IsObject(failure)
+                failure := err
+        }
+    }
     mask := store.mask, store.mask := 0
     if IsObject(mask) {
         try mask.Dispose()
@@ -4304,7 +4345,22 @@ BackdropStretch(dst, srcDc, sx, sy, sw, sh) {
         "Ptr", srcDc, "Int", sx, "Int", sy, "Int", sw, "Int", sh, "UInt", BackdropRop())
 }
 
+; A GDI+ bitmap whose release failed stays on the store, and every later pass tries it again.
+BackdropRetryImages(store) {
+    pending := store.HasOwnProp("undisposed") ? store.undisposed : []
+    store.undisposed := []
+    for image in pending {
+        try Gp("DisposeImage", "Ptr", image)
+        catch {
+            store.undisposed.Push(image)
+        }
+    }
+}
+
 BackdropCapture(store, rect, sourceDC := 0) {
+    ; The old sample is not trusted from here on, whatever happens next.
+    store.captured := false
+    BackdropRetryImages(store)
     w := Round(rect.w), h := Round(rect.h)
     if w < 8 || h < 8 {
         store.captured := false
@@ -4354,8 +4410,14 @@ BackdropCapture(store, rect, sourceDC := 0) {
         image := 0
         Gp("CreateBitmapFromHBITMAP", "Ptr", store.big.dib, "Ptr", 0, "Ptr*", &image)
         previous := store.image, store.image := image
-        if previous
-            Gp("DisposeImage", "Ptr", previous)
+        try {
+            if previous
+                Gp("DisposeImage", "Ptr", previous)
+        } catch as err {
+            ; The old bitmap stays on the store and the next capture tries it again.
+            store.undisposed.Push(previous)
+            throw err
+        }
     } catch as err {
         ; A blur or bitmap step that throws leaves the surfaces half written.
         store.captured := false
