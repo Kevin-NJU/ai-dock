@@ -163,9 +163,13 @@ BenchUnfoldShots(outDir) {
                 deckFrame := {rect: rect, full: rect, scale: scale, deck: deck, quota: q, icon: icons[1],
                     badge: app.badge, showPaceTicks: true, surfaceDepth: depth, route: "openai", routeUi: false,
                     nowMs: 500, extraBottom: 0, tangmao: 0, routeMix: 0.0, routeBtn: 0}
-                surface.PresentUnfolding(cache, cur, rect, scale, t, 13, 0xFA17191F, 0xFC101217, 0x36FFFFFF,
-                    1.5, hidden.Hwnd, Min(1, t * 1.4), depth, PaintGlassPopoverOverlay.Bind(deckFrame))
-                shot := RenderToCachedBitmap(rect.w, rect.h + top, PaintUnfoldShot.Bind(scene, surface, cur, rect, top))
+                ; As in the live dock: one window rectangle for the whole motion, the frame inside it.
+                canvas := PopoverWindowRect("top", rect, scale)
+                anim := {x: cur.x - canvas.x, y: cur.y - canvas.y, w: cur.w, h: cur.h}
+                full := {x: rect.x - canvas.x, y: rect.y - canvas.y, w: rect.w, h: rect.h}
+                surface.PresentUnfolding(cache, anim, full, scale, t, 13, 0xFA17191F, 0xFC101217, 0x36FFFFFF,
+                    1.5, hidden.Hwnd, Min(1, t * 1.4), depth, PaintGlassPopoverOverlay.Bind(deckFrame), canvas)
+                shot := RenderToCachedBitmap(canvas.w, canvas.h, PaintUnfoldCanvasShot.Bind(scene, surface, rect, canvas))
                 try Gp("SaveImageToFile", "Ptr", shot, "WStr", outDir "\unfold-" Format("{:.2f}", t) ".png", "Ptr", png, "Ptr", 0)
                 finally DisposeCachedBitmap(&shot)
             }
@@ -176,6 +180,13 @@ BenchUnfoldShots(outDir) {
             FreeBackdrop(backdrop)
         }
     } finally DisposeDockIcons(icons)
+}
+
+; The window of an unfolding popover with the backdrop behind its card, as it is presented.
+PaintUnfoldCanvasShot(scene, surface, rect, canvas, g) {
+    Gp("DrawImageRectI", "Ptr", g, "Ptr", scene.image, "Int", rect.x - canvas.x, "Int", rect.y - canvas.y,
+        "Int", rect.w, "Int", rect.h)
+    Gp("DrawImageRectI", "Ptr", g, "Ptr", surface.image, "Int", 0, "Int", 0, "Int", canvas.w, "Int", canvas.h)
 }
 
 PaintUnfoldShot(scene, surface, cur, rect, top, g) {
@@ -250,7 +261,7 @@ BenchTemp() {
 ; off-screen. The dock writes its own frame log to `outFile`; the step timeline (and the
 ; cost of each settings click) goes to `outFile` + ".steps".
 BenchInteraction(outFile) {
-    global bench, VSyncAlign
+    global bench
     if FileExist(outFile)
         FileDelete(outFile)
     stepsPath := outFile ".steps"
@@ -260,9 +271,6 @@ BenchInteraction(outFile) {
     AIDock.Prototype.DefineProp("ApplySettings", {Call: BenchApplyOffscreen.Bind(orig)})
     try {
         EnvSet("AIDOCK_FRAME_LOG", outFile)
-        ; The windows sit off-screen, so the compositor never presents for them and the display
-        ; refresh cannot be observed here; the clock paces the frames.
-        VSyncAlign := false
         dock := AIDock(LoadApps(A_ScriptDir "\data\apps.ini"))
     } finally {
         AIDock.Prototype.DefineProp("ApplySettings", {Call: orig})

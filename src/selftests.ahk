@@ -268,6 +268,7 @@ TestDockGlass(checks, apps) {
     ; The first blend of a tube bitmap through GDI sets up GDI resources that stay for the life
     ; of the process, so it runs before the handle baseline of the checks below is taken.
     TestTubePlainDraw(checks)
+    TestFrameWait(checks)
     gdiBefore := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     iconFiles := 0
     for app in apps
@@ -1021,13 +1022,23 @@ TestQuotaDeckCache(checks, q, layers, layout) {
             probe.popMotion := {from: 0.75, to: direction, start: 3100}
             probe.popHover := direction
             probe.UpdateQuotaPopover(direction, 3100, 0, 0)
+            ; The popover window keeps one rectangle for the whole motion; the frame is drawn inside it.
+            canvas := PopoverWindowRect("top", rect, 1)
             xf := UnfoldContentTransform(cur, rect, 1.5)
-            px := Round(xf.dx + icon.cx * xf.cs), py := Round(xf.dy + icon.cy * xf.cs)
-            Check(checks, cache.renders = 2 && surface.lastW = cur.w && surface.lastH = cur.h
-                && TestPixelArgb(surface.image, px, py) != staticPixel
+            px := cur.x - canvas.x + Round(xf.dx + icon.cx * xf.cs)
+            py := cur.y - canvas.y + Round(xf.dy + icon.cy * xf.cs)
+            Check(checks, cache.renders = 2 && surface.lastW = canvas.w && surface.lastH = canvas.h
+                && TestPixelAlpha(surface.image, px, py) > 0 && TestPixelArgb(surface.image, px, py) != staticPixel
                 && !TestPixelAlpha(surface.image, 0, 0) && !TestPixelAlpha(surface.image, 0, py),
                 "Deck respects the rounded shell during " (direction ? "opening" : "closing"))
         }
+        ; Another point of the motion, to make sure the content follows the frame inside the window.
+        probe.popMotion := {from: 0.3, to: 1, start: 3200}
+        probe.UpdateQuotaPopover(1, 3200, 0, 0)
+        cur2 := ComputePopoverAnimatedRect("top", rect, 1, 0.3), xf2 := UnfoldContentTransform(cur2, rect, 1.5)
+        px2 := cur2.x - canvas.x + Round(xf2.dx + icon.cx * xf2.cs), py2 := cur2.y - canvas.y + Round(xf2.dy + icon.cy * xf2.cs)
+        Check(checks, surface.lastW = canvas.w && surface.lastH = canvas.h && TestPixelAlpha(surface.image, px2, py2) > 0
+            && !TestPixelAlpha(surface.image, px2, 0), "Deck at another frame is drawn at its place inside the window")
         probe.popMotion := 0, probe.popT := 1, probe.popHover := 1
         probe.activeApp := 0
         probe.UpdateQuotaPopover(1, 3200, 0, 0)
@@ -1240,6 +1251,18 @@ TestTubePlainDraw(checks) {
         DeckTubeBitmaps.ReleaseAll()
         DisposeDockIcons(icons)
     }
+}
+
+; The frame wait runs on every animated frame. Nothing else in the self-test drives the frame
+; loop, so an error in the wait would only surface in the live dock.
+TestFrameWait(checks) {
+    probe := {base: AIDock.Prototype, hiResTimer: false}
+    probe.WaitFrameSlot()
+    start := QpcMs()
+    probe.WaitFrameSlot()
+    elapsed := QpcMs() - start
+    Check(checks, elapsed >= 15 && elapsed <= 40,
+        "The frame wait keeps the 60 Hz cadence (" Round(elapsed, 2) " ms)")
 }
 
 TestLiquidRim(checks, edge, full, count, scale) {
