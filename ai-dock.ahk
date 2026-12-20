@@ -21,6 +21,7 @@ ROUTE_ROW_PX := 50
 ROUTE_TRACK_PAD_PX := 4
 ROUTE_TRACK_GAP_PX := 6
 GlassTintPct := 100
+frameProfile := Map()
 OnError(HandleDockError)
 EnablePerMonitorDpi()
 
@@ -73,6 +74,26 @@ if A_Args.Length >= 2 && A_Args[1] == "--preview-dock" {
     } catch as err {
         FileAppend("FAIL " err.Message " | what=" err.What " | extra=" (err.HasProp("Extra") ? err.Extra : "")
             . " (line " err.Line " file " err.File ")`n", "*")
+        ExitApp(1)
+    }
+}
+
+if A_Args.Length >= 2 && A_Args[1] == "--bench-interaction" {
+    try {
+        BenchInteraction(A_Args[2])
+        ExitApp(0)
+    } catch as err {
+        FileAppend("FAIL " err.Message " (line " err.Line " file " err.File ")`n", "*")
+        ExitApp(1)
+    }
+}
+
+if A_Args.Length >= 2 && A_Args[1] == "--bench-backdrop" {
+    try {
+        BenchBackdropEquivalence(A_Args[2])
+        ExitApp(0)
+    } catch as err {
+        FileAppend("FAIL " err.Message " (line " err.Line " file " err.File ")`n" err.Stack "`n", A_Args[2])
         ExitApp(1)
     }
 }
@@ -615,7 +636,7 @@ PaintQuotaPopoverStatic(frame, g) {
         ; unfolds instead of being captured again on every frame of the motion.
         shellPath := CreateRoundedRectPath(0.75, 0.75, full.w - 1.5, full.h - 1.5, radius)
         try {
-            PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5)
+            PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5, 1.0, {x: 0, y: 0})
             PaintGlassPath(g, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
                 BackdropTint(0xFA1B202B, 0.66 * GlassTintGain()), 0x48000000, 1, BackdropTint(0xFC0C1019, 0.78 * GlassTintGain()))
             ; A narrow stationary reflection along the lip. No bloom or sweep.
@@ -1633,10 +1654,61 @@ Gp(name, args*) {
     if !addresses.Has(name)
         addresses[name] := DllCall("kernel32\GetProcAddress", "Ptr", module, "AStr",
             name = "Startup" ? "GdiplusStartup" : "Gdip" name, "Ptr")
+    t0 := FrameLogOn() ? QpcMs() : 0
     status := addresses[name] ? DllCall(addresses[name], args*)
         : DllCall("gdiplus\" (name = "Startup" ? "GdiplusStartup" : "Gdip" name), args*)
+    if t0
+        FrameProfileAdd(name, QpcMs() - t0)
     if status
         throw Error("GDI+ " name " failed",, status)
+}
+
+FrameLogOn() {
+    static on := -1
+    if on = -1
+        on := EnvGet("AIDOCK_FRAME_LOG") != "" ? 1 : 0
+    return on
+}
+
+ProfEnd(mark, t0) {
+    if t0
+        FrameProfileAdd(mark, QpcMs() - t0)
+}
+
+FrameProfileAdd(name, ms) {
+    global frameProfile
+    if !IsObject(frameProfile)
+        frameProfile := Map()
+    entry := frameProfile.Get(name, 0)
+    frameProfile[name] := entry ? [entry[1] + ms, entry[2] + 1] : [ms, 1]
+}
+
+; Sums the current frame and returns the most expensive drawing operations as
+; name=milliseconds/calls, so the frame log attributes a slow frame to its operations.
+FrameProfileText() {
+    global frameProfile
+    if !IsObject(frameProfile)
+        return ""
+    rows := []
+    for name, entry in frameProfile
+        rows.Push([entry[1], name, entry[2]])
+    frameProfile := Map()
+    Loop rows.Length - 1 {
+        i := A_Index
+        v := rows[i], j := i - 1
+        while j >= 1 && rows[j][1] < v[1] {
+            rows[j + 1] := rows[j]
+            j -= 1
+        }
+        rows[j + 1] := v
+    }
+    text := ""
+    for row in rows {
+        if A_Index > 10 || row[1] < 0.05
+            break
+        text .= (text ? ";" : "") row[2] "=" Round(row[1], 1) "/" row[3]
+    }
+    return text
 }
 
 DrawDockDib(rect, painter, hwnd := 0, windowAlpha := 1.0) {
@@ -1843,6 +1915,29 @@ class LayeredSurface {
         } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
     }
 
+    ; Copies the premultiplied pixels of another surface with GDI. Resampling the same
+    ; pixels through GDI+ costs several times more for the same result.
+    AlphaBlit(srcSurface, dx, dy, dw, dh, sw, sh, alpha := 1.0, g := 0, clipPath := 0) {
+        ; GDI+ queues its own writes to these pixels, so they have to land before GDI reads them.
+        if g
+            Gp("Flush", "Ptr", g, "Int", 1)
+        hrgn := 0
+        if clipPath {
+            region := 0
+            Gp("CreateRegionPath", "Ptr", clipPath, "Ptr*", &region)
+            try Gp("GetRegionHRgn", "Ptr", region, "Ptr", g, "Ptr*", &hrgn)
+            finally Gp("DeleteRegion", "Ptr", region)
+            DllCall("gdi32\SelectClipRgn", "Ptr", this.dc, "Ptr", hrgn)
+        }
+        try AlphaBlitPixels(this.dc, srcSurface.dc, dx, dy, dw, dh, 0, 0, sw, sh, alpha)
+        finally {
+            if hrgn {
+                DllCall("gdi32\SelectClipRgn", "Ptr", this.dc, "Ptr", 0)
+                DllCall("gdi32\DeleteObject", "Ptr", hrgn)
+            }
+        }
+    }
+
     PresentCachedGlow(srcSurface, rect, scale, radius, inset, hwnd,
         windowAlpha := 1.0, overlayPainter := 0) {
         if !srcSurface || !srcSurface.dc || !srcSurface.image
@@ -1863,9 +1958,7 @@ class LayeredSurface {
                 DllCall("gdi32\GdiFlush")
             } else {
                 this.ClearRect(rect.w, rect.h)
-                Gp("SetCompositingQuality", "Ptr", g, "Int", 1)
-                Gp("SetInterpolationMode", "Ptr", g, "Int", 3)
-                Gp("DrawImageRectI", "Ptr", g, "Ptr", srcSurface.image, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h)
+                this.AlphaBlit(srcSurface, 0, 0, rect.w, rect.h, srcSurface.lastW, srcSurface.lastH)
             }
             if overlayPainter {
                 p := inset * scale
@@ -1918,9 +2011,12 @@ class LayeredSurface {
                     xf := UnfoldContentTransform(curRect, fullRect, p)
                     Gp("SetClipPath", "Ptr", g, "Ptr", shellPath, "Int", 0)
                     try {
-                        GlassImage(g, srcSurface.image, xf.dx, xf.dy, xf.w, xf.h, contentA, true, fullRect.w, fullRect.h)
-                        if overlayPainter
+                        this.AlphaBlit(srcSurface, xf.dx, xf.dy, xf.w, xf.h, fullRect.w, fullRect.h, contentA, g, shellPath)
+                        if overlayPainter {
+                            p0 := FrameLogOn() ? QpcMs() : 0
                             this.PaintOverlay(overlayPainter, p, p, w, h, Max(1, r - 1), xf.dx, xf.dy, xf.cs)
+                            ProfEnd("overlayPaint", p0)
+                        }
                     } finally Gp("ResetClip", "Ptr", g)
                 }
                 GlassShape(g, p + 1, p + 1, w - 2, h - 2, Max(1, r - 1), 0, ScaleArgbAlpha(rimColor, 0.42))
@@ -2000,9 +2096,12 @@ class LayeredSurface {
         NumPut("Int", rect.w, "Int", rect.h, this.size)
         alphaByte := Round(255 * Min(1, Max(0, windowAlpha)))
         NumPut("UInt", 0x01000000 | (alphaByte << 16), this.blend)
+        t0 := FrameLogOn() ? QpcMs() : 0
         if !DllCall("user32\UpdateLayeredWindow", "Ptr", hwnd, "Ptr", 0, "Ptr", this.point,
             "Ptr", this.size, "Ptr", this.dc, "Ptr", this.source, "UInt", 0, "Ptr", this.blend, "UInt", 2)
             throw OSError()
+        if t0
+            FrameProfileAdd("Present", QpcMs() - t0)
         return true
     }
 
@@ -2434,12 +2533,77 @@ BakeDockIcon(src, side) {
         icon := RenderToCachedBitmap(side, side, PaintIconSource.Bind(src, pad, size))
         HighlightDockIcon(icon, pad, size)
         shadow := RenderToCachedBitmap(side, side, PaintIconShadow.Bind(icon, side, pad))
-        return {icon: icon, shadow: shadow, pad: pad, size: size, Ptr: icon}
+        return {icon: icon, shadow: shadow, iconDib: BitmapToDeviceBitmap(icon), shadowDib: BitmapToDeviceBitmap(shadow),
+            pad: pad, size: size, Ptr: icon}
     } catch as err {
         DisposeCachedBitmap(&shadow)
         DisposeCachedBitmap(&icon)
         throw err
     }
+}
+
+; A device-dependent copy of a bitmap in premultiplied BGRA, so GDI can draw it without
+; going through GDI+ resampling.
+BitmapToDeviceBitmap(bmp) {
+    w := h := 0
+    Gp("GetImageWidth", "Ptr", bmp, "UInt*", &w)
+    Gp("GetImageHeight", "Ptr", bmp, "UInt*", &h)
+    dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
+    if !dc
+        throw OSError()
+    dib := 0
+    try {
+        info := Buffer(40, 0)
+        NumPut("UInt", 40, "Int", w, "Int", -h, "UShort", 1, "UShort", 32, info)
+        bits := 0
+        dib := DllCall("gdi32\CreateDIBSection", "Ptr", dc, "Ptr", info, "UInt", 0, "Ptr*", &bits, "Ptr", 0, "UInt", 0, "Ptr")
+        if !dib || !bits
+            throw OSError()
+        old := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", dib, "Ptr")
+        if !old || old = -1
+            throw OSError()
+        DllCall("gdi32\DeleteObject", "Ptr", old)
+        rect := Buffer(16, 0), data := Buffer(32 + A_PtrSize, 0)
+        NumPut("Int", 0, "Int", 0, "Int", w, "Int", h, rect)
+        Gp("BitmapLockBits", "Ptr", bmp, "Ptr", rect, "UInt", 1, "Int", 0x000E200B, "Ptr", data)
+        try {
+            Loop h
+                DllCall("kernel32\RtlMoveMemory", "Ptr", bits + (A_Index - 1) * w * 4,
+                    "Ptr", NumGet(data, 16, "Ptr") + (A_Index - 1) * NumGet(data, 8, "Int"), "UPtr", w * 4)
+        } finally Gp("BitmapUnlockBits", "Ptr", bmp, "Ptr", data)
+        return {dc: dc, dib: dib, w: w, h: h}
+    } catch as err {
+        if dib
+            DllCall("gdi32\DeleteObject", "Ptr", dib)
+        DllCall("gdi32\DeleteDC", "Ptr", dc)
+        throw err
+    }
+}
+
+DisposeDeviceBitmap(dib) {
+    if !IsObject(dib)
+        return
+    if dib.dib
+        DllCall("gdi32\DeleteObject", "Ptr", dib.dib)
+    if dib.dc
+        DllCall("gdi32\DeleteDC", "Ptr", dib.dc)
+}
+
+; Copies premultiplied pixels with GDI. Resampling the same pixels through GDI+ costs
+; several times more for the same result.
+AlphaBlitPixels(dstDC, srcDC, dx, dy, dw, dh, sx, sy, sw, sh, alpha := 1.0) {
+    static blend := 0
+    if !blend {
+        blend := Buffer(4, 0)
+        NumPut("UChar", 0, "UChar", 0, "UChar", 255, "UChar", 1, blend)
+    }
+    NumPut("UChar", Round(255 * Min(1, Max(0, alpha))), blend, 2)
+    DllCall("gdi32\SetStretchBltMode", "Ptr", dstDC, "Int", 4)
+    ok := DllCall("msimg32\AlphaBlend", "Ptr", dstDC, "Int", Round(dx), "Int", Round(dy), "Int", Round(dw), "Int", Round(dh),
+        "Ptr", srcDC, "Int", Round(sx), "Int", Round(sy), "Int", Round(sw), "Int", Round(sh), "UInt", NumGet(blend, "UInt"), "Int")
+    DllCall("gdi32\SetStretchBltMode", "Ptr", dstDC, "Int", 1)
+    if !ok
+        throw OSError()
 }
 
 LoadDockIcons(apps, targetPx := 0) {
@@ -2470,6 +2634,7 @@ DisposeDockIcons(icons, *) {
                 if IsObject(img) {
                     try Gp("DisposeImage", "Ptr", img.shadow)
                     Gp("DisposeImage", "Ptr", img.icon)
+                    try DisposeDeviceBitmap(img.iconDib), DisposeDeviceBitmap(img.shadowDib)
                     img.shadow := img.icon := img.Ptr := 0
                 } else
                     Gp("DisposeImage", "Ptr", img)
@@ -4011,15 +4176,52 @@ BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
 }
 
 ; Draws the captured backdrop inside `path`, following the fade the panel itself uses.
-PaintBackdropImage(g, store, path, x, y, w, h, alpha := 1.0) {
+; `origin` is the position of the image's top-left pixel in the caller's space; a backdrop
+; drawn without it is aligned with the bounds.
+PaintBackdropImage(g, store, path, x, y, w, h, alpha := 1.0, origin := 0) {
     if !IsObject(store) || !store.image
         return false
     state := 0
     Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
+    m := 0
     try {
-        Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 1)
-        GlassImage(g, store.image, x, y, w, h, alpha, true)
+        ; Resampling the image into bounds that differ from it by a fraction of a pixel
+        ; costs several times a plain copy, and a world transform takes the draw off its
+        ; fast path as well. The backdrop is blurred, so where the image covers the bounds
+        ; its pixels are drawn where they were sampled, clipped by the same path.
+        Gp("CreateMatrix", "Ptr*", &m)
+        Gp("GetWorldTransform", "Ptr", g, "Ptr", m)
+        e := Buffer(24, 0)
+        Gp("GetMatrixElements", "Ptr", m, "Ptr", e)
+        m11 := NumGet(e, 0, "Float"), m12 := NumGet(e, 4, "Float"), m21 := NumGet(e, 8, "Float")
+        m22 := NumGet(e, 12, "Float"), dx := NumGet(e, 16, "Float"), dy := NumGet(e, 20, "Float")
+        ax := m11 * x + m21 * y + dx, ay := m12 * x + m22 * y + dy
+        bx := m11 * (x + w) + m21 * (y + h) + dx, by := m12 * (x + w) + m22 * (y + h) + dy
+        cx := m11 * (x + w) + m21 * y + dx, cy := m12 * (x + w) + m22 * y + dy
+        ex := m11 * x + m21 * (y + h) + dx, ey := m12 * x + m22 * (y + h) + dy
+        left := Min(ax, bx, cx, ex), top := Min(ay, by, cy, ey)
+        right := Max(ax, bx, cx, ex), bottom := Max(ay, by, cy, ey)
+        imgW := imgH := 0
+        Gp("GetImageWidth", "Ptr", store.image, "UInt*", &imgW)
+        Gp("GetImageHeight", "Ptr", store.image, "UInt*", &imgH)
+        ox := IsObject(origin) ? m11 * origin.x + m21 * origin.y + dx : Floor(left)
+        oy := IsObject(origin) ? m12 * origin.x + m22 * origin.y + dy : Floor(top)
+        if ox <= left && oy <= top && ox + imgW >= right && oy + imgH >= bottom {
+            Gp("ResetWorldTransform", "Ptr", g)
+            clone := 0
+            Gp("ClonePath", "Ptr", path, "Ptr*", &clone)
+            try {
+                Gp("TransformPath", "Ptr", clone, "Ptr", m)
+                Gp("SetClipPath", "Ptr", g, "Ptr", clone, "Int", 1)
+            } finally Gp("DeletePath", "Ptr", clone)
+            GlassImage(g, store.image, ox, oy, imgW, imgH, alpha, true)
+        } else {
+            Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 1)
+            GlassImage(g, store.image, x, y, w, h, alpha, true)
+        }
     } finally {
+        if m
+            Gp("DeleteMatrix", "Ptr", m)
         Gp("RestoreGraphics", "Ptr", g, "UInt", state)
     }
     return true
@@ -4027,9 +4229,9 @@ PaintBackdropImage(g, store, path, x, y, w, h, alpha := 1.0) {
 
 ; One entry point for every glass panel: the blurred backdrop when the app is live, the neutral
 ; placeholder in previews and headless runs.
-PaintPanelBackdrop(g, frame, path, x, y, w, h, alpha := 1.0) {
+PaintPanelBackdrop(g, frame, path, x, y, w, h, alpha := 1.0, origin := 0) {
     store := frame.HasOwnProp("backdrop") ? frame.backdrop : 0
-    if IsObject(store) && store.captured && PaintBackdropImage(g, store, path, x, y, w, h, alpha)
+    if IsObject(store) && store.captured && PaintBackdropImage(g, store, path, x, y, w, h, alpha, origin)
         return true
     PaintGlassPath(g, path, x, y, w, h, BackdropTint(BackdropPlaceholderTop(), alpha), 0, 0,
         BackdropTint(BackdropPlaceholderBot(), alpha))
@@ -4641,7 +4843,7 @@ PaintDockGlass(frame, g) {
         ; The blurred backdrop replaces the opaque backing: the shell still separates from the
         ; desktop, but what is behind it is blurred instead of hidden.
         PaintPanelBackdrop(g, frame, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0),
-            bounds.w, bounds.h + extra, opacity)
+            bounds.w, bounds.h + extra, opacity, frame.HasOwnProp("backdropOrigin") ? frame.backdropOrigin : 0)
         PaintGlassPath(g, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0), bounds.w, bounds.h + extra,
             BackdropTint(Fade((topA << 24) | 0x242A35), 0.61 * GlassTintGain()), 0x5A000000, 1,
             BackdropTint(Fade((botA << 24) | 0x0D111A), 0.79 * GlassTintGain()))
@@ -4724,16 +4926,30 @@ PaintDockGlass(frame, g) {
         iconAlpha := opacity * (active ? 1.0 : running ? 0.92 + 0.06 * ib.wave : 0.86)
         if frame.icons && frame.icons.Length >= idx && frame.icons[idx] {
             tile := frame.icons[idx]
+            ; While the magnification is moving the icons are drawn with GDI; the frame where
+            ; it comes to rest is still drawn through GDI+ at full quality.
+            blit := IsObject(tile) && frame.HasOwnProp("blitDC") && frame.blitDC
             if IsObject(tile) {
                 span := iconSize * (1 + 2 * tile.pad / tile.size) * (1 + 0.05 * f)
                 ; Keep the contact shadow close to the flatter end of the shelf.
                 shadowY := item.cy + S(2) + f * S(8) + ib.floatPx * frame.scale
                 if edge = "top"
                     shadowY := Min(shadowY, cap.h + item.rimBulge - iconSize / 2 - S(4))
-                GlassImage(g, tile.shadow, item.cx - span / 2, shadowY - span / 2,
-                    span, span, opacity * (0.55 + 0.35 * f + ib.shadowGain), true)
+                shadowAlpha := opacity * (0.55 + 0.35 * f + ib.shadowGain)
+                if blit {
+                    ; GDI+ queues the shell it has drawn so far; GDI has to see it first.
+                    Gp("Flush", "Ptr", g, "Int", 1)
+                    AlphaBlitPixels(frame.blitDC, tile.shadowDib.dc, item.cx - span / 2, shadowY - span / 2,
+                        span, span, 0, 0, tile.shadowDib.w, tile.shadowDib.h, shadowAlpha)
+                } else
+                    GlassImage(g, tile.shadow, item.cx - span / 2, shadowY - span / 2, span, span, shadowAlpha, true)
             }
-            GlassImage(g, tile, bx, by, iconSize, iconSize, iconAlpha)
+            if blit {
+                padPx := iconSize * tile.pad / tile.size
+                AlphaBlitPixels(frame.blitDC, tile.iconDib.dc, bx - padPx, by - padPx, iconSize + 2 * padPx,
+                    iconSize + 2 * padPx, 0, 0, tile.iconDib.w, tile.iconDib.h, iconAlpha)
+            } else
+                GlassImage(g, tile, bx, by, iconSize, iconSize, iconAlpha)
         } else
             GlassText(g, app.badge, bx, by, iconSize, iconSize, S(14), 1,
                 Argb(Round(iconAlpha * 0xCC), "FFFFFF"), 1)
@@ -4911,6 +5127,7 @@ class AIDock {
         ; A frame paints without the message lock, so anything a handler releases during a paint is
         ; queued here and freed once the frame has finished with it.
         this.frameLocked := false
+        this.frameRunning := false
         this.deferredSurfaces := []
         this.deferredBitmaps := []
         this.deferredIcons := []
@@ -6277,13 +6494,17 @@ class AIDock {
             return
         }
         disp := this.popDisplay
+        p0 := FrameLogOn() ? QpcMs() : 0
         this.UpdateQuotaDeckState(disp, now, mx, my)
+        ProfEnd("popDeckState", p0)
         animRect := ComputePopoverAnimatedRect(disp.edge, disp.fullRect, disp.scale, this.popT)
         routeLive := disp.HasOwnProp("routeUi") && disp.routeUi
         this.SetPopoverClickThrough(!this.UpdateRouteButtonState(disp, now, mx, my, animRect))
         alphaByte := Round(255 * Min(1.0, Max(0.0, this.popT * 1.4)))
         depth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
+        p0 := FrameLogOn() ? QpcMs() : 0
         deckSig := this.QuotaDeckSignature(disp.deck)
+        ProfEnd("popDeckSig", p0)
         route := SettingsCodexRoute(this.settings)
         cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h "|" depth
             . "|" this.settings.showPaceTicks "|" route
@@ -6312,7 +6533,9 @@ class AIDock {
                 frame.contextDetail := disp.contextDetail
             if disp.HasOwnProp("memoryDetail")
                 frame.memoryDetail := disp.memoryDetail
+            p0 := FrameLogOn() ? QpcMs() : 0
             this.popCache.RenderToSelf(disp.fullRect.w, disp.fullRect.h, PaintQuotaPopoverStatic.Bind(frame))
+            ProfEnd("popStatic", p0)
             this.popCacheBmp := this.popCache.image
             this.popCacheKey := cacheKey
         }
@@ -6351,16 +6574,21 @@ class AIDock {
                 deckOverlay := PaintGlassPopoverOverlay.Bind(deckFrame)
             }
             radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
+            p0 := FrameLogOn() ? QpcMs() : 0
             this.popSurface.PresentUnfolding(this.popCache, animRect, disp.fullRect, disp.scale, this.popT,
                 radius, 0xFA17191F, 0xFC101217, 0x36FFFFFF, 1.5, this.popGui.Hwnd, alphaByte / 255.0, depth, deckOverlay)
+            ProfEnd("popPresent", p0)
             if disp.deck
                 this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig, this.popGlintBucket := glintBucket
             if routeLive
                 this.lastRoutePaintAt := now
         } else if shapeKey = this.popShapeKey && this.popSurface.lastBmp
             return this.MovePopover(animRect, alphaByte, key)
-        else
+        else {
+            p0 := FrameLogOn() ? QpcMs() : 0
             this.popSurface.PresentBitmap(this.popCacheBmp, animRect, this.popGui.Hwnd, alphaByte / 255.0, !!this.popMotion)
+            ProfEnd("popPresent", p0)
+        }
         if !this.popVisible {
             this.popGui.Show("NA x" animRect.x " y" animRect.y " w" animRect.w " h" animRect.h)
             this.popVisible := true
@@ -6441,8 +6669,8 @@ class AIDock {
                 return
         }
         seq += 1
-        buf.Push(Format("{},{},{},{},{},{},{},{}", Round(stateMs, 2), Round(paintMs, 2), Round(totalMs, 2),
-            flags, seq, Round(QpcMs(), 3), slowName, Round(slowMs, 2)))
+        buf.Push(Format("{},{},{},{},{},{},{},{}{}", Round(stateMs, 2), Round(paintMs, 2), Round(totalMs, 2),
+            flags, seq, Round(QpcMs(), 3), slowName, Round(slowMs, 2), FrameLogOn() ? "," FrameProfileText() : ""))
         if buf.Length >= 90 {
             text := ""
             for line in buf
@@ -6453,13 +6681,36 @@ class AIDock {
     }
 
     Tick() {
+        ; While anything animates, frames run back to back in this thread. A timer wake-up
+        ; carries up to 25 ms of jitter, which reads as a stutter even when frames are cheap.
+        if this.frameRunning
+            return
+        this.frameRunning := true
+        try {
+            Loop {
+                this.RunFrame()
+                if !this.requestedFast
+                    break
+            }
+        } finally {
+            this.frameRunning := false
+            ; Nothing animates (or the frame failed): a timer brings the loop back.
+            SetTimer(this.frameTimer, Max(1, Round(FRAME_TARGET_MS)))
+        }
+    }
+
+    RunFrame() {
         frameT0 := QpcMs()
         slowMs := 0.0, slowName := ""
         Critical()
-        ; The loop owns its own timer, so a frame can never be re-entered by the next tick.
         SetTimer(this.frameTimer, 0)
         CoordMode("Mouse", "Screen")
-        MouseGetPos(&mx, &my)
+        if this.HasOwnProp("probePointer") {
+            probe := this.probePointer
+            pt := probe is Func ? probe.Call() : probe
+            mx := pt.x, my := pt.y
+        } else
+            MouseGetPos(&mx, &my)
         now := NowMs()
         settingsAnim := !!(this.settingsWin && this.settingsWin.animMotion)
         if !settingsAnim && !this.dragging && (this.displayDirty || !this.lastDisplayCheck || now - this.lastDisplayCheck >= 500) {
@@ -6633,15 +6884,20 @@ class AIDock {
         }
         this.frameLocked := true
         try {
+            p0 := FrameLogOn() ? QpcMs() : 0
             islandHover := this.UpdateIsland(now, mx, my, settingsAnim)
             memHover := this.UpdateMemoryIsland(now, mx, my, settingsAnim)
+            ProfEnd("islands", p0)
             hover := islandHover ? -2 : memHover ? -3 : this.dragging ? -1
                 : canMag ? HitTestMagLayout(this.magLayout, mx - this.fullRect.x, my - this.fullRect.y)
                 : this.HitTest(mx - this.winRect.x, my - this.winRect.y)
             if overPopover && this.popDisplay
                 hover := this.popDisplay.hover
-            if !this.contextMenuOpen
+            if !this.contextMenuOpen {
+                p0 := FrameLogOn() ? QpcMs() : 0
                 this.UpdateQuotaPopover(hover, now, mx, my, settingsAnim)
+                ProfEnd("popover", p0)
+            }
             yieldActive := this.settingsWin && this.settingsWin.visible && !this.settingsWin.closing
                 ? this.settingsWin.UpdateYield(now) : false
             settled := this.dockState.expanded && this.expandT >= 0.99 && !this.expandMotion && !this.dragging && !this.snapMotion
@@ -6649,7 +6905,9 @@ class AIDock {
             this.iconBreathFade := canBreatheIcons ? Min(1.0, this.iconBreathFade + breathDt / 260.0) : 0.0
             pointerMoved := !this.HasOwnProp("lastFrameMouseX") || mx != this.lastFrameMouseX || my != this.lastFrameMouseY
             this.lastFrameMouseX := mx, this.lastFrameMouseY := my
+            p0 := FrameLogOn() ? QpcMs() : 0
             this.RenderFrame(hover, now, mx, my, settingsAnim)
+            ProfEnd("dockPaint", p0)
         } finally {
             this.frameLocked := false
             this.FlushDeferredDisposes()
@@ -6664,15 +6922,16 @@ class AIDock {
         fast := yieldActive || moving || this.magSpringStepped || (inside && pointerMoved) || settingsFx
             || (!this.dockState.expanded && (this.breath.energy > 0.06 || this.breath.nudgeActive))
         this.requestedFast := fast
-        this.ScheduleFrame()
+        if fast
+            this.WaitFrameSlot()
         this.LogFrame(frameState, framePaint, QpcMs() - frameT0,
             (moving ? "M" : "") (this.popVisible ? "P" : "") (this.HasOwnProp("mag") && this.mag.active ? "G" : "")
             (this.islandRect ? "I" : "") (this.memIslandRect ? "m" : ""),
             slowName, slowMs)
-        ; Settings that arrived while the frame was painting are applied after the next slot is
-        ; already armed, so a failure in here cannot stall the animation. No canvas is in use now.
-        ; The drain is atomic: an interruption between the two applies could otherwise let a newer
-        ; commit run after the preview was dequeued and then be overwritten by the stale replay.
+        ; Settings that arrived while the frame was painting are applied once no canvas is in
+        ; use. The drain is atomic: an interruption between the two applies could otherwise let a
+        ; newer commit run after the preview was dequeued and then be overwritten by the stale
+        ; replay.
         Critical()
         try {
             if this.HasOwnProp("livePending") && this.livePending {
@@ -6691,23 +6950,19 @@ class AIDock {
         Sleep(-1)
     }
 
-    ScheduleFrame() {
-        ; One accumulated deadline. A frame that finishes inside its slot keeps the cadence; a frame
-        ; that overran it must not wait for the next slot, or a paint that is only slightly too slow
-        ; would halve the frame rate.
+    WaitFrameSlot() {
+        ; One accumulated deadline. A frame that finishes inside its slot keeps the cadence; a
+        ; frame that overran it starts the next one at once instead of waiting for a later slot,
+        ; or a paint that is only slightly too slow would halve the frame rate.
         now := QpcMs()
         this.SetHiResTimer(true)
         next := this.HasOwnProp("nextFrameAt") ? this.nextFrameAt : now
         target := next + FRAME_TARGET_MS
-        ; Never chase a backlog: re-arming one millisecond later turns a single slow frame into a
-        ; back-to-back run that starves the message loop. A slow frame costs one slot, not many.
-        if target <= now
-            target := now + FRAME_TARGET_MS
+        if target < now
+            target := now
         this.nextFrameAt := target
-        ; SetTimer rounds a period up to a multiple of 10 or 15.6 ms, so a 16.667 ms cadence lands on
-        ; alternating 15.6 and 31.2 ms frames. timeBeginPeriod does not change SetTimer, but it does
-        ; make DllCall("Sleep") accurate to about a millisecond, so the frame waits on the clock itself
-        ; in small chunks and the timer only restarts the loop if that wait is ever skipped.
+        ; timeBeginPeriod makes DllCall("Sleep") accurate to about a millisecond, so the frame
+        ; waits on the clock itself in small chunks.
         remaining := target - QpcMs()
         while remaining > 1.5 {
             DllCall("Sleep", "UInt", Min(5, Max(1, Floor(remaining) - 1)))
@@ -6718,7 +6973,6 @@ class AIDock {
         }
         if remaining > 0.2
             DllCall("Sleep", "UInt", 1)
-        SetTimer(this.frameTimer, Max(1, Round(target - QpcMs())))
     }
 
     ; A paint runs without the message lock, so a handler can reach a release while a frame is
@@ -6817,12 +7071,14 @@ class AIDock {
 
     ; The screen rect the capsule actually covers: the resting rect, widened by the magnification
     ; bulge when the layout is magnified.
-    CapsuleScreenRect(full, layout := 0) {
-        if !IsObject(layout) || !layout.HasOwnProp("capsule")
-            return full
-        cap := layout.capsule
-        return {x: full.x + cap.x, y: full.y + cap.y, w: cap.w, h: cap.h}
+    ; The backdrop is sampled over the whole canvas so the magnified capsule never needs the
+    ; image resampled: its pixels stay where they were sampled.
+    DockBackdropRect() {
+        full := this.fullRect, canvas := this.magCanvas
+        return {x: full.x - canvas.capX, y: full.y - canvas.capY, w: canvas.w, h: canvas.h}
     }
+
+    DockBackdropOrigin() => {x: -this.magCanvas.capX, y: -this.magCanvas.capY}
 
     BreathTimeKey(settled, magnified, indActive, now, settingsAnim) {
         prev := this.HasOwnProp("idleGlowKey") ? this.idleGlowKey : ""
@@ -6884,7 +7140,9 @@ class AIDock {
                 if trailKey = this.lastFrame && trailCanvas.x = this.drawnX && trailCanvas.y = this.drawnY
                     && trailCanvas.w = this.drawnW && trailCanvas.h = this.drawnH && this.drawnAlpha = 255
                     return
+                p0 := FrameLogOn() ? QpcMs() : 0
                 this.dockSurface.PresentPainted(trailCanvas, PaintCollapsedPillTrail.Bind(trailFrame), this.gui.Hwnd, 1.0)
+                ProfEnd("pillPresent", p0)
                 this.lastFrame := trailKey
                 this.drawnX := trailCanvas.x, this.drawnY := trailCanvas.y
                 this.drawnW := trailCanvas.w, this.drawnH := trailCanvas.h
@@ -6901,8 +7159,7 @@ class AIDock {
             breathActive := settled && this.HasRunningWindow() && this.iconBreathFade > 0.001
             magnified := this.CanMagnify() && this.mag.active
             indActive := this.HasOwnProp("indicators") && this.indicators && this.indicators.active
-            if BackdropRefresh(dockBackdrop, this.CapsuleScreenRect(full,
-                magnified && this.HasOwnProp("magLayout") ? this.magLayout : 0), now)
+            if BackdropRefresh(dockBackdrop, this.DockBackdropRect(), now)
                 this.dockCacheKey := "", this.lastFrame := ""
             if magnified || breathActive || indActive {
                 canvas := magnified ? this.magCanvas : full
@@ -6918,9 +7175,10 @@ class AIDock {
                     timeKey := this.BreathTimeKey(settled, magnified, indActive, now, settingsAnim)
                     key .= "|" this.iconBreathFade
                 }
+                ; Nothing in a settled magnified dock depends on the pointer or the clock
+                ; unless the icons breathe, so a resting pointer must not repaint it.
                 if magnified || breathActive
-                    key := DockLiveFrameKey(key, now, timeKey, settled && pointerInside && !indActive,
-                        hasPointer ? mx : 0, hasPointer ? my : 0)
+                    key := DockLiveFrameKey(key, now, breathActive ? timeKey : "rest", false, 0, 0)
                 if magnified {
                     for zoom in this.mag.scales
                         key .= "|" Round(zoom * 1000)
@@ -6951,7 +7209,11 @@ class AIDock {
                 frame.surfaceDepth := depth
                 frame.indicators := this.HasOwnProp("indicators") ? this.indicators : 0
                 frame.backdrop := dockBackdrop
+                frame.backdropOrigin := this.DockBackdropOrigin()
+                frame.blitDC := magnified && this.magSpringStepped ? this.dockSurface.dc : 0
+                p0 := FrameLogOn() ? QpcMs() : 0
                 this.dockSurface.PresentPainted(canvas, this.magPainter, this.gui.Hwnd, alphaByte / 255.0)
+                ProfEnd("magPaint", p0)
                 this.lastFrame := key
                 this.drawnX := canvas.x, this.drawnY := canvas.y
                 this.drawnW := canvas.w, this.drawnH := canvas.h, this.drawnAlpha := alphaByte
@@ -6961,11 +7223,14 @@ class AIDock {
                 this.ReleaseDockCache()
                 frame := {edge: this.edge, rect: full, full: full, apps: this.apps, icons: this.icons, iconsBaked: true,
                     windows: this.windows, scale: this.scale, quotas: this.quotas, backdrop: dockBackdrop,
+                    backdropOrigin: this.DockBackdropOrigin(),
                     glassOpacity: this.settings.glassOpacity, showPaceTicks: this.settings.showPaceTicks,
                     surfaceDepth: depth, indicators: this.HasOwnProp("indicators") ? this.indicators : 0,
                     expandT: 1.0, sticky: sticky, active: active, selection: this.selection,
                     highlight: this.highlightPos, hover: hover, snapHint: hint, dragging: this.dragging}
+                p0 := FrameLogOn() ? QpcMs() : 0
                 this.dockCacheBmp := RenderToCachedBitmap(full.w, full.h, PaintDockGlass.Bind(frame))
+                ProfEnd("dockStatic", p0)
                 this.dockCacheKey := contentKey
             }
         }

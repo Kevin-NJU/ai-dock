@@ -499,7 +499,7 @@ PaintSettingsGlass(frame, g) {
     ; hidden, and the tint keeps the text readable.
     panelPath := CreateRoundedRectPath(1, 1, 618, 474, 24)
     try {
-        PaintPanelBackdrop(g, frame, panelPath, 1, 1, 618, 474)
+        PaintPanelBackdrop(g, frame, panelPath, 1, 1, 618, 474, 1.0, {x: 0, y: 0})
         PaintGlassPath(g, panelPath, 1, 1, 618, 474, ScaleArgbAlpha(0xF0272D38, op * 0.6), 0x54DDEFFF, 0.9,
             ScaleArgbAlpha(0xF60E141D, op * 0.6))
     } finally Gp("DeletePath", "Ptr", panelPath)

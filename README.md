@@ -75,7 +75,7 @@ npm test
 
 `npm test`依次运行Memory Hub、`agent-bridge`、Codex路由和两个采集器的自测。`--selftest`优先读取本机`data\apps.ini`，缺少时回退到`config\apps.example.ini`；套件按示例的7个应用及其顺序断言，本机增删或重排应用会让它失败，此时把`data\apps.ini`临时改名再跑。
 
-无头基准：`--selftest --bench`输出临时探针，`--bench-dock <报告文件>`写入帧耗时报告后退出，两者都不碰桌面。`native\quota-glass.dll`由`native\build.cmd`从`quota-glass.cpp`重建，需要Visual Studio 2022 BuildTools。
+无头基准：`--selftest --bench`输出临时探针，`--bench-dock <报告文件>`写入帧耗时报告后退出，两者都不碰桌面。`--bench-interaction <帧日志>`把Dock的全部窗口停在屏幕外，按脚本走一遍展开、放大、弹窗和设置页，逐帧写入耗时，`.steps`附步骤时间线；`--bench-backdrop <报告文件>`核对背景图绘制与原裁剪画法逐像素一致并比较耗时。`native\quota-glass.dll`由`native\build.cmd`从`quota-glass.cpp`重建，需要Visual Studio 2022 BuildTools。
 
 ## 隐私
 

@@ -180,3 +180,339 @@ BenchTemp() {
     Gp("DeleteGraphics", "Ptr", g)
     Gp("DisposeImage", "Ptr", bmp)
 }
+
+; Drives the real frame loop through a scripted pointer path with every window parked
+; off-screen. The dock writes its own frame log to `outFile`; the step timeline (and the
+; cost of each settings click) goes to `outFile` + ".steps".
+BenchInteraction(outFile) {
+    global bench
+    if FileExist(outFile)
+        FileDelete(outFile)
+    stepsPath := outFile ".steps"
+    if FileExist(stepsPath)
+        FileDelete(stepsPath)
+    orig := AIDock.Prototype.ApplySettings
+    AIDock.Prototype.DefineProp("ApplySettings", {Call: BenchApplyOffscreen.Bind(orig)})
+    try {
+        EnvSet("AIDOCK_FRAME_LOG", outFile)
+        dock := AIDock(LoadApps(A_ScriptDir "\data\apps.ini"))
+    } finally {
+        AIDock.Prototype.DefineProp("ApplySettings", {Call: orig})
+    }
+    SetTimer(dock.frameTimer, 0)
+    for name in ["SyncDisplayMetrics", "RefreshQuota", "UpdateFocusedTelemetry", "EnsureMemoryHubServer"]
+        dock.DefineProp(name, {Call: BenchNoop})
+    if dock.edge != "top"
+        throw Error("the interaction bench expects the top edge, found " dock.edge)
+    dock.probePointer := {x: 0, y: 0}
+    full := dock.fullRect
+    items := dock.magLayout.items
+    strip := DockEdgeStrip(dock.edge, dock.wa, dock.DockRect(false), dock.S(4))
+    stripAt := {x: strip.x + strip.w / 2, y: strip.y + strip.h / 2}
+    far := {x: full.x - 1500, y: full.y + full.h + 900}
+    first := BenchItemAt(full, items, 1), last := BenchItemAt(full, items, items.Length)
+    agy := BenchItemAt(full, items, 4), codex := BenchItemAt(full, items, 2), qoder := BenchItemAt(full, items, 6)
+    win := dock.settingsWin ? dock.settingsWin : SettingsWindow(dock, ObjBindMethod(dock, "OnSettingsChanged"))
+    dock.settingsWin := win
+    bench := {dock: dock, win: win, stepsPath: stepsPath, step: 0, stepEnd: 0, done: false}
+    bench.steps := [
+        {name: "idle-collapsed", ms: 600, fixed: far},
+        {name: "enter", ms: 120, from: far, to: stripAt},
+        {name: "expand", ms: 1000, fixed: stripAt},
+        {name: "lift", ms: 150, from: stripAt, to: first},
+        {name: "sweep", ms: 700, from: first, to: last},
+        {name: "dwell-antigravity", ms: 1800, fixed: agy},
+        {name: "fast-sweep-back", ms: 100, from: agy, to: codex},
+        {name: "dwell-codex", ms: 1500, fixed: codex},
+        {name: "hop", ms: 60, from: codex, to: qoder},
+        {name: "dwell-qoder", ms: 1500, fixed: qoder},
+        {name: "leave", ms: 200, from: qoder, to: far},
+        {name: "collapse", ms: 2000, fixed: far},
+        {name: "settings-open", ms: 900, call: BenchOpenSettings.Bind(win)},
+        {name: "tab-behavior", ms: 600, call: BenchSettingsTab.Bind(win, "tab.Behavior")},
+        {name: "tab-telemetry", ms: 600, call: BenchSettingsTab.Bind(win, "tab.Telemetry")},
+        {name: "tab-apps", ms: 600, call: BenchSettingsTab.Bind(win, "tab.Apps")},
+        {name: "tab-appearance", ms: 600, call: BenchSettingsTab.Bind(win, "tab.Appearance")},
+        {name: "settings-hover", ms: 900, call: BenchSettingsHover.Bind(win)},
+        {name: "settings-drag", ms: 700, call: BenchSettingsDrag.Bind(win)},
+        {name: "settings-close", ms: 800, call: BenchHideSettings.Bind(win)},
+        {name: "end", ms: 600, fixed: far}
+    ]
+    driver := BenchDriver(bench)
+    bench.driver := driver
+    ; The driver runs inside the frame loop: a timer of its own would compete with the frame
+    ; timer and show up as stalls that the live dock does not have.
+    dock.probePointer := ObjBindMethod(driver, "Drive")
+    ; The constructor leaves its thread critical, which would keep every timer from firing.
+    Critical("Off")
+    SetTimer(dock.frameTimer, 1)
+    while !bench.done
+        Sleep(100)
+    ; The frame log flushes in batches, so marked filler rows push the last real frames out.
+    Loop 90
+        dock.LogFrame(0, 0, 0, "END", "", 0)
+    FileAppend(Round(QpcMs(), 3) ",step,end`n", stepsPath)
+}
+
+BenchNoop(*) {
+    return 0
+}
+
+; The reference draw clips the image with the panel path, which is what the optimised
+; PaintBackdropImage has to reproduce pixel for pixel.
+BenchReferenceBackdrop(store, path, x, y, w, h, alpha, g) {
+    state := 0
+    Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
+    try {
+        Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 1)
+        GlassImage(g, store.image, x, y, w, h, alpha, true)
+    } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
+}
+
+BenchPaintNew(store, path, x, y, w, h, alpha, transform, g) {
+    BenchApplyTransform(g, transform)
+    PaintBackdropImage(g, store, path, x, y, w, h, alpha)
+}
+
+BenchPaintOld(store, path, x, y, w, h, alpha, transform, g) {
+    BenchApplyTransform(g, transform)
+    BenchReferenceBackdrop(store, path, x, y, w, h, alpha, g)
+}
+
+BenchApplyTransform(g, transform) {
+    if transform = "scale"
+        Gp("ScaleWorldTransform", "Ptr", g, "Float", 1.5, "Float", 1.5, "Int", 0)
+    else if transform = "shift"
+        Gp("TranslateWorldTransform", "Ptr", g, "Float", 37.25, "Float", 19.5, "Int", 0)
+}
+
+BenchSurfaceBytes(surface, w, h) {
+    rect := Buffer(16, 0), data := Buffer(32 + A_PtrSize, 0)
+    NumPut("UInt", 0, "Int", 0, "Int", w, "Int", h, rect)
+    Gp("BitmapLockBits", "Ptr", surface.image, "Ptr", rect, "UInt", 1, "Int", 0x000E200B, "Ptr", data)
+    try {
+        buf := Buffer(h * w * 4)
+        Loop h
+            DllCall("kernel32\RtlMoveMemory", "Ptr", buf.Ptr + (A_Index - 1) * w * 4,
+                "Ptr", NumGet(data, 16, "Ptr") + (A_Index - 1) * NumGet(data, 8, "Int"), "UPtr", w * 4)
+        return buf
+    } finally Gp("BitmapUnlockBits", "Ptr", surface.image, "Ptr", data)
+}
+
+BenchBackdropEquivalence(outFile) {
+    StartDockGdi()
+    SW := 1300, SH := 760
+    src := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
+    info := Buffer(40, 0)
+    NumPut("UInt", 40, "Int", SW, "Int", -SH, "UShort", 1, "UShort", 32, info)
+    bits := 0
+    dib := DllCall("gdi32\CreateDIBSection", "Ptr", src, "Ptr", info, "UInt", 0, "Ptr*", &bits, "Ptr", 0, "UInt", 0, "Ptr")
+    DllCall("gdi32\SelectObject", "Ptr", src, "Ptr", dib, "Ptr")
+    Loop SH {
+        yy := A_Index
+        Loop SW {
+            xx := A_Index
+            NumPut("UInt", 0xFF000000 | ((xx * 255 // SW) << 16) | ((yy * 255 // SH) << 8), bits, ((yy - 1) * SW + (xx - 1)) * 4)
+        }
+    }
+    DllCall("gdi32\GdiFlush")
+    report := ""
+    cases := [
+        {name: "dock canvas", transform: "shift", alpha: 1.0, storeW: 1276, storeH: 328, x: 0.75, y: 0.75, w: 1274.5, h: 326.5},
+        {name: "popover", transform: "none", alpha: 1.0, storeW: 880, storeH: 680, x: 0.75, y: 0.75, w: 878.5, h: 678.5},
+        {name: "popover faded", transform: "none", alpha: 0.85, storeW: 880, storeH: 680, x: 0.75, y: 0.75, w: 878.5, h: 678.5},
+        {name: "settings scaled world", transform: "scale", alpha: 1.0, storeW: 930, storeH: 714, x: 1, y: 1, w: 618, h: 474},
+        {name: "resampled", transform: "shift", alpha: 0.85, storeW: 880, storeH: 680, x: 0.75, y: 0.75, w: 902.5, h: 702.5}
+    ]
+    for c in cases {
+        store := NewBackdrop()
+        if !BackdropCapture(store, {x: 0, y: 0, w: c.storeW, h: c.storeH}, src) {
+            report .= c.name ": capture failed`n"
+            continue
+        }
+        path := CreateRoundedRectPath(c.x, c.y, c.w, c.h, 13)
+        a := LayeredSurface(), b := LayeredSurface()
+        factor := c.transform = "scale" ? 1.5 : 1
+        fw := Ceil(c.w * factor) + 80, fh := Ceil(c.h * factor) + 80
+        try {
+            a.Ensure(fw, fh), b.Ensure(fw, fh)
+            ba := BenchPaintedBytes(a, fw, fh, BenchPaintNew, store, path, c)
+            bb := BenchPaintedBytes(b, fw, fh, BenchPaintOld, store, path, c)
+            diff := 0, worst := 0
+            Loop fw * fh * 4 {
+                d := Abs(NumGet(ba, A_Index - 1, "UChar") - NumGet(bb, A_Index - 1, "UChar"))
+                if d
+                    diff += 1
+                worst := Max(worst, d)
+            }
+            report .= c.name ": differing bytes=" diff ", largest channel difference=" worst "`n"
+            ta := tb := 0.0
+            Loop 40 {
+                ta += BenchTimedDraw(a, BenchPaintNew, store, path, c, A_Index > 5)
+                tb += BenchTimedDraw(b, BenchPaintOld, store, path, c, A_Index > 5)
+            }
+            report .= c.name ": new " Format("{:.3f}", ta / 35) " ms, clipped " Format("{:.3f}", tb / 35) " ms per draw`n"
+        } finally {
+            Gp("DeletePath", "Ptr", path)
+            a.Dispose(), b.Dispose()
+            FreeBackdrop(store)
+        }
+    }
+    DllCall("gdi32\DeleteObject", "Ptr", dib), DllCall("gdi32\DeleteDC", "Ptr", src)
+    FileAppend(report, outFile)
+    ExitApp(0)
+}
+
+BenchPaintedBytes(surface, fw, fh, painter, store, path, c) {
+    surface.RenderToSelf(fw, fh, painter.Bind(store, path, c.x, c.y, c.w, c.h, c.alpha, c.transform))
+    return BenchSurfaceBytes(surface, fw, fh)
+}
+
+BenchTimedDraw(surface, painter, store, path, c, timed) {
+    g := surface.graphics
+    Gp("ResetClip", "Ptr", g), Gp("ResetWorldTransform", "Ptr", g)
+    t0 := QpcMs()
+    painter.Call(store, path, c.x, c.y, c.w, c.h, c.alpha, c.transform, g)
+    Gp("Flush", "Ptr", g, "Int", 1)
+    return timed ? QpcMs() - t0 : 0.0
+}
+
+BenchItemAt(full, items, idx) {
+    return {x: full.x + items[idx].cx, y: full.y + items[idx].cy}
+}
+
+; The real apply runs first; the work area is then moved off-screen and the layout is
+; rebuilt on top of it, before the constructor shows the dock.
+BenchApplyOffscreen(orig, self, save := true, rebuild := false) {
+    result := orig.Call(self, save, rebuild)
+    wa := self.wa.Clone()
+    for name in ["l", "r", "sl", "sr"]
+        if wa.HasOwnProp(name)
+            wa.%name% -= 30000
+    self.wa := wa
+    self.fullRect := self.DockRect(true)
+    self.winRect := InterpolateDockRect(self.DockRect(false), self.fullRect, self.expandT)
+    self.baseCollapsedRect := self.winRect, self.presentedRect := self.winRect
+    self.ResetLayout()
+    return result
+}
+
+class BenchDriver {
+    point := {x: 0, y: 0}
+
+    __New(state) {
+        this.state := state
+    }
+
+    Drive() {
+        bench := this.state
+        now := QpcMs()
+        if bench.step = 0 || now >= bench.stepEnd {
+            if bench.step >= bench.steps.Length {
+                bench.done := true
+                return this.point
+            }
+            bench.step += 1
+            step := bench.steps[bench.step]
+            bench.stepEnd := now + step.ms
+            FileAppend(Round(now, 3) ",step," step.name "`n", bench.stepsPath)
+            if step.HasOwnProp("call") {
+                t0 := QpcMs()
+                step.call.Call()
+                FileAppend(Round(QpcMs(), 3) ",call," step.name "," Round(QpcMs() - t0, 2) "`n", bench.stepsPath)
+            }
+        }
+        step := bench.steps[bench.step]
+        if step.HasOwnProp("fixed") {
+            if step.fixed
+                this.point := step.fixed
+        } else if step.HasOwnProp("from") {
+            t := Min(1, Max(0, (now - (bench.stepEnd - step.ms)) / step.ms))
+            this.point := BenchLerp(step.from, step.to, t)
+        }
+        return this.point
+    }
+}
+
+BenchLerp(a, b, t) {
+    return {x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t}
+}
+
+; SettingsWindow.Show activates its window, which must never happen on the user's desktop.
+BenchOpenSettings(win) {
+    win.SetDockAnchor(true)
+    target := ComputeSettingsTargetRect(win.animEdge, win.animDockRect, win.owner.wa, win.scale, win.rect.w, win.rect.h)
+    r := win.rect
+    r.x := target.x, r.y := target.y, r.edge := target.edge
+    win.baseRect := target, win.userDragged := false, win.animT := 0
+    win.RefreshBackdrop()
+    win.PrepareSnapshot()
+    win.visible := true, win.closing := false, win.animFramePending := false
+    now := NowMs()
+    win.animMotion := {from: 0, to: 1, start: now}
+    win.PresentAnimFrame(now)
+    c := win.curRect
+    win.gui.Show("NA x" c.x " y" c.y " w" c.w " h" c.h)
+    win.owner.EnsureTopmost(true)
+    win.StartAnimTimer()
+}
+
+BenchHideSettings(win) {
+    win.Hide()
+}
+
+BenchSettingsPoint(win, c, click) {
+    x := Round((c.x + c.w / 2) * win.scale), y := Round((c.y + c.h / 2) * win.scale)
+    lParam := (y << 16) | (x & 0xFFFF)
+    win.Mouse(0, lParam, 0x200, win.gui.Hwnd)
+    if click {
+        win.Mouse(1, lParam, 0x201, win.gui.Hwnd)
+        win.Mouse(0, lParam, 0x202, win.gui.Hwnd)
+    }
+    return {x: win.curRect.x + x, y: win.curRect.y + y}
+}
+
+BenchSettingsTab(win, key) {
+    global bench
+    c := win.layout.controls.Get(key, 0)
+    if !c
+        throw Error("missing settings control " key)
+    bench.driver.point := BenchSettingsPoint(win, c, true)
+}
+
+BenchSettingsHover(win) {
+    global bench
+    for key, c in win.layout.controls {
+        if A_Index > 14
+            break
+        t0 := QpcMs()
+        bench.driver.point := BenchSettingsPoint(win, c, false)
+        FileAppend(Round(QpcMs(), 3) ",hover," key "," Round(QpcMs() - t0, 2) "`n", bench.stepsPath)
+        Sleep(45)
+    }
+}
+
+BenchSettingsDrag(win) {
+    global bench
+    slider := 0, sliderKey := ""
+    for key, c in win.layout.controls {
+        if c.kind = "slider" {
+            slider := c, sliderKey := key
+            break
+        }
+    }
+    if !slider
+        return
+    y := Round((slider.y + slider.h / 2) * win.scale)
+    x := Round(slider.x * win.scale) + 20
+    win.Mouse(1, (y << 16) | (x & 0xFFFF), 0x201, win.gui.Hwnd)
+    Loop 12 {
+        x += 14
+        t0 := QpcMs()
+        win.Mouse(0, (y << 16) | (x & 0xFFFF), 0x200, win.gui.Hwnd)
+        FileAppend(Round(QpcMs(), 3) ",slide," sliderKey "," Round(QpcMs() - t0, 2) "`n", bench.stepsPath)
+        bench.driver.point := {x: win.curRect.x + x, y: win.curRect.y + y}
+        Sleep(40)
+    }
+    win.Mouse(0, (y << 16) | (x & 0xFFFF), 0x202, win.gui.Hwnd)
+}
