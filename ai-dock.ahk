@@ -6431,7 +6431,30 @@ class AIDock {
         return false
     }
 
+    ; Opt-in frame timing log (AIDOCK_FRAME_LOG=<path>): state update, paint and total per frame,
+    ; flushed in batches so the logging itself cannot become the stutter it is measuring.
+    LogFrame(stateMs, paintMs, totalMs, flags, slowName, slowMs) {
+        static path := "", buf := [], seq := 0
+        if path = "" {
+            path := EnvGet("AIDOCK_FRAME_LOG")
+            if path = ""
+                return
+        }
+        seq += 1
+        buf.Push(Format("{},{},{},{},{},{},{},{}", Round(stateMs, 2), Round(paintMs, 2), Round(totalMs, 2),
+            flags, seq, A_TickCount, slowName, Round(slowMs, 2)))
+        if buf.Length >= 90 {
+            text := ""
+            for line in buf
+                text .= line "`n"
+            FileAppend(text, path)
+            buf.Length := 0
+        }
+    }
+
     Tick() {
+        frameT0 := QpcMs()
+        slowMs := 0.0, slowName := ""
         Critical()
         ; The loop owns its own timer, so a frame can never be re-entered by the next tick.
         SetTimer(this.frameTimer, 0)
@@ -6442,7 +6465,9 @@ class AIDock {
         if !settingsAnim && !this.dragging && (this.displayDirty || !this.lastDisplayCheck || now - this.lastDisplayCheck >= 500) {
             this.lastDisplayCheck := now
             this.displayDirty := false
-            this.SyncDisplayMetrics()
+            m0 := QpcMs(), this.SyncDisplayMetrics(), m1 := QpcMs()
+            if m1 - m0 > slowMs
+                slowMs := m1 - m0, slowName := "display"
         }
         if settingsAnim {
             this.settingsWin.StepAnim(now)
@@ -6454,12 +6479,18 @@ class AIDock {
         this.contextMenuOpen := !!(this.contextMenu && this.contextMenu.IsOpen())
         if !settingsAnim && (!this.lastTopmostCheck || now - this.lastTopmostCheck >= 400) {
             this.lastTopmostCheck := now
-            this.EnsureTopmost(false, now)
+            m0 := QpcMs(), this.EnsureTopmost(false, now), m1 := QpcMs()
+            if m1 - m0 > slowMs
+                slowMs := m1 - m0, slowName := "topmost"
         }
-        if !settingsAnim && this.HasOwnProp("quotaDeferred") && this.quotaDeferred
-            this.RefreshQuota()
+        if !settingsAnim && this.HasOwnProp("quotaDeferred") && this.quotaDeferred {
+            m0 := QpcMs(), this.RefreshQuota(), m1 := QpcMs()
+            if m1 - m0 > slowMs
+                slowMs := m1 - m0, slowName := "quotaSpawn"
+        }
         if !settingsAnim && !this.dragging && now - this.lastQuotaPoll >= 1000 {
             this.lastQuotaPoll := now
+            m0 := QpcMs()
             mtime := ""
             if FileExist(this.quotaPath)
                 try mtime := FileGetTime(this.quotaPath) "|" FileGetSize(this.quotaPath)
@@ -6467,23 +6498,34 @@ class AIDock {
                 this.quotas := this.LoadCurrentQuota(mtime)
                 this.popKey := "", this.popShapeKey := ""
             }
+            m1 := QpcMs()
+            if m1 - m0 > slowMs
+                slowMs := m1 - m0, slowName := "quotaPoll"
         }
         if !settingsAnim && now - this.lastMemPoll >= 1000 {
             this.lastMemPoll := now
+            m0 := QpcMs()
             mtime := ""
             try mtime := FileGetTime(this.memCachePath)
             if mtime != this.memCacheMtime {
                 this.memoryCache := this.LoadCurrentMemoryCache(mtime)
                 this.popKey := "", this.popShapeKey := ""
             }
+            m1 := QpcMs()
+            if m1 - m0 > slowMs
+                slowMs := m1 - m0, slowName := "memPoll"
         }
         if !settingsAnim && now - this.lastContextPoll >= 1000 {
             this.lastContextPoll := now
+            m0 := QpcMs()
             mtime := ""
             if FileExist(this.contextPath)
                 try mtime := FileGetTime(this.contextPath)
             if mtime != this.contextMtime
                 this.contexts := this.LoadCurrentContext(mtime)
+            m1 := QpcMs()
+            if m1 - m0 > slowMs
+                slowMs := m1 - m0, slowName := "ctxPoll"
         }
         collapsed := this.DockRect(false)
         canMag := this.UpdateMagnification(now, mx, my)
@@ -6516,13 +6558,6 @@ class AIDock {
         if this.dragging
             this.MoveDrag(mx, my, now)
         this.AdvanceAnimations(now)
-        this.RefreshWindows()
-        indDt := this.HasOwnProp("lastIndAt") && this.lastIndAt ? Max(1, now - this.lastIndAt) : 8.0
-        this.lastIndAt := now
-        activeForInd := this.targetApp ? this.targetApp : this.activeApp
-        indActive := this.HasOwnProp("indicators") && this.indicators
-            ? StepIndicatorState(this.indicators, activeForInd, this.windows, indDt, this.settings.jellyBounce) : false
-        this.UpdateFocusedTelemetry(now, settingsAnim)
         baseCollapsed := this.DockRect(false)
         ctx := this.focusedTelemetry ? this.contexts.Get(this.apps[this.activeTelemetryApp].name, this.emptyContext) : this.emptyContext
         distance := ComputeEdgeDistance(this.edge, this.wa, baseCollapsed, mx, my)
@@ -6541,13 +6576,6 @@ class AIDock {
         breathDt := this.lastBreathAt ? Max(0, Min(64, now - this.lastBreathAt)) : 16
         this.lastBreathAt := now
         if !this.dockState.expanded && !this.dragging && !this.snapMotion {
-            foreground := DllCall("GetForegroundWindow", "Ptr")
-            if now - this.lastBackdropSample >= 350 || foreground != this.lastBackdropHwnd {
-                this.lastBackdropSample := now, this.lastBackdropHwnd := foreground
-                sample := SampleBackdropLuma(this.baseCollapsedRect, this.edge, this.wa, this.scale)
-                if sample >= 0
-                    this.targetBackdropLuma := sample
-            }
             diff := this.targetBackdropLuma - this.backdropLuma
             this.backdropLuma += Abs(diff) < 0.004 ? diff : diff * (1 - Exp(-breathDt / 160.0))
         }
@@ -6572,7 +6600,37 @@ class AIDock {
         ; The state update above is the part that must not be interrupted. Everything below paints,
         ; and a paint can take a whole slot, so it runs unlocked and the surfaces it presents are
         ; protected by frameLocked instead of by the message lock.
+        frameState := QpcMs() - frameT0
         Critical("Off")
+        ; Window matching and the telemetry refresh both touch other processes: matching walks the
+        ; window list, and the refresh spawns the context collector. They run unlocked so a slow
+        ; window or a process launch cannot extend the state section that must not be interrupted.
+        m0 := QpcMs(), this.RefreshWindows(), m1 := QpcMs()
+        if m1 - m0 > slowMs
+            slowMs := m1 - m0, slowName := "windows"
+        indDt := this.HasOwnProp("lastIndAt") && this.lastIndAt ? Max(1, now - this.lastIndAt) : 8.0
+        this.lastIndAt := now
+        activeForInd := this.targetApp ? this.targetApp : this.activeApp
+        indActive := this.HasOwnProp("indicators") && this.indicators
+            ? StepIndicatorState(this.indicators, activeForInd, this.windows, indDt, this.settings.jellyBounce) : false
+        m0 := QpcMs(), this.UpdateFocusedTelemetry(now, settingsAnim), m1 := QpcMs()
+        if m1 - m0 > slowMs
+            slowMs := m1 - m0, slowName := "telemetry"
+        ; Sampling the desktop is a screen BitBlt that costs several milliseconds, so it runs
+        ; unlocked here instead of extending the state section that must not be interrupted.
+        if !this.dockState.expanded && !this.dragging && !this.snapMotion {
+            foreground := DllCall("GetForegroundWindow", "Ptr")
+            if now - this.lastBackdropSample >= 1500 || foreground != this.lastBackdropHwnd {
+                this.lastBackdropSample := now, this.lastBackdropHwnd := foreground
+                m0 := QpcMs()
+                sample := SampleBackdropLuma(this.baseCollapsedRect, this.edge, this.wa, this.scale)
+                m1 := QpcMs()
+                if m1 - m0 > slowMs
+                    slowMs := m1 - m0, slowName := "luma"
+                if sample >= 0
+                    this.targetBackdropLuma := sample
+            }
+        }
         this.frameLocked := true
         try {
             islandHover := this.UpdateIsland(now, mx, my, settingsAnim)
@@ -6596,6 +6654,7 @@ class AIDock {
             this.frameLocked := false
             this.FlushDeferredDisposes()
         }
+        framePaint := QpcMs() - frameT0 - frameState
         moving := this.dragging || this.expandMotion || this.highlightMotion || this.snapMotion
             || (!this.dockState.expanded && this.expandT > 0)
             || this.popMotion || (this.HasOwnProp("deckActive") && this.deckActive) || this.islandMotion || this.memIslandMotion || this.pillMotion || indActive
@@ -6606,6 +6665,10 @@ class AIDock {
             || (!this.dockState.expanded && (this.breath.energy > 0.06 || this.breath.nudgeActive))
         this.requestedFast := fast
         this.ScheduleFrame()
+        this.LogFrame(frameState, framePaint, QpcMs() - frameT0,
+            (moving ? "M" : "") (this.popVisible ? "P" : "") (this.HasOwnProp("mag") && this.mag.active ? "G" : "")
+            (this.islandRect ? "I" : "") (this.memIslandRect ? "m" : ""),
+            slowName, slowMs)
         ; Settings that arrived while the frame was painting are applied after the next slot is
         ; already armed, so a failure in here cannot stall the animation. No canvas is in use now.
         ; The drain is atomic: an interruption between the two applies could otherwise let a newer
@@ -6636,8 +6699,10 @@ class AIDock {
         this.SetHiResTimer(true)
         next := this.HasOwnProp("nextFrameAt") ? this.nextFrameAt : now
         target := next + FRAME_TARGET_MS
+        ; Never chase a backlog: re-arming one millisecond later turns a single slow frame into a
+        ; back-to-back run that starves the message loop. A slow frame costs one slot, not many.
         if target <= now
-            target := now + 1
+            target := now + FRAME_TARGET_MS
         this.nextFrameAt := target
         SetTimer(this.frameTimer, Max(1, Round(target - now)))
     }
@@ -7180,7 +7245,9 @@ class AIDock {
         this.lastScan := now
         ; The window walk is the expensive half and it runs on its own timer, unless that timer
         ; skipped it while the dock was animating.
-        if force || !this.HasOwnProp("windowCandidates") || (this.HasOwnProp("scanDeferred") && this.scanDeferred) {
+        ; The walk itself only ever runs on the scan timer. Doing it here would put tens of
+        ; milliseconds inside the frame's critical section and stall every message behind it.
+        if force || !this.HasOwnProp("windowCandidates") {
             this.windowCandidates := GetWindowCandidates(this.wantedExes)
             this.scanDeferred := false
         }
