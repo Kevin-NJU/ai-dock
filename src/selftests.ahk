@@ -560,7 +560,7 @@ TestMemoryGlass(checks, count, wa, process) {
                 probe.memoryCache := data
                 snap := probe.BuildPopoverSnapshot(-3)
                 pop := snap.fullRect
-                snap.full := snap.rect := pop, snap.glowMs := 800, snap.glowStrength := 1, snap.neonPct := 75
+                snap.full := snap.rect := pop, snap.glowMs := 800, snap.glowStrength := 1
                 expectedHeight := (MemoryHasDispatch(data) ? 196 : 174) + (data.coach.ok ? 116 : 0)
                 Check(checks, pop.w = 316 && pop.h = expectedHeight
                     && DrawDockDib(pop, PaintQuotaPopover.Bind(snap)),
@@ -962,17 +962,14 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         icon := layout.items[1], p := layout.items[2].pill
         probe.UpdateQuotaPopover(1, 1332, rect.x + p.x + 5, rect.y + p.y + 9)
         staticPixel := TestPixelArgb(cache.image, icon.cx, icon.cy)
-        for glow in [0, 65, 0] {
-            probe.settings.borderGlow := glow
-            probe.UpdateQuotaPopover(1, 1440 + 32 * A_Index, rect.x + p.x + 5, rect.y + p.y + 9)
-            live := ComputeQuotaDeckLayout({rect: {x: 0, y: 0, w: rect.w, h: rect.h}, full: {x: 0, y: 0, w: rect.w, h: rect.h},
-                scale: 1, deck: snapshot.deck, quota: q}).items[1]
-            px := Round(live.cx - (live.coreR - 9) * live.xf.m21), py := Round(live.cy - (live.coreR - 9) * live.xf.m22)
-            Check(checks, cache.renders = 1 && probe.popCacheKey = key && probe.popDisplay = snapshot
-                && probe.deckActive && !surface.lastBmp && TestPixelArgb(cache.image, icon.cx, icon.cy) = staticPixel
-                && TestPixelArgb(surface.image, px, py) != TestPixelArgb(cache.image, px, py),
-                "Moving deck reuses one static render and snapshot at glow " glow "%")
-        }
+        probe.UpdateQuotaPopover(1, 1472, rect.x + p.x + 5, rect.y + p.y + 9)
+        live := ComputeQuotaDeckLayout({rect: {x: 0, y: 0, w: rect.w, h: rect.h}, full: {x: 0, y: 0, w: rect.w, h: rect.h},
+            scale: 1, deck: snapshot.deck, quota: q}).items[1]
+        px := Round(live.cx - (live.coreR - 9) * live.xf.m21), py := Round(live.cy - (live.coreR - 9) * live.xf.m22)
+        Check(checks, cache.renders = 1 && probe.popCacheKey = key && probe.popDisplay = snapshot
+            && probe.deckActive && !surface.lastBmp && TestPixelArgb(cache.image, icon.cx, icon.cy) = staticPixel
+            && TestPixelArgb(surface.image, px, py) != TestPixelArgb(cache.image, px, py),
+            "Moving deck reuses one static render and snapshot")
         probe.UpdateQuotaPopover(1, 1544, rect.x + p.x + 5, rect.y + p.y + 9)
         Check(checks, probe.lastDeckPaintAt = 1544, "Deck paints every frame instead of gating on 14 ms")
         Loop 80
@@ -1009,8 +1006,8 @@ TestQuotaDeckCache(checks, q, layers, layout) {
             "Quota percentage reload repaints in place without resetting active deck motion")
         cur := ComputePopoverAnimatedRect("top", rect, 1, 0.75)
         marker := (g) => GlassShape(g, rect.w / 2 - 4, rect.h / 2 - 4, 8, 8, 0, 0xFFFF00CC)
-        surface.PresentUnfolding(cache, cur, rect, 1, 0.75, 3000, 0, 0, 0, 13,
-            0xFA17191F, 0xFC101217, 0x36FFFFFF, SurfaceGlowPalette("quota"), 1.5, hidden.Hwnd, 1, 0, marker)
+        surface.PresentUnfolding(cache, cur, rect, 1, 0.75, 13,
+            0xFA17191F, 0xFC101217, 0x36FFFFFF, 1.5, hidden.Hwnd, 1, 0, marker)
         Check(checks, TestPixelArgb(surface.image, cur.w // 2, cur.h // 2) = 0xFFFF00CC,
             "Unfolding scales and centres the overlay with the frame")
         for direction in [1, 0] {
@@ -1123,10 +1120,9 @@ TestUnfoldingGlass(checks, process) {
         cached := cache.RenderToSelf(full.w, full.h, paint)
         sourceDib := cache.dib, dib := surface.dib, baseline := GdiCount()
         bmp := RenderToCachedBitmap(full.w, full.h, paint)
-        pal := SurfaceGlowPalette("panel")
         fastStable := cached = cache.image && cache.lastBmp = cached
         for rect in [full, {x: 0, y: 0, w: 160, h: 100}] {
-            surface.PresentCachedGlow(cache, rect, 1, 0, 65, 65, 0, 14, pal, 1, hidden.Hwnd)
+            surface.PresentCachedGlow(cache, rect, 1, 14, 1, hidden.Hwnd)
             fastStable := fastStable && TestPixelArgb(surface.image, rect.w // 2, rect.h // 2) = 0xFFFFFFFF
                 && !surface.lastBmp && GdiCount() = baseline
         }
@@ -1136,9 +1132,8 @@ TestUnfoldingGlass(checks, process) {
                 for t in [0, 0.1, 0.25, 0.5, 0.75, 1, 1.08, 0.25, 0] {
                     cur := kind = "settings" ? ComputeSettingsAnimatedRect(full, 1, t, anchor, edge)
                         : ComputePopoverAnimatedRect(edge, full, 1, t)
-                    glow := t > 0.06 ? 100 : 0
-                    painter := PaintUnfoldingGlass.Bind(bmp, cur, full, 1, t, 0, glow, 100, 0,
-                        14, 0xFF000000, 0xFF000000, 0x36FFFFFF, glow ? SurfaceGlowPalette("panel") : 0, 1)
+                    painter := PaintUnfoldingGlass.Bind(bmp, cur, full, 1, t, 14,
+                        0xFF000000, 0xFF000000, 0x36FFFFFF, 1)
                     surface.PresentPainted(cur, painter, hidden.Hwnd, 1, t != 1)
                     stable := stable && surface.dib = dib && GdiCount() = baseline
                     cx := cur.w // 2, cy := cur.h // 2
@@ -1156,8 +1151,8 @@ TestUnfoldingGlass(checks, process) {
                                 && (TestPixelArgb(surface.image, cx, cy + inside) & 255) = center
                                 && !(TestPixelArgb(surface.image, cx + outside, cy) & 255) : true)
                     }
-                    surface.PresentUnfolding(cache, cur, full, 1, t, 0, glow, 100, 0, 14,
-                        0xFF000000, 0xFF000000, 0x36FFFFFF, pal, 1, hidden.Hwnd)
+                    surface.PresentUnfolding(cache, cur, full, 1, t, 14,
+                        0xFF000000, 0xFF000000, 0x36FFFFFF, 1, hidden.Hwnd)
                     center := TestPixelArgb(surface.image, cx, cy) & 255
                     expected := Round(255 * UnfoldContentAlpha(t))
                     fastStable := fastStable && surface.dib = dib && cache.dib = sourceDib && cache.image = cached
@@ -1446,17 +1441,12 @@ TestTelemetryGlow(checks, wa, ctx, q, process) {
         popSurface: LayeredSurface(), popGui: {Hwnd: pop.Hwnd}, popCacheBmp: 0, popCacheKey: "", popKey: ""}
     try {
         probe.popDisplay := probe.BuildPopoverSnapshot(-2)
-        for percent in [0, 65, 100, 0] {
-            probe.settings.borderGlow := percent
-            now := A_Index * 100
-            probe.UpdateIsland(now, 0, 0)
-            probe.UpdateQuotaPopover(-2, now, 0, 0)
-            if A_Index = 1
-                islandBmp := probe.islandCacheBmp, popBmp := probe.popCacheBmp
-            Check(checks, islandBmp && popBmp && islandBmp = probe.islandCacheBmp && popBmp = probe.popCacheBmp
-                && probe.islandSurface.lastBmp = islandBmp && probe.popSurface.lastBmp = popBmp,
-                "Island and popover composite reuse at " percent "%")
-        }
+        probe.UpdateIsland(100, 0, 0)
+        probe.UpdateQuotaPopover(-2, 100, 0, 0)
+        islandBmp := probe.islandCacheBmp, popBmp := probe.popCacheBmp
+        Check(checks, islandBmp && popBmp && islandBmp = probe.islandCacheBmp && popBmp = probe.popCacheBmp
+            && probe.islandSurface.lastBmp = islandBmp && probe.popSurface.lastBmp = popBmp,
+            "Island and popover composite reuse")
         probe.islandMotion := {from: 0.25, to: 1, start: 500}
         probe.popMotion := {from: 0.25, to: 1, start: 500}
         probe.UpdateIsland(500, 0, 0)
@@ -1466,24 +1456,18 @@ TestTelemetryGlow(checks, wa, ctx, q, process) {
         Check(checks, probe.islandT = 0.25 && probe.popT = 0.25 && probe.islandSurface.lastBmp = islandBmp
             && !probe.popSurface.lastBmp && probe.islandCacheBmp = islandBmp && probe.popCacheBmp = popBmp,
             "Island and popover reveal at quarter expansion")
-        probe.settings.borderGlow := 0
         probe.UpdateQuotaPopover(-2, 500, 0, 0)
         Check(checks, lit = TestPixelArgb(probe.popSurface.image, px, 1), "Popover rim stays put during reveal without glow")
         probe.popHover := -3, probe.popT := 1, probe.popMotion := 0
         probe.popDisplay := probe.BuildPopoverSnapshot(-3)
-        for percent in [0, 75, 0] {
-            probe.settings.borderGlow := percent
-            now := 600 + A_Index * 100
-            r := probe.memIslandRect
-            hovered := probe.UpdateMemoryIsland(now, r.x + 35, r.y + 35)
-            probe.UpdateQuotaPopover(-3, now, r.x + 35, r.y + 35)
-            if A_Index = 1
-                memBmp := probe.memIslandCacheBmp, popBmp := probe.popCacheBmp
-            Check(checks, hovered && memBmp && popBmp && memBmp = probe.memIslandCacheBmp && popBmp = probe.popCacheBmp
-                && probe.memIslandSurface.lastBmp = memBmp && probe.popSurface.lastBmp = popBmp
-                && !DllCall("IsWindowVisible", "Ptr", memory.Hwnd) && !DllCall("IsWindowVisible", "Ptr", pop.Hwnd),
-                "Memory hover and hidden composite reuse at " percent "%")
-        }
+        r := probe.memIslandRect
+        hovered := probe.UpdateMemoryIsland(700, r.x + 35, r.y + 35)
+        probe.UpdateQuotaPopover(-3, 700, r.x + 35, r.y + 35)
+        memBmp := probe.memIslandCacheBmp, popBmp := probe.popCacheBmp
+        Check(checks, hovered && memBmp && popBmp && memBmp = probe.memIslandCacheBmp && popBmp = probe.popCacheBmp
+            && probe.memIslandSurface.lastBmp = memBmp && probe.popSurface.lastBmp = popBmp
+            && !DllCall("IsWindowVisible", "Ptr", memory.Hwnd) && !DllCall("IsWindowVisible", "Ptr", pop.Hwnd),
+            "Memory hover and hidden composite reuse")
         probe.memoryCache := EmptyMemoryCache(), probe.memoryCache.running := 1
         probe.memoryCache.latestJobTitle := "Test", probe.memCacheMtime := "changed"
         probe.UpdateMemoryIsland(1100, 0, 0)

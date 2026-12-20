@@ -1841,7 +1841,7 @@ class LayeredSurface {
         } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
     }
 
-    PresentCachedGlow(srcSurface, rect, scale, nowMs, glowPct, neonPct, pointer, radius, pal, inset, hwnd,
+    PresentCachedGlow(srcSurface, rect, scale, radius, inset, hwnd,
         windowAlpha := 1.0, overlayPainter := 0) {
         if !srcSurface || !srcSurface.dc || !srcSurface.image
             return false
@@ -1881,13 +1881,13 @@ class LayeredSurface {
         }
     }
 
-    PresentUnfolding(srcSurface, curRect, fullRect, scale, t, nowMs, glowPct, neonPct, pointer, radius,
-        fillTop, fillBot, rimColor, pal, inset, hwnd, windowAlpha := 1.0, depth := -1, overlayPainter := 0) {
+    PresentUnfolding(srcSurface, curRect, fullRect, scale, t, radius,
+        fillTop, fillBot, rimColor, inset, hwnd, windowAlpha := 1.0, depth := -1, overlayPainter := 0) {
         if !srcSurface || !srcSurface.dc || !srcSurface.image
             return false
         if t >= 0.995 && curRect.w = fullRect.w && curRect.h = fullRect.h
-            return this.PresentCachedGlow(srcSurface, curRect, scale, nowMs, glowPct, neonPct, pointer, radius,
-                pal, inset, hwnd, windowAlpha, overlayPainter)
+            return this.PresentCachedGlow(srcSurface, curRect, scale, radius,
+                inset, hwnd, windowAlpha, overlayPainter)
         if this.painting || srcSurface.painting
             return false
         this.painting := true
@@ -2268,7 +2268,7 @@ PaintLinearSweepStroke(g, borderPath, bounds, angleDeg, strokeW, colors, positio
 }
 
 
-PaintCachedGlass(bmp, rect, scale, now, percent, neonPct, pointer, radius, pal, inset, g) {
+PaintCachedGlass(bmp, rect, g) {
     Gp("DrawImageRectI", "Ptr", g, "Ptr", bmp, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h)
 }
 
@@ -2287,10 +2287,10 @@ UnfoldContentTransform(curRect, fullRect, pad := 0) {
     return {cs: cs, dx: pad + (availW - w) / 2, dy: pad + (availH - h) / 2, w: w, h: h}
 }
 
-PaintUnfoldingGlass(bmp, curRect, fullRect, scale, t, nowMs, glowPct, neonPct, pointer,
-    radius, fillTop, fillBot, rimColor, pal, inset, g) {
+PaintUnfoldingGlass(bmp, curRect, fullRect, scale, t,
+    radius, fillTop, fillBot, rimColor, inset, g) {
     if t >= 0.995 && curRect.w = fullRect.w && curRect.h = fullRect.h
-        return PaintCachedGlass(bmp, curRect, scale, nowMs, glowPct, neonPct, pointer, radius, pal, inset, g)
+        return PaintCachedGlass(bmp, curRect, g)
 
     p := inset * scale
     w := Max(1, curRect.w - 2 * p), h := Max(1, curRect.h - 2 * p)
@@ -4296,7 +4296,7 @@ RenderDockPreviews(outDir) {
             icons: icons, iconsBaked: true, windows: [1, 1, 0, 1, 1, 1, 0], scale: scale, quotas: Map(),
             expandT: 1, sticky: false, active: 4, selection: 0, highlight: 0, hover: hoverIdx,
             snapHint: "", dragging: false, breathMs: ms, breathStrength: ms < 0 ? 0 : 1, breathLevel: s.breathLevel, breathScale: s.breathScale, glowMs: IsSet(glowMs) ? glowMs : Max(0, ms), glowStrength: 1,
-            neonPct: s.glowNeon, pointerLocal: light, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
+            pointerLocal: light, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
             indicators: 0}
         frame.lightScene := InStr(name, "light")
         scene := LayeredSurface(), frame.backdrop := NewBackdrop()
@@ -4329,7 +4329,7 @@ RenderDockPreviews(outDir) {
         SavePreview("dock-sweep-7800", 0, -1, 7800)
         RenderDeckPreviews(outDir)
         RenderBorderComparison(outDir, png)
-        panel := {rect: {w: 440, h: 240}, scale: 2, glowMs: 2600, glowStrength: 1, neonPct: 65,
+        panel := {rect: {w: 440, h: 240}, scale: 2, glowMs: 2600, glowStrength: 1,
             surfaceDepth: 1, activeStatus: "active", name: "Antigravity", pointerLocal: {x: 58, y: 4}}
         bmp := RenderToCachedBitmap(panel.rect.w, panel.rect.h, PaintQuotaPopover.Bind(panel))
         try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\popover-glow-200.png", "Ptr", png, "Ptr", 0)
@@ -4680,7 +4680,7 @@ BenchDockFrames(outFile) {
         icons: icons, iconsBaked: true, windows: [1, 1, 0, 1, 1, 1, 0], scale: scale, quotas: Map(),
         expandT: 1, sticky: false, active: 4, selection: 0, highlight: 0, hover: 4,
         snapHint: "", dragging: false, breathMs: -1, breathStrength: 0, glowMs: -1, glowStrength: 1.0,
-        neonPct: s.glowNeon, pointerLocal: 0, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
+        pointerLocal: 0, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
         indicators: 0}
     painter := PaintDockGlass.Bind(frame)
     report := "BENCH canvas=" canvas.w "x" canvas.h " scale=" scale " apps=" apps.Length "`n"
@@ -6897,8 +6897,7 @@ class AIDock {
             }
             radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
             this.popSurface.PresentUnfolding(this.popCache, animRect, disp.fullRect, disp.scale, this.popT,
-                now, 0, this.settings.glowNeon, 0, radius,
-                0xFA17191F, 0xFC101217, 0x36FFFFFF, PopoverPalette(disp), 1.5, this.popGui.Hwnd, alphaByte / 255.0, depth, deckOverlay)
+                radius, 0xFA17191F, 0xFC101217, 0x36FFFFFF, 1.5, this.popGui.Hwnd, alphaByte / 255.0, depth, deckOverlay)
             if disp.deck
                 this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig, this.popGlintBucket := glintBucket
             if routeLive

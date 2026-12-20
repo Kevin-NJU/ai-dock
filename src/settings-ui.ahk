@@ -2,7 +2,7 @@
 SettingRanges() {
     static ranges := Map("magMaxScale", [1.15, 1.65, 2], "magLift", [0, 22, 0],
         "magRadius", [1.10, 2.20, 2], "glassOpacity", [55, 100, 0], "glassTint", [60, 140, 0], "surfaceDepth", [0, 1, 0],
-        "borderGlow", [0, 100, 0], "glowNeon", [0, 100, 0], "breathLevel", [0, 2, 0], "breathScale", [0, 100, 0],
+        "breathLevel", [0, 2, 0], "breathScale", [0, 100, 0],
         "expandMs", [150, 800, 0], "collapseMs", [150, 800, 0], "jellyBounce", [0, 100, 0], "controlMotion", [0, 2, 0],
         "hideDelayMs", [100, 1200, 0], "popoverDelayMs", [0, 500, 0],
         "quotaRefreshSec", [30, 300, 0], "contextRefreshSec", [2, 30, 0],
@@ -23,7 +23,7 @@ SettingStepSize(key) {
     switch key {
         case "magMaxScale", "magRadius": return 0.05
         case "expandMs", "collapseMs", "hideDelayMs", "popoverDelayMs": return 10
-        case "warnTokensK", "critTokensK", "quotaRefreshSec", "jellyBounce", "breathScale", "borderGlow", "glowNeon": return 5
+        case "warnTokensK", "critTokensK", "quotaRefreshSec", "jellyBounce", "breathScale": return 5
         default: return 1
     }
 }
@@ -66,7 +66,7 @@ CodexRouteKeyAvailable(refresh := false) {
 DefaultSettings(fallbackEdge := "left") {
     edge := RegExMatch(fallbackEdge, "i)^(left|right|top|bottom)$") ? StrLower(fallbackEdge) : "left"
     return {edge: edge, magEnabled: true, magMaxScale: 1.44, magLift: 13, magRadius: 1.65,
-        glassOpacity: 88, glassTint: 100, surfaceDepth: 0, borderGlow: 65, glowNeon: 65, breathLevel: 1, breathScale: 40, hideDelayMs: 400, popoverDelayMs: 300,
+        glassOpacity: 88, glassTint: 100, surfaceDepth: 0, breathLevel: 1, breathScale: 40, hideDelayMs: 400, popoverDelayMs: 300,
         expandMs: 420, collapseMs: 280, jellyBounce: 40, controlMotion: 2, controlMorph: true,
         showTelemetryPill: true, showSecondIsland: true, quotaRefreshSec: 60, contextRefreshSec: 5,
         codexCliRoute: "openai",
@@ -1366,10 +1366,8 @@ class SettingsWindow {
         this.curRect := ComputeSettingsAnimatedRect(this.rect, this.scale, this.animT, this.animDockRect, this.animEdge)
         alpha := Min(1.0, Max(0.0, this.animT * 1.35))
         s := this.owner.settings
-        glow := this.animT > 0.06 ? s.borderGlow : 0
         return this.surface.PresentUnfolding(this.uiCache, this.curRect, this.rect, this.scale, this.animT,
-            now ? now : NowMs(), glow, s.glowNeon, 0, 24, SettingsShellFillTop(),
-            SettingsShellFillBot(), 0x58FFFFFF, SurfaceGlowPalette("panel"), 1, this.gui.Hwnd, alpha, SurfaceDepthMode(s))
+            24, SettingsShellFillTop(), SettingsShellFillBot(), 0x58FFFFFF, 1, this.gui.Hwnd, alpha, SurfaceDepthMode(s))
     }
 
     StepAnim(now := 0, *) {
@@ -2438,8 +2436,6 @@ TestSettingsAndUi(checks, apps, wa, process) {
         ["contextRefreshSec", "10 s", 10], ["warnTokensK", "80K", 80], ["glassOpacity", "92%", 92],
         ["glassTint", "120%", 120], ["glassTint", "200", 140], ["glassTint", "10", 60],
         ["jellyBounce", "150", 100], ["jellyBounce", "-10", 0], ["jellyBounce", "65%", 65],
-        ["borderGlow", "65%", 65], ["borderGlow", "-5", 0], ["borderGlow", "150%", 100],
-        ["glowNeon", "85%", 85], ["glowNeon", "-5", 0], ["glowNeon", "130%", 100],
         ["breathScale", "40%", 40], ["breathScale", "-5", 0], ["breathScale", "150", 100],
         ["expandMs", "-4", 150], ["expandMs", "9999", 800], ["magMaxScale", "1.456", 1.46]] {
         parsed := ParseAndClampSettingInput(item[1], item[2])
@@ -2448,13 +2444,13 @@ TestSettingsAndUi(checks, apps, wa, process) {
     for invalid in ["", " ms ", "hello", "1.2.3", "55msx"]
         Check(checks, !ParseAndClampSettingInput("expandMs", invalid).ok, "Reject numeric input " invalid)
     Check(checks, SettingStepSize("magRadius") = 0.05 && SettingStepSize("quotaRefreshSec") = 5 && SettingStepSize("jellyBounce") = 5 && SettingStepSize("breathScale") = 5
-        && SettingStepSize("borderGlow") = 5 && SettingStepSize("glowNeon") = 5 && SettingStepSize("expandMs") = 10 && SettingStepSize("warnPct") = 1, "Numeric step sizes")
+        && SettingStepSize("expandMs") = 10 && SettingStepSize("warnPct") = 1, "Numeric step sizes")
     for ext in ["ico", "png"]
         Check(checks, !!FileExist(A_ScriptDir "\assets\icons\ai-dock." ext), "Settings asset " ext)
     path := A_Temp "\ai-dock-settings-" DllCall("GetCurrentProcessId") ".tmp"
     s := DefaultSettings("right")
     Check(checks, s.edge = "right" && s.magEnabled && s.magMaxScale = 1.44 && s.magLift = 13
-        && s.magRadius = 1.65 && s.glassOpacity = 88 && s.glassTint = 100 && !s.surfaceDepth && s.borderGlow = 65 && s.glowNeon = 65 && s.breathLevel = 1 && s.breathScale = 40 && s.hideDelayMs = 400
+        && s.magRadius = 1.65 && s.glassOpacity = 88 && s.glassTint = 100 && !s.surfaceDepth && s.breathLevel = 1 && s.breathScale = 40 && s.hideDelayMs = 400
         && s.expandMs = 420 && s.collapseMs = 280 && s.jellyBounce = 40 && s.controlMotion = 2 && s.controlMorph
         && s.popoverDelayMs = 300 && s.showTelemetryPill && s.showSecondIsland && s.quotaRefreshSec = 60
         && s.contextRefreshSec = 5 && s.showPaceTicks && s.warnTokensK = 150 && s.critTokensK = 250
@@ -2484,13 +2480,13 @@ TestSettingsAndUi(checks, apps, wa, process) {
         s.appOrder := ["codex", "unknown", "CODEX", "Gemini"]
         s.disabledApps["gEmInI"] := true
         s.magEnabled := false
-        s.expandMs := 510, s.collapseMs := 235, s.glowNeon := 80, s.breathScale := 65, s.borderGlow := 35, s.surfaceDepth := 1
+        s.expandMs := 510, s.collapseMs := 235, s.breathScale := 65, s.surfaceDepth := 1
         s.controlMotion := 1, s.controlMorph := false
         routed := CloneSettings(s), routed.codexCliRoute := "tangmao"
         SaveSettings(path, routed)
         copy := LoadSettings(path)
         Check(checks, copy.edge = "right" && !copy.magEnabled && copy.magMaxScale = 1.44
-            && copy.expandMs = 510 && copy.collapseMs = 235 && copy.glowNeon = 80 && copy.breathScale = 65 && copy.borderGlow = 35 && copy.surfaceDepth = 1
+            && copy.expandMs = 510 && copy.collapseMs = 235 && copy.breathScale = 65 && copy.surfaceDepth = 1
             && copy.controlMotion = 1 && !copy.controlMorph && copy.codexCliRoute = "tangmao"
             && copy.appOrder[4] = "Gemini" && copy.disabledApps.Has("GEMINI"), "Settings round trip")
         ini := FileRead(path)
@@ -2718,11 +2714,9 @@ TestSettingsAndUi(checks, apps, wa, process) {
             popup.Step(100)
             Check(checks, popup.t = 0.25 && popup.surface.lastBmp = cached && popup.cacheBmp = cached,
                 "Menu unfolding reuses the cached interior")
-            owner.settings.borderGlow := 0
             popup.Step(1000)
             Check(checks, popup.IsVisible() && !popup.IsAnimating() && popup.curRect.w = full.w
                 && popup.surface.lastBmp = cached, "Menu settles using cached bitmap")
-            owner.settings.borderGlow := 65
             popup.Step(1024)
             popup.Step(1032)
             popup.Step(1052)
@@ -3048,11 +3042,9 @@ TestSettingsAndUi(checks, apps, wa, process) {
             && !DllCall("IsWindowVisible", "Ptr", win.gui.Hwnd), "Settings hidden opening snapshot")
         px := win.curRect.w // 2
         lit := TestPixelArgb(win.surface.image, px, 1)
-        owner.settings.borderGlow := 0
         win.PresentAnimFrame()
         Check(checks, lit = TestPixelArgb(win.surface.image, px, 1) && win.uiCacheBmp = cached,
             "Settings rim stays put at quarter expansion without glow")
-        owner.settings.borderGlow := 65
         win.animMotion.start -= 1000
         win.StepAnim()
         Check(checks, win.uiCacheBmp = cached && !win.animMotion && win.animT = 1 && win.surface.lastBmp = cached
@@ -3187,10 +3179,8 @@ TestSettingsAndUi(checks, apps, wa, process) {
         owner.popMotion := owner.popDisplay := 0
         win.curRect := win.rect := initialRect, win.baseRect := initialRect.Clone(), win.animEdge := initialEdge
         owner.edge := initialOwnerEdge
-        owner.settings.borderGlow := 0
         win.Sync()
         Check(checks, win.uiCacheBmp && win.surface.lastBmp = win.uiCacheBmp, "Settings panel stays on its snapshot")
-        owner.settings.borderGlow := 65
         win.Sync()
         win.visible := false, win.closing := true
         win.RenderSnapshot()
