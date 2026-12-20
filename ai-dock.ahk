@@ -4146,9 +4146,17 @@ PaintCollapsedPillTrail(frame, g) {
         hx := curX - haloPad, hy := curY - haloPad
         GlassShape(g, hx, hy, hw, hh, Min(hw, hh) / 2, Argb(Min(255, Max(0, Round(arrive * frame.alpha * 0x1E))), tintHex))
     }
-    if frame.HasOwnProp("pillBmp") && frame.pillBmp
-        GlassImage(g, frame.pillBmp, curX, curY, curW, curH, frame.alpha)
-    else {
+    if frame.HasOwnProp("pillFrame") && frame.pillFrame {
+        Gp("TranslateWorldTransform", "Ptr", g, "Float", curX, "Float", curY, "Int", 0)
+        try {
+            pf := frame.pillFrame.Clone()
+            pf.rect := {x: 0, y: 0, w: curW, h: curH, vertical: base.vertical}
+            store := frame.HasOwnProp("storeRect") && IsObject(frame.storeRect) ? frame.storeRect : canvas
+            pf.glassOrigin := {x: store.x - canvas.x - curX, y: store.y - canvas.y - curY}
+            PaintCollapsedPill(pf, g)
+        }
+        finally Gp("ResetWorldTransform", "Ptr", g)
+    } else {
         Gp("TranslateWorldTransform", "Ptr", g, "Float", curX, "Float", curY, "Int", 0)
         try {
             pf := frame.pillFrame.Clone()
@@ -4208,17 +4216,20 @@ NewBackdropDib(w, h, bpp := 24) {
         DllCall("gdi32\DeleteDC", "Ptr", hdc, "Ptr")
         throw OSError()
     }
-    DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", dib, "Ptr")
-    return {dc: hdc, dib: dib, bits: bits, w: w, h: h, stride: (w * (bpp // 8) + 3) & ~3}
+    oldBitmap := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", dib, "Ptr")
+    return {dc: hdc, dib: dib, bits: bits, w: w, h: h, oldBitmap: oldBitmap,
+        stride: (w * (bpp // 8) + 3) & ~3}
 }
 
 FreeBackdropDib(dib) {
     if !IsObject(dib)
         return
-    if dib.dib
-        DllCall("gdi32\DeleteObject", "Ptr", dib.dib)
-    if dib.dc
-        DllCall("gdi32\DeleteDC", "Ptr", dib.dc)
+    if dib.oldBitmap
+        DllCall("gdi32\SelectObject", "Ptr", dib.dc, "Ptr", dib.oldBitmap, "Ptr")
+    if dib.dib && !DllCall("gdi32\DeleteObject", "Ptr", dib.dib)
+        throw OSError()
+    if dib.dc && !DllCall("gdi32\DeleteDC", "Ptr", dib.dc)
+        throw OSError()
 }
 
 FreeBackdrop(store) {
@@ -4525,13 +4536,18 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     if !IsObject(store.mask)
         store.mask := LayeredSurface()
     mask := store.mask
-    if mask.painting
-        return false
     mask.Ensure(store.w, store.h)
     mg := mask.graphics
     Gp("ResetWorldTransform", "Ptr", mg)
     Gp("ResetClip", "Ptr", mg)
     mask.ClearRect(store.w, store.h)
+    ; A sample cropped by a window of this process leaves the outline touching the edge of the
+    ; store. The outermost pixels on that side are cleared so the glass still fades out there.
+    clipL := Floor(left - ox) < 1 ? 1 : 0, clipT := Floor(top - oy) < 1 ? 1 : 0
+    clipR := Ceil(right - ox) > store.w - 1 ? 1 : 0, clipB := Ceil(bottom - oy) > store.h - 1 ? 1 : 0
+    if clipL || clipT || clipR || clipB
+        Gp("SetClipRectI", "Ptr", mg, "Int", clipL, "Int", clipT, "Int", store.w - clipL - clipR,
+            "Int", store.h - clipT - clipB, "Int", 0)
     Gp("SetSmoothingMode", "Ptr", mg, "Int", 4)
     Gp("SetPixelOffsetMode", "Ptr", mg, "Int", 4)
     mm := 0, brush := 0
@@ -4548,6 +4564,7 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
             Gp("DeleteMatrix", "Ptr", mm)
     }
     Gp("Flush", "Ptr", mg, "Int", 1)
+    Gp("ResetClip", "Ptr", mg)
     if !store.gradImage {
         image := 0
         Gp("CreateBitmapFromScan0", "Int", store.w, "Int", store.h, "Int", store.w * 4,
@@ -4605,25 +4622,8 @@ PaintCollapsedPill(frame, g) {
     if depth {
         top := LerpArgb(top, 0xFFFFFFFF, 0.1), bottom := LerpArgb(bottom, 0xFF000000, 0.3)
     }
-    fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
-    ; A pill on a light backdrop is light glass, on a dark one it is dark glass.
-    if frame.HasOwnProp("sticky") && frame.sticky && !hasTelemetry
-        glassTop := depth ? 0x5B98F8 : 0x3B82F6, glassBot := depth ? 0x1B48B8 : 0x2563EB
-    else if theme.isLight
-        glassTop := depth ? 0xF2F7FD : 0xE8F0FA, glassBot := depth ? 0xA9B9CD : 0xBCCAD9
-    else
-        glassTop := depth ? 0x28303E : 0x1B202C, glassBot := depth ? 0x0B0E14 : 0x12151E
-    pillPath := CreateRoundedRectPath(0.5, 0.5, r.w - 1, r.h - 1, EdgeTabRadii(edge, innerR, outerR))
-    try {
-        if !PaintGradientGlass(g, frame, pillPath, 0.5, 0.5, r.w - 1, r.h - 1,
-            {tint: GlassCoreTint(GlassTintPct) * (theme.isLight ? 0.85 : 1.0), top: glassTop, bot: glassBot,
-            origin: {x: 0, y: 0}, band: GlassBandPx(r.w, r.h, frame.scale, fade)}) {
-            GlassEdgeTab(g, 0.5, 0.5, r.w - 1, r.h - 1, edge, innerR, outerR, top,
-                ScaleArgbAlpha(hasTelemetry ? theme.telOuterRim : theme.outerRim, 0.5), Max(1.0, frame.scale * 0.7), bottom)
-            GlassEdgeTab(g, 1.5, 1.5, r.w - 3, r.h - 3, edge, Max(0, innerR - 1), Max(0, outerR - 1),
-                0, ScaleArgbAlpha(hasTelemetry ? theme.telInnerRim : theme.innerRim, 0.35), Max(0.9, frame.scale * 0.55))
-        }
-    } finally Gp("DeletePath", "Ptr", pillPath)
+    if !frame.HasOwnProp("contentOnly") || !frame.contentOnly
+        PaintPillGlass(g, frame, r.w, r.h, edge, innerR, outerR, top, bottom, hasTelemetry, theme, depth)
     if !hasTelemetry {
         thin := Max(1.0, 1.5 * frame.scale)
         bw := r.vertical ? thin : r.w * 0.42, bh := r.vertical ? r.h * 0.42 : thin
@@ -4644,6 +4644,39 @@ PaintCollapsedPill(frame, g) {
         ctx.ok ? Max(8, ctx.pct) : 0, ContextColor(ctx.tier), -1, depth)
     PaintPillMeter(g, r.vertical, pad + first + gap, crossStart, span - first, thickness,
         q && q.ok ? Max(8, q.pct) : 0, RingColor(1, q && q.ok ? q.pct : 0), ShowPaceTicks(frame) ? QuotaTimePct(q) : -1, depth)
+}
+
+; The pill's glass is composed for the rect the pill has on screen right now, so the
+; wallpaper behind it stays put while the pill breathes. The origin is where the backdrop sample
+; sits relative to the pill.
+PaintPillGlass(g, frame, w, h, edge, innerR, outerR, top, bottom, hasTelemetry, theme, depth, origin := 0) {
+    fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
+    ; A pill on a light backdrop is light glass, on a dark one it is dark glass.
+    if frame.HasOwnProp("sticky") && frame.sticky && !hasTelemetry
+        glassTop := depth ? 0x5B98F8 : 0x3B82F6, glassBot := depth ? 0x1B48B8 : 0x2563EB
+    else if theme.isLight
+        glassTop := depth ? 0xF2F7FD : 0xE8F0FA, glassBot := depth ? 0xA9B9CD : 0xBCCAD9
+    else
+        glassTop := depth ? 0x28303E : 0x1B202C, glassBot := depth ? 0x0B0E14 : 0x12151E
+    pillPath := CreateRoundedRectPath(1, 1, w - 2, h - 2, EdgeTabRadii(edge, innerR, outerR))
+    try {
+        if !PaintGradientGlass(g, frame, pillPath, 1, 1, w - 2, h - 2,
+            {tint: GlassCoreTint(GlassTintPct) * (theme.isLight ? 0.85 : 1.0), top: glassTop, bot: glassBot,
+            origin: IsObject(origin) ? origin : {x: 0, y: 0}, band: GlassBandPx(w, h, frame.scale, fade)}) {
+            GlassEdgeTab(g, 1, 1, w - 2, h - 2, edge, innerR, outerR, top,
+                ScaleArgbAlpha(hasTelemetry ? theme.telOuterRim : theme.outerRim, 0.5), Max(1.0, frame.scale * 0.7), bottom)
+            GlassEdgeTab(g, 2, 2, w - 4, h - 4, edge, Max(0, innerR - 1), Max(0, outerR - 1),
+                0, ScaleArgbAlpha(hasTelemetry ? theme.telInnerRim : theme.innerRim, 0.35), Max(0.9, frame.scale * 0.55))
+        }
+    } finally Gp("DeletePath", "Ptr", pillPath)
+}
+
+; One collapsed pill frame: the glass for the rect on screen now, then the meters.
+PaintCollapsedPillLayer(layer, g) {
+    pf := layer.frame.Clone()
+    pf.rect := layer.rect
+    pf.glassOrigin := {x: layer.storeRect.x - layer.rect.x, y: layer.storeRect.y - layer.rect.y}
+    PaintCollapsedPill(pf, g)
 }
 
 PaintPillMeter(g, vertical, start, cross, length, thickness, pct, color, timePct := -1, depth := 0) {
@@ -4687,8 +4720,6 @@ PaintIslandShell(frame, g, palette) {
                 BackdropTint(depth ? 0xEA0C0D10 : 0xEA101114, 0.55 * GlassTintGain()))
         }
     } finally Gp("DeletePath", "Ptr", shellPath)
-    if frame.HasOwnProp("hover") && frame.hover
-        GlassShape(g, 1.75, 1.75, r.w - 3.5, r.h - 3.5, radius - 1, 0, depth ? 0x10FFFFFF : 0x18FFFFFF)
 }
 
 PaintMemoryIsland(frame, g) {
@@ -5158,11 +5189,12 @@ PaintDockGlass(frame, g) {
         capPath := CreateLiquidCapsulePath(bounds.x, bounds.y, bounds.w, bounds.h, radius, edge, items, frame.scale)
         if hasCanvas
             PaintCapsuleDropShadow(g, capPath, frame.scale, depth, opacity, edge)
-        ; Extend the vertical brush beyond the curved edge to avoid wrapping its colors.
-        extra := !r.vertical && layout.totalExtra ? S(20) : 0
+        ; The box follows the wave: it grows past the base rect on the side the icons lift.
+        bulge := layout.maxBulge ? Ceil(layout.maxBulge) + 2 : 0
+        extra := !r.vertical ? bulge : 0, side := r.vertical ? bulge : 0
         ; The blurred backdrop replaces the opaque backing: the shell still separates from the
         ; desktop, but what is behind it is blurred instead of hidden.
-        glassBox := {x: bounds.x, y: bounds.y - (edge = "bottom" ? extra : 0), w: bounds.w, h: bounds.h + extra}
+        glassBox := {x: bounds.x - side, y: bounds.y - extra, w: bounds.w + 2 * side, h: bounds.h + 2 * extra}
         backdropOrigin := frame.HasOwnProp("backdropOrigin") ? frame.backdropOrigin : 0
         edgeFade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
         if !PaintGradientGlass(g, frame, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
@@ -5360,7 +5392,7 @@ class AIDock {
         this.popSurface := LayeredSurface()
         this.popCache := LayeredSurface()
         this.islandSurface := LayeredSurface()
-        this.pillCacheBmp := this.islandCacheBmp := 0
+        this.pillFrame := 0, this.islandCacheBmp := 0
         this.pillCacheKey := this.islandCacheKey := this.islandDrawKey := this.islandPresentedKey := ""
         this.breath := NewBreathState()
         this.breathFloat := 0.0
@@ -5729,6 +5761,7 @@ class AIDock {
     ; every frame is refreshed here, and the static layers are re-rendered only when one of the
     ; three settings they are baked from actually changed.
     ApplySettingsLive(copy) {
+        global GlassTintPct
         Critical()
         ; Same hazard as the full apply: ResetLayout can grow the canvas, so a preview that lands
         ; mid-paint waits for the frame end instead of freeing the canvas being drawn into.
@@ -5741,11 +5774,13 @@ class AIDock {
         wasDepth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
         staticChanged := this.settings.glassOpacity != s.glassOpacity || wasDepth != depth
             || this.settings.showPaceTicks != s.showPaceTicks || this.settings.edgeFade != s.edgeFade
+            || this.settings.glassTint != s.glassTint
         ; The collapsed pill is cached at the largest rect the breath float can reach, and that rect
         ; is derived from the breath settings, so a change to either of them has to drop the cache
         ; key as well or the pill keeps the size it was baked at.
         pillChanged := this.settings.breathScale != s.breathScale || this.settings.breathLevel != s.breathLevel
         this.settings := copy
+        GlassTintPct := s.glassTint
         this.magFrame.glassOpacity := s.glassOpacity
         this.magFrame.edgeFade := s.edgeFade
         this.magFrame.showPaceTicks := s.showPaceTicks
@@ -5818,10 +5853,7 @@ class AIDock {
     }
 
     ReleaseTelemetryCaches() {
-        bmp := this.pillCacheBmp
-        this.pillCacheBmp := 0
-        if !this.DeferBitmap(bmp)
-            DisposeCachedBitmap(&bmp)
+        this.pillFrame := 0
         bmp := this.islandCacheBmp
         this.islandCacheBmp := 0
         if !this.DeferBitmap(bmp)
@@ -5864,7 +5896,7 @@ class AIDock {
     }
 
     ReleaseBackdrops() {
-        for name in ["dockBackdrop", "popBackdrop", "islandBackdrop", "memIslandBackdrop"] {
+        for name in ["dockBackdrop", "popBackdrop", "islandBackdrop", "memIslandBackdrop", "pillBackdrop"] {
             if this.HasOwnProp(name)
                 FreeBackdrop(this.%name%)
         }
@@ -6241,7 +6273,8 @@ class AIDock {
             this.memIslandCacheKey := ""
         frame := {rect: full, scale: this.scale, hover: hover, surfaceDepth: depth, icon: this.memIcon,
             memory: this.memoryCache, backdrop: memBackdrop, edgeFade: this.settings.edgeFade}
-        key := this.memCacheMtime "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth "|" this.settings.edgeFade
+        key := this.memCacheMtime "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
+            . "|" this.settings.edgeFade "|" this.settings.glassTint
         this.PresentIslandFrame("memIsland", key, frame, full, r, PaintMemoryIsland, this.memIslandT, now)
         return hover
     }
@@ -6309,7 +6342,8 @@ class AIDock {
         if BackdropRefresh(islandBackdrop, full, now)
             this.islandCacheKey := ""
         frame.backdrop := islandBackdrop, frame.edgeFade := this.settings.edgeFade
-        key := frame.key "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth "|" this.settings.edgeFade
+        key := frame.key "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
+            . "|" this.settings.edgeFade "|" this.settings.glassTint
         this.PresentIslandFrame("island", key, frame, full, r, PaintContextIsland, this.islandT, now)
         return hover
     }
@@ -6855,7 +6889,7 @@ class AIDock {
         ProfEnd("popDeckSig", p0)
         route := SettingsCodexRoute(this.settings)
         cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h "|" depth
-            . "|" this.settings.showPaceTicks "|" route "|" this.settings.edgeFade
+            . "|" this.settings.showPaceTicks "|" route "|" this.settings.edgeFade "|" this.settings.glassTint
         popBackdrop := this.BackdropStore("pop")
         if BackdropRefresh(popBackdrop, disp.fullRect, now) {
             this.popCacheKey := ""
@@ -7511,23 +7545,24 @@ class AIDock {
             pillBackdrop := this.BackdropStore("pill")
             ; The pill stays on screen for hours, so what is behind it is sampled again every
             ; second instead of once per opening.
-            if pillBackdrop.captured && now - pillBackdrop.at >= 1000
-                BackdropInvalidate(pillBackdrop)
-            if BackdropRefresh(pillBackdrop, this.PillCacheRect(r), now, 0, this.gui.Hwnd)
-                this.pillCacheKey := ""
-            if pillBackdrop.captured
-                contentKey .= "|b" pillBackdrop.serial
-            if contentKey != this.pillCacheKey || !this.pillCacheBmp {
-                telemetry := this.focusedTelemetry ? this.TelemetryFrame(this.activeTelemetryApp) : 0
-                bmp := this.pillCacheBmp
-                this.pillCacheBmp := 0
-                DisposeCachedBitmap(&bmp)
-                cacheRect := this.PillCacheRect(r)
-                frame := {rect: cacheRect, scale: this.scale, sticky: sticky, hasTelemetry: !!telemetry, showPaceTicks: this.settings.showPaceTicks,
+            ; The pill stays on screen for hours, so what is behind it is sampled again every
+            ; second. A failed sample keeps the previous one instead of dropping to the flat plate.
+            if BackdropLive() && (!pillBackdrop.captured || now - pillBackdrop.at >= 1000) {
+                pillBackdrop.at := now
+                try {
+                    if BackdropCapture(pillBackdrop, this.PillCacheRect(r))
+                        this.pillCacheKey := ""
+                }
+            }
+            contentKey .= "|b" pillBackdrop.serial "|f" this.settings.edgeFade "|t" this.settings.glassTint
+            if !pillBackdrop.captured
+                contentKey .= "|plate"
+            if contentKey != this.pillCacheKey || !this.pillFrame {
+                telemetry := this.focusedTelemetry ? this.TelemetryFrame(this.activeApp) : 0
+                this.pillFrame := {scale: this.scale, sticky: sticky, hasTelemetry: !!telemetry, showPaceTicks: this.settings.showPaceTicks,
                     edge: this.edge, backdropLuma: lumaBucket / 24.0, detached: detached, surfaceDepth: depth,
                     backdrop: pillBackdrop, edgeFade: this.settings.edgeFade,
                     context: telemetry ? telemetry.context : this.emptyContext, quota: telemetry ? telemetry.quota : 0}
-                this.pillCacheBmp := RenderToCachedBitmap(cacheRect.w, cacheRect.h, PaintCollapsedPill.Bind(frame))
                 this.pillCacheKey := contentKey
             }
             if this.breath.nudgeActive && !this.dragging && !this.snapMotion {
@@ -7535,7 +7570,8 @@ class AIDock {
                 trailFrame := {canvas: trailCanvas, baseRect: this.baseCollapsedRect, edge: this.edge,
                     backdropLuma: lumaBucket / 24.0, scale: this.scale, alpha: this.breathAlpha, baseFloatPx: this.breathBaseFloat,
                     floatPx: this.breathFloat, nudgeElapsed: this.breathNudgeElapsed, nudgeAmp: this.breathNudgeAmp,
-                    breathScale: this.settings.breathScale, alertTier: this.breathAlertTier, pillBmp: this.pillCacheBmp}
+                    breathScale: this.settings.breathScale, alertTier: this.breathAlertTier, pillFrame: this.pillFrame,
+                    storeRect: this.PillCacheRect(r)}
                 trailKey := "trail|" this.pillCacheKey "|" this.edge "|" trailCanvas.x "|" trailCanvas.y
                     . "|" trailCanvas.w "|" trailCanvas.h "|" this.settings.breathScale "|" Round(this.breathNudgeElapsed)
                     . "|" Round(this.breathAlpha * 255) "|" this.breathAlertTier
@@ -7652,10 +7688,16 @@ class AIDock {
             }
             return
         }
-        bmp := collapsed ? this.pillCacheBmp : this.dockCacheBmp
-        if contentKey != this.lastFrame || this.dockSurface.lastBmp != bmp
-            || !this.dockSurface.SetAlpha(r, this.gui.Hwnd, alphaByte / 255.0)
-            this.dockSurface.PresentBitmap(bmp, r, this.gui.Hwnd, alphaByte / 255.0, !!this.expandMotion)
+        if collapsed {
+            layer := {frame: this.pillFrame, rect: r, storeRect: this.PillCacheRect(r)}
+            if contentKey != this.lastFrame || r.w != this.drawnW || r.h != this.drawnH || alphaByte != this.drawnAlpha
+                this.dockSurface.PresentPainted(r, PaintCollapsedPillLayer.Bind(layer), this.gui.Hwnd, alphaByte / 255.0)
+        } else {
+            bmp := this.dockCacheBmp
+            if contentKey != this.lastFrame || this.dockSurface.lastBmp != bmp
+                || !this.dockSurface.SetAlpha(r, this.gui.Hwnd, alphaByte / 255.0)
+                this.dockSurface.PresentBitmap(bmp, r, this.gui.Hwnd, alphaByte / 255.0, !!this.expandMotion)
+        }
         this.lastFrame := contentKey
         this.drawnX := r.x, this.drawnY := r.y
         this.drawnW := r.w, this.drawnH := r.h, this.drawnAlpha := alphaByte

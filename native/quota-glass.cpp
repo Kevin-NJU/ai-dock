@@ -534,11 +534,12 @@ extern "C" __declspec(dllexport) int GradientGlass(
     blurBias = std::min(std::max(0.05f, blurBias), 4.f);
     coreAlpha = std::min(std::max(0.f, coreAlpha), 1.f);
     tintAlpha = std::min(std::max(0.f, tintAlpha), 1.f);
-    const double coreRadius = double(band) + 0.5;
+    // The frost can rise later than the opacity (blurBias above one), so the distances that
+    // saturate both smoothsteps reach one frost band in, and cap has to cover that too.
+    const double frostRadius = double(band) * std::max(1.f, blurBias) + 0.5;
     const GlassFalloff falloff{band, band * blurBias, coreAlpha, tintAlpha,
-                               int(std::ceil(coreRadius * coreRadius))};
-    // Distances at or above cap saturate both smoothsteps even at coverage 128.
-    const int cap = int(std::ceil(double(band) + 1.0));
+                               int(std::ceil(frostRadius * frostRadius))};
+    const int cap = int(std::ceil(frostRadius + 0.5));
     int transparentReach = 0;
     int firstVisible = cap + 1;
     while (firstVisible - transparentReach > 1) {

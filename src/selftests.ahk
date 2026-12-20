@@ -1782,19 +1782,29 @@ TestContextGlass(checks, appCount, wa, quotas, process) {
                     && pos.y + pos.h <= canvas.y + canvas.h, "Sweep trail bounds " label)
                 for elapsed in [110, 205] {
                     trail := {canvas: canvas, baseRect: rect, edge: edge, scale: scale, alpha: 0.8, baseFloatPx: 8.7,
-                        floatPx: 8.7, nudgeElapsed: elapsed, nudgeAmp: 14, alertTier: 0, breathScale: bs, pillFrame: pillFrame}
+                        floatPx: 8.7, nudgeElapsed: elapsed, nudgeAmp: 14, alertTier: 0, breathScale: bs,
+                        pillFrame: pillFrame, storeRect: canvas}
                     baseline := GdiCount()
                     painted := DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail))
                     delta := GdiCount() - baseline
                     Check(checks, painted && delta = 0, "Vector trail " label " at " elapsed " ms GDI delta " delta)
-                    baseline := GdiCount()
-                    bmp := RenderToCachedBitmap(rect.w, rect.h, PaintCollapsedPill.Bind(pillFrame))
+                    ; With a sample of the desktop behind it the trail composes the glass for the
+                    ; stretched pill where it is drawn instead of scaling a baked bitmap.
+                    scene := LayeredSurface(), store := NewBackdrop()
                     try {
-                        trail.pillBmp := bmp
-                        painted := bmp && DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail))
-                    } finally DisposeCachedBitmap(&bmp)
-                    delta := GdiCount() - baseline
-                    Check(checks, painted && delta = 0, "Bitmap trail " label " at " elapsed " ms GDI delta " delta)
+                        scene.RenderToSelf(canvas.w, canvas.h, (g) => GlassShape(g, 0, 0, canvas.w, canvas.h, 0, 0xFF10141C))
+                        BackdropCapture(store, canvas, scene.dc)
+                        pf := pillFrame.Clone(), pf.backdrop := store, pf.edgeFade := 100, pf.surfaceDepth := 0
+                        trail.pillFrame := pf
+                        DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail))
+                        baseline := GdiCount()
+                        painted := DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail))
+                        delta := GdiCount() - baseline
+                    } finally {
+                        FreeBackdrop(store)
+                        scene.Dispose()
+                    }
+                    Check(checks, painted && delta = 0, "Glass trail " label " at " elapsed " ms GDI delta " delta)
                 }
             }
         }
@@ -1808,14 +1818,10 @@ TestContextGlass(checks, appCount, wa, quotas, process) {
                 && pos.y + pos.h <= canvas.y + canvas.h, "trail bounds " edge " " A_Index)
         pillFrame := {rect: rect, scale: 1, sticky: false}
         trail := {canvas: canvas, baseRect: rect, edge: edge, scale: 1, alpha: 0.8, baseFloatPx: 8.7,
-            floatPx: 8.7, nudgeElapsed: 220, nudgeAmp: 14, alertTier: 0, pillFrame: pillFrame}
+            floatPx: 8.7, nudgeElapsed: 220, nudgeAmp: 14, alertTier: 0, pillFrame: pillFrame, storeRect: canvas}
         Check(checks, DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail)), "off-screen trail " edge)
-        bmp := RenderToCachedBitmap(rect.w, rect.h, PaintCollapsedPill.Bind(pillFrame))
-        try {
-            trail.pillBmp := bmp
-            trail.alertTier := 2
-            Check(checks, bmp && DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail)), "cached trail " edge)
-        } finally DisposeCachedBitmap(&bmp)
+        trail.alertTier := 2
+        Check(checks, DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail)), "alert trail " edge)
     }
     trailAfter := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     Check(checks, trailBefore = trailAfter, "trail GDI delta " (trailAfter - trailBefore))
@@ -3220,6 +3226,11 @@ TestSettingsAndUi(checks, apps, wa, process) {
             }
     }
     Check(checks, SettingsHitTest(sLayout, 267, 121) = "hint.edge", "Hint button is hit at its centre")
+    sLayout.hintRect := SettingsHintRect(sLayout, "edge")
+    Check(checks, SettingsHitTest(sLayout, 420, 240) = "hintcard" && SettingsHitTest(sLayout, 300, 400) = ""
+        && SettingsHintRect(sLayout, "edge").h = 124,
+        "An open hint card takes the pointer over the rows it covers")
+    sLayout.hintRect := 0
     hintFrame := sf0.Clone(), hintFrame.hintKey := "edge", hintFrame.hoverKey := ""
     plainFrame := sf0.Clone(), plainFrame.hintKey := "", plainFrame.hoverKey := ""
     withHint := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(hintFrame))
@@ -3823,7 +3834,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
             owner.popCache.painting := false
             Check(checks, owner.ApplyDisplayMetrics(monitor, 1.25) && owner.scale = 1.25
                 && owner.magFrame.icons = owner.icons && owner.icons[1] = owner.allIcons[owner.apps[1].name]
-                && owner.pillCacheBmp && !owner.ApplyDisplayMetrics(monitor.Clone(), 1.25),
+                && owner.pillFrame && !owner.ApplyDisplayMetrics(monitor.Clone(), 1.25),
                 "Dock reloads scaled icons and skips unchanged metrics")
             reduced := monitor.Clone(), reduced.b := 1032
             savedIcons := owner.icons
@@ -3838,6 +3849,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
         win.Dispose()
         SetTimer(owner.quotaTimer, 0)
         owner.DisposeAllIcons()
+        owner.ReleaseBackdrops()
         owner.dockSurface.Dispose()
         for filePath in [path, owner.statePath]
             if FileExist(filePath)

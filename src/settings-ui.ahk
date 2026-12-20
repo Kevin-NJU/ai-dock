@@ -396,8 +396,23 @@ BuildSettingsLayout(page, settings, appData, scale) {
     return layout
 }
 
+SettingsHintRect(layout, hintKey) {
+    hint := layout.controls.Get("hint." hintKey, 0)
+    if !IsObject(hint)
+        return 0
+    lines := SettingsWrap(SettingsHints().Get(hintKey, ""), layout.tab = "More" ? 34 : 44)
+    if layout.tab = "More" {
+        ch := 20 + 16 * lines.Length
+        return {x: hint.x - 104, y: hint.y + 20 + ch <= 424 ? hint.y + 20 : hint.y - ch - 4, w: 240, h: ch}
+    }
+    ch := 124
+    return {x: 56, y: hint.y + 24 + ch <= 424 ? hint.y + 24 : hint.y - ch - 6, w: 508, h: ch}
+}
+
 SettingsHitTest(layout, lx, ly) {
     x := lx / layout.scale, y := ly / layout.scale
+    if layout.HasOwnProp("hintRect") && IsObject(layout.hintRect) && DockContains(layout.hintRect, x, y)
+        return "hintcard"
     for key, c in layout.controls {
         if c.kind = "slider" && y >= c.y && y < c.y + c.h && x >= c.x - 8 && x <= c.x + c.w + 8 {
             if !c.locked
@@ -725,31 +740,31 @@ PaintSettingsCard(g, x, y, w, h) {
 }
 
 PaintSettingsHint(g, frame, layout, hintKey, white, muted) {
-    hint := layout.controls.Get("hint." hintKey, 0)
-    if !IsObject(hint)
+    card := SettingsHintRect(layout, hintKey)
+    if !IsObject(card)
         return
     lines := SettingsWrap(SettingsHints().Get(hintKey, ""), layout.tab = "More" ? 34 : 44)
+    PaintSettingsCard(g, card.x, card.y, card.w, card.h)
     if layout.tab = "More" {
-        cw := 240, ch := 20 + 16 * lines.Length
-        cy := hint.y + 20 + ch <= 424 ? hint.y + 20 : hint.y - ch - 4
-        PaintSettingsCard(g, hint.x - 104, cy, cw, ch)
         for i, line in lines
-            GlassText(g, line, hint.x - 90, cy + 9 + (i - 1) * 16, cw - 28, 18, 11.5, 0, white)
+            GlassText(g, line, card.x + 14, card.y + 9 + (i - 1) * 16, card.w - 28, 18, 11.5, 0, white)
         return
     }
-    cw := 508, ch := 124
-    cy := hint.y + 24 + ch <= 424 ? hint.y + 24 : hint.y - ch - 6
-    PaintSettingsCard(g, 56, cy, cw, ch)
-    PaintSettingsFigure(g, hintKey, 68, cy + 10, 196, 104, frame)
+    PaintSettingsFigure(g, hintKey, card.x + 12, card.y + 10, 196, 104, frame)
     for i, line in lines
-        GlassText(g, line, 278, cy + 12 + (i - 1) * 19, 272, 20, 12.5, 0, white)
+        GlassText(g, line, card.x + 222, card.y + 12 + (i - 1) * 19, 272, 20, 12.5, 0, white)
 }
 
 SettingsFigureScene(g, x, y, w, h) {
     GlassShape(g, x, y, w, h, 12, 0xFF0D121A)
-    GlassDisc(g, x + w * 0.22, y + h * 0.6, h * 0.5, 0x402563EB)
-    GlassDisc(g, x + w * 0.6, y + h * 0.3, h * 0.42, 0x38DB2777)
-    GlassDisc(g, x + w * 0.86, y + h * 0.72, h * 0.46, 0x3016A34A)
+    path := CreateRoundedRectPath(x, y, w, h, 12)
+    try {
+        Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 0)
+        GlassDisc(g, x + w * 0.22, y + h * 0.6, h * 0.5, 0x402563EB)
+        GlassDisc(g, x + w * 0.6, y + h * 0.3, h * 0.42, 0x38DB2777)
+        GlassDisc(g, x + w * 0.86, y + h * 0.72, h * 0.46, 0x3016A34A)
+        Gp("ResetClip", "Ptr", g)
+    } finally Gp("DeletePath", "Ptr", path)
 }
 
 SettingsFigureFrost(g, x, y, w, h, r, coreAlpha, band, layers := 8) {
@@ -964,6 +979,7 @@ class DockContextMenu {
     OnDisplayChange(newScale) {
         Critical(100)
         this.Close(true)
+        BackdropInvalidate(this.backdrop)
         this.scale := newScale
         if !this.surface.painting
             this.surface.Dispose()
@@ -1002,7 +1018,7 @@ class DockContextMenu {
         ; One sample of what is behind the menu, taken before the window is first shown.
         BackdropRefresh(this.backdrop, this.fullRect, NowMs(), 0, this.gui.Hwnd)
         key := this.scale "|" sticky "|" opacity "|" depth "|" fade "|" this.backdrop.serial
-            . "|" this.hoverKey "|" this.pressKey
+            . "|" this.owner.settings.glassTint "|" this.hoverKey "|" this.pressKey
         if this.cacheBmp && this.cacheKey = key
             return false
         this.layout := BuildContextMenuLayout(sticky, this.scale)
@@ -1040,6 +1056,7 @@ class DockContextMenu {
             this.motion := this.t := this.curRect := 0
             this.gui.Hide()
             this.ReleaseCache()
+            BackdropInvalidate(this.backdrop)
         } else {
             this.motion := {from: this.t, to: 0, start: NowMs()}
             this.owner.SetFrameRate(8)
@@ -1394,6 +1411,7 @@ class SettingsWindow {
 
     OnDisplayChange(ownerScale) {
         Critical(100)
+        BackdropInvalidate(this.backdrop)
         newScale := ComputeSettingsFitScale(this.owner.wa, ownerScale)
         scaleChanged := Abs(newScale - this.scale) > 0.001
         this.scale := newScale
@@ -1847,6 +1865,7 @@ class SettingsWindow {
     BuildFrame(fx := 0) {
         this.appData := ResolveEffectiveApps(this.owner.allApps, this.settings)
         this.layout := BuildSettingsLayout(this.tab, this.settings, this.appData, this.scale)
+        this.layout.hintRect := this.hintKey != "" ? SettingsHintRect(this.layout, this.hintKey) : 0
         if this.layout.controls.Has("startup")
             this.layout.controls["startup"].value := this.StartupEnabled()
         if !IsObject(fx)
@@ -2115,6 +2134,8 @@ class SettingsWindow {
                 this.hintKey := this.hintKey = target ? "" : target
                 return this.Paint()
             }
+            case "hintcard":
+                return this.Paint()
             case "nav", "back":
                 this.tab := parts[1] = "back" ? "Appearance" : parts[2]
                 this.hintKey := ""
