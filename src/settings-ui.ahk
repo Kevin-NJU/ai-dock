@@ -921,7 +921,7 @@ PaintContextMenuGlass(frame, g) {
     Gp("ResetWorldTransform", "Ptr", g)
     Gp("ScaleWorldTransform", "Ptr", g, "Float", layout.scale, "Float", layout.scale, "Int", 0)
     glassOpacity := frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88
-    op := Min(1.0, Max(0.55, glassOpacity / 100.0))
+    op := Min(1.0, Max(0.55, glassOpacity / 100.0)) * GlassTintGain()
     w := layout.w - 2, h := layout.h - 2
     menuPath := CreateRoundedRectPath(1, 1, w, h, 16)
     try {
@@ -2096,7 +2096,7 @@ class SettingsWindow {
                     this.MapUnfoldPoint(&x, &y)
                 hit := SettingsHitTest(this.layout, x, y)
                 delta := (wParam << 32) >> 48
-                if hit = "" || !delta
+                if hit = "" || hit = "hintcard" || !delta
                     return
                 c := this.layout.controls[hit]
                 if c.kind = "slider" || c.kind = "value" {
@@ -2355,6 +2355,8 @@ class SettingsWindow {
             DllCall("TrackMouseEvent", "Ptr", track)
             if hit != this.hoverKey
                 this.SetHover(hit)
+        } else if msg = 0x201 && hit = "hintcard" {
+            return 0
         } else if msg = 0x201 && hit != "" {
             c := this.layout.controls[hit]
             if this.hintKey != "" && c.kind != "hint" {

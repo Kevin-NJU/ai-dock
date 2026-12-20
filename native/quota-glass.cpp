@@ -238,7 +238,7 @@ extern "C" __declspec(dllexport) int DiffuseGlass(const uint8_t* src,int w,int h
 
 namespace {
 // The binary vertical transform only needs the last outside sample in each direction.
-// Keep the running distances in 16-bit lanes: cap + height is at most 20481.
+// Keep the running distances in 16-bit lanes, capped at cap so a tall column cannot wrap.
 template<bool merge>
 void glassVertical(const uint32_t* mask, uint16_t* row, uint16_t* running,
                    int width, int cap) noexcept {
@@ -251,7 +251,7 @@ void glassVertical(const uint32_t* mask, uint16_t* row, uint16_t* running,
         const auto inside = _mm_packs_epi32(_mm_srai_epi32(first, 31), _mm_srai_epi32(second, 31));
         auto* state = reinterpret_cast<__m128i*>(running + x);
         auto* output = reinterpret_cast<__m128i*>(row + x);
-        const auto distance = _mm_and_si128(_mm_add_epi16(_mm_loadu_si128(state), one), inside);
+        const auto distance = _mm_and_si128(_mm_min_epi16(_mm_add_epi16(_mm_loadu_si128(state), one), limit), inside);
         _mm_storeu_si128(state, distance);
         if constexpr (merge) {
             _mm_storeu_si128(output, _mm_min_epi16(_mm_min_epi16(distance, _mm_loadu_si128(output)), limit));
@@ -260,9 +260,9 @@ void glassVertical(const uint32_t* mask, uint16_t* row, uint16_t* running,
         }
     }
     for (; x < width; ++x) {
-        running[x] = (mask[x] >> 31) ? running[x] + 1 : 0;
+        running[x] = (mask[x] >> 31) ? std::min<uint16_t>(running[x] + 1, static_cast<uint16_t>(cap)) : 0;
         if constexpr (merge) {
-            row[x] = std::min({row[x], running[x], static_cast<uint16_t>(cap)});
+            row[x] = std::min(row[x], running[x]);
         } else {
             row[x] = running[x];
         }

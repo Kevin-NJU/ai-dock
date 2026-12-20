@@ -666,14 +666,14 @@ PaintQuotaPopoverStatic(frame, g) {
     if full.w > 3 && full.h > 3 {
         ; The backdrop is part of the static layer, so it scales with the frame while the popover
         ; unfolds instead of being captured again on every frame of the motion.
-        shellPath := CreateRoundedRectPath(0.75, 0.75, full.w - 1.5, full.h - 1.5, radius)
+        shellPath := CreateRoundedRectPath(1, 1, full.w - 2, full.h - 2, radius)
         try {
             fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
-            if !PaintGradientGlass(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
+            if !PaintGradientGlass(g, frame, shellPath, 1, 1, full.w - 2, full.h - 2,
                 {tint: GlassCoreTint(GlassTintPct), top: depth ? 0x272E3C : 0x1B202B, bot: depth ? 0x090C12 : 0x111520,
                 band: GlassBandPx(full.w, full.h, frame.scale, fade), origin: {x: 0, y: 0}}) {
-                PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5, 1.0, {x: 0, y: 0})
-                PaintGlassPath(g, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
+                PaintPanelBackdrop(g, frame, shellPath, 1, 1, full.w - 2, full.h - 2, 1.0, {x: 0, y: 0})
+                PaintGlassPath(g, shellPath, 1, 1, full.w - 2, full.h - 2,
                     BackdropTint(depth ? 0xFA272E3C : 0xFA1B202B, 0.66 * GlassTintGain()), 0, 1,
                     BackdropTint(depth ? 0xFC0A0E15 : 0xFC0C1019, 0.78 * GlassTintGain()))
             }
@@ -4153,6 +4153,7 @@ PaintCollapsedPillTrail(frame, g) {
             pf.rect := {x: 0, y: 0, w: curW, h: curH, vertical: base.vertical}
             store := frame.HasOwnProp("storeRect") && IsObject(frame.storeRect) ? frame.storeRect : canvas
             pf.glassOrigin := {x: store.x - canvas.x - curX, y: store.y - canvas.y - curY}
+            pf.glassAlpha := frame.alpha
             PaintCollapsedPill(pf, g)
         }
         finally Gp("ResetWorldTransform", "Ptr", g)
@@ -4226,10 +4227,16 @@ FreeBackdropDib(dib) {
         return
     if dib.oldBitmap
         DllCall("gdi32\SelectObject", "Ptr", dib.dc, "Ptr", dib.oldBitmap, "Ptr")
-    if dib.dib && !DllCall("gdi32\DeleteObject", "Ptr", dib.dib)
-        throw OSError()
-    if dib.dc && !DllCall("gdi32\DeleteDC", "Ptr", dib.dc)
-        throw OSError()
+    if dib.dib {
+        if !DllCall("gdi32\DeleteObject", "Ptr", dib.dib)
+            throw OSError()
+        dib.dib := 0
+    }
+    if dib.dc {
+        if !DllCall("gdi32\DeleteDC", "Ptr", dib.dc)
+            throw OSError()
+        dib.dc := 0
+    }
 }
 
 FreeBackdrop(store) {
@@ -4288,11 +4295,15 @@ BackdropCapture(store, rect, sourceDC := 0) {
     t0 := QpcMs(), t1 := t0, t2 := t0
     try {
         if !DllCall("gdi32\BitBlt", "Ptr", store.sharp.dc, "Int", 0, "Int", 0, "Int", w, "Int", h,
-            "Ptr", screen, "Int", Round(rect.x), "Int", Round(rect.y), "UInt", BackdropRop())
+            "Ptr", screen, "Int", Round(rect.x), "Int", Round(rect.y), "UInt", BackdropRop()) {
+            store.captured := false
             return false
+        }
         DllCall("gdi32\GdiFlush")
-        if !BackdropStretch(store.small, store.sharp.dc, 0, 0, w, h)
+        if !BackdropStretch(store.small, store.sharp.dc, 0, 0, w, h) {
+            store.captured := false
             return false
+        }
         DllCall("gdi32\GdiFlush")
         t1 := QpcMs()
         BlurGlassSample(store.small, store.big)
@@ -4623,7 +4634,8 @@ PaintCollapsedPill(frame, g) {
         top := LerpArgb(top, 0xFFFFFFFF, 0.1), bottom := LerpArgb(bottom, 0xFF000000, 0.3)
     }
     if !frame.HasOwnProp("contentOnly") || !frame.contentOnly
-        PaintPillGlass(g, frame, r.w, r.h, edge, innerR, outerR, top, bottom, hasTelemetry, theme, depth)
+        PaintPillGlass(g, frame, r.w, r.h, edge, innerR, outerR, top, bottom, hasTelemetry, theme, depth,
+            frame.HasOwnProp("glassOrigin") ? frame.glassOrigin : 0)
     if !hasTelemetry {
         thin := Max(1.0, 1.5 * frame.scale)
         bw := r.vertical ? thin : r.w * 0.42, bh := r.vertical ? r.h * 0.42 : thin
@@ -4661,9 +4673,12 @@ PaintPillGlass(g, frame, w, h, edge, innerR, outerR, top, bottom, hasTelemetry, 
     pillPath := CreateRoundedRectPath(1, 1, w - 2, h - 2, EdgeTabRadii(edge, innerR, outerR))
     try {
         if !PaintGradientGlass(g, frame, pillPath, 1, 1, w - 2, h - 2,
-            {tint: GlassCoreTint(GlassTintPct) * (theme.isLight ? 0.85 : 1.0), top: glassTop, bot: glassBot,
+            {alpha: frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0,
+            tint: GlassCoreTint(GlassTintPct) * (theme.isLight ? 0.85 : 1.0), top: glassTop, bot: glassBot,
             origin: IsObject(origin) ? origin : {x: 0, y: 0}, band: GlassBandPx(w, h, frame.scale, fade)}) {
-            GlassEdgeTab(g, 1, 1, w - 2, h - 2, edge, innerR, outerR, top,
+            top := ScaleArgbAlpha(top, frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0)
+        bottom := ScaleArgbAlpha(bottom, frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0)
+        GlassEdgeTab(g, 1, 1, w - 2, h - 2, edge, innerR, outerR, top,
                 ScaleArgbAlpha(hasTelemetry ? theme.telOuterRim : theme.outerRim, 0.5), Max(1.0, frame.scale * 0.7), bottom)
             GlassEdgeTab(g, 2, 2, w - 4, h - 4, edge, Max(0, innerR - 1), Max(0, outerR - 1),
                 0, ScaleArgbAlpha(hasTelemetry ? theme.telInnerRim : theme.innerRim, 0.35), Max(0.9, frame.scale * 0.55))
@@ -4708,14 +4723,14 @@ PaintPillMeter(g, vertical, start, cross, length, thickness, pct, color, timePct
 PaintIslandShell(frame, g, palette) {
     r := frame.rect, depth := SurfaceDepthMode(frame)
     radius := Round(24 * frame.scale)
-    shellPath := CreateRoundedRectPath(0.75, 0.75, r.w - 1.5, r.h - 1.5, radius)
+    shellPath := CreateRoundedRectPath(1, 1, r.w - 2, r.h - 2, radius)
     try {
         fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
-        if !PaintGradientGlass(g, frame, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5,
+        if !PaintGradientGlass(g, frame, shellPath, 1, 1, r.w - 2, r.h - 2,
             {tint: GlassCoreTint(GlassTintPct) * 0.9, top: depth ? 0x22252D : 0x16171B, bot: depth ? 0x0B0C0F : 0x131418, origin: {x: 0, y: 0},
             band: GlassBandPx(r.w, r.h, frame.scale, fade)}) {
-            PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5)
-            PaintGlassPath(g, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5,
+            PaintPanelBackdrop(g, frame, shellPath, 1, 1, r.w - 2, r.h - 2)
+            PaintGlassPath(g, shellPath, 1, 1, r.w - 2, r.h - 2,
                 BackdropTint(depth ? 0xDF22252D : 0xDF16171B, 0.55 * GlassTintGain()), 0, 1,
                 BackdropTint(depth ? 0xEA0C0D10 : 0xEA101114, 0.55 * GlassTintGain()))
         }
@@ -5189,12 +5204,13 @@ PaintDockGlass(frame, g) {
         capPath := CreateLiquidCapsulePath(bounds.x, bounds.y, bounds.w, bounds.h, radius, edge, items, frame.scale)
         if hasCanvas
             PaintCapsuleDropShadow(g, capPath, frame.scale, depth, opacity, edge)
-        ; The box follows the wave: it grows past the base rect on the side the icons lift.
-        bulge := layout.maxBulge ? Ceil(layout.maxBulge) + 2 : 0
-        extra := !r.vertical ? bulge : 0, side := r.vertical ? bulge : 0
+        ; The box is the outline's own bounds, so the wave is never cut off where it lifts.
+        pathBounds := Buffer(16)
+        Gp("GetPathWorldBounds", "Ptr", capPath, "Ptr", pathBounds, "Ptr", 0, "Int", 0)
         ; The blurred backdrop replaces the opaque backing: the shell still separates from the
         ; desktop, but what is behind it is blurred instead of hidden.
-        glassBox := {x: bounds.x - side, y: bounds.y - extra, w: bounds.w + 2 * side, h: bounds.h + 2 * extra}
+        glassBox := {x: NumGet(pathBounds, 0, "Float"), y: NumGet(pathBounds, 4, "Float"),
+            w: NumGet(pathBounds, 8, "Float"), h: NumGet(pathBounds, 12, "Float")}
         backdropOrigin := frame.HasOwnProp("backdropOrigin") ? frame.backdropOrigin : 0
         edgeFade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
         if !PaintGradientGlass(g, frame, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
@@ -7544,16 +7560,18 @@ class AIDock {
                 contentKey .= "|" this.contextRevision "|" this.quotaMtime
             pillBackdrop := this.BackdropStore("pill")
             ; The pill stays on screen for hours, so what is behind it is sampled again every
-            ; second instead of once per opening.
-            ; The pill stays on screen for hours, so what is behind it is sampled again every
-            ; second. A failed sample keeps the previous one instead of dropping to the flat plate.
+            ; second. A failed sample drops to the flat plate and is tried again a second later.
             if BackdropLive() && (!pillBackdrop.captured || now - pillBackdrop.at >= 1000) {
                 pillBackdrop.at := now
                 try {
-                    if BackdropCapture(pillBackdrop, this.PillCacheRect(r))
+                    if BackdropCapture(pillBackdrop, this.pillStoreRect := this.PillCacheRect(r))
+                        this.pillCacheKey := ""
+                    else
                         this.pillCacheKey := ""
                 }
             }
+            if !this.HasOwnProp("pillStoreRect") || !IsObject(this.pillStoreRect)
+                this.pillStoreRect := this.PillCacheRect(r)
             contentKey .= "|b" pillBackdrop.serial "|f" this.settings.edgeFade "|t" this.settings.glassTint
             if !pillBackdrop.captured
                 contentKey .= "|plate"
@@ -7571,7 +7589,7 @@ class AIDock {
                     backdropLuma: lumaBucket / 24.0, scale: this.scale, alpha: this.breathAlpha, baseFloatPx: this.breathBaseFloat,
                     floatPx: this.breathFloat, nudgeElapsed: this.breathNudgeElapsed, nudgeAmp: this.breathNudgeAmp,
                     breathScale: this.settings.breathScale, alertTier: this.breathAlertTier, pillFrame: this.pillFrame,
-                    storeRect: this.PillCacheRect(r)}
+                    storeRect: this.pillStoreRect}
                 trailKey := "trail|" this.pillCacheKey "|" this.edge "|" trailCanvas.x "|" trailCanvas.y
                     . "|" trailCanvas.w "|" trailCanvas.h "|" this.settings.breathScale "|" Round(this.breathNudgeElapsed)
                     . "|" Round(this.breathAlpha * 255) "|" this.breathAlertTier
@@ -7679,7 +7697,8 @@ class AIDock {
             }
         }
         ; Drag and snap can update position while the pixels stay identical.
-        if contentKey = this.lastFrame && r.w = this.drawnW && r.h = this.drawnH && alphaByte = this.drawnAlpha {
+        if contentKey = this.lastFrame && r.w = this.drawnW && r.h = this.drawnH && alphaByte = this.drawnAlpha
+            && (!collapsed || (r.x = this.drawnX && r.y = this.drawnY)) {
             if r.x != this.drawnX || r.y != this.drawnY {
                 if !DllCall("SetWindowPos", "Ptr", this.gui.Hwnd, "Ptr", 0, "Int", r.x, "Int", r.y,
                     "Int", 0, "Int", 0, "UInt", 0x15)
@@ -7689,7 +7708,7 @@ class AIDock {
             return
         }
         if collapsed {
-            layer := {frame: this.pillFrame, rect: r, storeRect: this.PillCacheRect(r)}
+            layer := {frame: this.pillFrame, rect: r, storeRect: this.pillStoreRect}
             if contentKey != this.lastFrame || r.w != this.drawnW || r.h != this.drawnH || alphaByte != this.drawnAlpha
                 this.dockSurface.PresentPainted(r, PaintCollapsedPillLayer.Bind(layer), this.gui.Hwnd, alphaByte / 255.0)
         } else {

@@ -3253,6 +3253,16 @@ TestSettingsAndUi(checks, apps, wa, process) {
     Check(checks, win.hintKey = "", "Clicking the same hint button closes its card")
     win.hintKey := "edge", win.OnEscape()
     Check(checks, win.hintKey = "" && win.visible, "Escape closes an open hint before the panel")
+    sLayout.hintRect := SettingsHintRect(sLayout, "edge")
+    win.layout := sLayout, win.hintKey := "edge"
+    tintBefore := owner.settings.glassTint
+    cardPoint := 420 | (240 << 16)
+    win.Mouse(0, cardPoint, 0x201, win.gui.Hwnd), win.Mouse(0, cardPoint, 0x202, win.gui.Hwnd)
+    win.OnKeyMsg(120 << 16, cardPoint, 0x20A, win.gui.Hwnd)
+    Check(checks, owner.settings.glassTint = tintBefore && win.hintKey = "edge" && win.captureKey = ""
+        && win.pressCaptureKey = "", "Clicks and the wheel on an open hint card reach nothing underneath (tint "
+        owner.settings.glassTint "/" tintBefore ", hint " win.hintKey ", capture " win.captureKey ", press " win.pressCaptureKey ")")
+    sLayout.hintRect := 0
     win.hintKey := "edge"
     win.Click(sLayout.controls["nav.More"])
     Check(checks, win.tab = "More" && win.hintKey = "", "The More link opens the second page and closes the hint")
