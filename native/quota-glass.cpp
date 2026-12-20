@@ -531,7 +531,7 @@ extern "C" __declspec(dllexport) int GradientGlass(
 
     // Number first makes NaNs use the same lower bound as negative infinity.
     band = std::min(std::max(1.f, band), 4096.f);
-    blurBias = std::min(std::max(0.05f, blurBias), 1.f);
+    blurBias = std::min(std::max(0.05f, blurBias), 4.f);
     coreAlpha = std::min(std::max(0.f, coreAlpha), 1.f);
     tintAlpha = std::min(std::max(0.f, tintAlpha), 1.f);
     const double coreRadius = double(band) + 0.5;
