@@ -630,7 +630,7 @@ TestRoutePanel(checks) {
     } finally FileDelete(path)
     rect := {x: 0, y: 0, w: QuotaDeckWidth(1, true), h: QuotaDeckHeight(1) + 2 * QuotaDeckPadPx()}
     base := {rect: rect, full: rect, scale: 1, quota: q, name: "Codex", activeStatus: "active",
-        surfaceDepth: 1, showPaceTicks: true, route: "openai", routeUi: true,
+        surfaceDepth: 1, route: "openai", routeUi: true,
         tangmao: wallet, nowMs: 1800, routeMix: 0.0,
         routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
     layers := OrderQuotaLayers("Codex", QuotaLayerDefinitions("Codex", q), {orders: Map(), maxSeq: 0}, A_Now)
@@ -822,7 +822,7 @@ TestQuotaDeck(checks) {
 
     agRect := {x: 0, y: 0, w: 440, h: QuotaDeckHeight(2) + 2 * QuotaDeckPadPx()}
     restFrame := {rect: agRect, full: agRect, scale: 1, quota: qAg,
-        deck: {layers: agLayers, values: [0.0, 0.0], reveal: 1.0, hover: 0}, showPaceTicks: true, badge: "AG"}
+        deck: {layers: agLayers, values: [0.0, 0.0], reveal: 1.0, hover: 0}, badge: "AG"}
     layout := ComputeQuotaDeckLayout(restFrame)
     Flat(xf) => xf.m11 = 1 && xf.m12 = 0 && xf.m21 = 0 && xf.m22 = 1
     first := layout.items[1], second := layout.items[2]
@@ -917,9 +917,6 @@ TestQuotaDeck(checks) {
     switchProbe.UpdateQuotaDeckState(switchDisp, 1310, secondX, secondY)
     Check(checks, switchProbe.deckHoverLayer = 2 && switchProbe.deckCommitX = secondX
         && switchProbe.deckCommitY = secondY, "Three-layer pill switch commits after 110 ms")
-
-    Check(checks, QuotaDeckTickReveal(1, -1) = 0 && QuotaDeckTickReveal(0, 50) = 0
-        && QuotaDeckTickReveal(1, 50) = 1, "Pace ticks reveal in sync and stay absent without timing data")
 
     probe := {base: AIDock.Prototype, popT: 0.77, popMotion: 0}
     disp := {hover: 1, contentKey: "quota|test", layers: agLayers, quota: qAg, fullRect: agRect, scale: 1}
@@ -1287,7 +1284,7 @@ TestTubePlainDraw(checks) {
                 deck := {layers: layers, values: state, reveal: 1.0, elapsedMs: 1500,
                     pointerX: -1, pointerY: -1, hover: 0, petal: 0}
                 frame := {rect: rect, full: rect, scale: 1, deck: deck, quota: q, icon: icons[1], badge: app.badge,
-                    showPaceTicks: true, surfaceDepth: 1, route: "openai", routeUi: false, nowMs: 500,
+                    surfaceDepth: 1, route: "openai", routeUi: false, nowMs: 500,
                     tangmao: 0, routeMix: 0.0, routeBtn: 0}
                 surface := LayeredSurface()
                 try {
@@ -2195,11 +2192,14 @@ TestDeckMotionTrace(checks) {
 
     ; A pointer that moves from the petal onto its callout keeps the petal lifted, and one that
     ; crossed the gap in a single step picks the petal up again.
-    probe5 := {base: AIDock.Prototype, popT: 1, popMotion: 0}
-    disp5 := {hover: 1, contentKey: "quota|trace5", layers: [layer], quota: quota, fullRect: rect, scale: 1}
+    probe5 := {base: AIDock.Prototype, popT: 1, popMotion: 0, settings: DefaultSettings("top")}
+    ; The real Codex card: the one-layer card that carries the route switch in its callout.
+    rect5 := {x: 0, y: 0, w: QuotaDeckWidth(1, true), h: QuotaDeckHeight(1) + 2 * QuotaDeckPadPx()}
+    quota5 := {lines: rows, updatedAt: "10:30"}
+    disp5 := {hover: 1, contentKey: "quota|trace5", layers: [layer], quota: quota5, fullRect: rect5, scale: 1, routeUi: true}
     probe5.UpdateQuotaDeckState(disp5, 1000, -1, -1)
     probe5.UpdateQuotaDeckState(disp5, 3000, -1, -1)
-    layout5 := ComputeQuotaDeckLayout({rect: rect, full: rect, scale: 1, quota: quota, deck: disp5.deck})
+    layout5 := ComputeQuotaDeckLayout({rect: rect5, full: rect5, scale: 1, quota: quota5, deck: disp5.deck})
     item5 := layout5.items[1], arcR5 := item5.coreR - 8.5
     rad5 := 300 * 0.017453292519943295
     now := 3000
@@ -2207,19 +2207,22 @@ TestDeckMotionTrace(checks) {
         now += 16
         probe5.UpdateQuotaDeckState(disp5, now, item5.cx + arcR5 * Cos(rad5), item5.cy + arcR5 * Sin(rad5))
     }
-    box5 := QuotaCalloutBox(0, {rect: rect, full: rect, scale: 1, quota: quota, deck: disp5.deck}, layout5, item5, 1)
-    Check(checks, IsObject(box5) && probe5.deckPetal = 1, "A hovered petal has a callout to move onto")
+    frame5 := {rect: rect5, full: rect5, scale: 1, quota: quota5, deck: disp5.deck, routeUi: true}
+    box5 := QuotaCalloutBox(0, frame5, layout5, item5, 1)
+    Check(checks, IsObject(box5) && box5.toggleH > 0 && probe5.deckPetal = 1, "A hovered petal has a callout to move onto")
     if IsObject(box5) {
+        layout5.calloutBox := box5
+        right5 := RouteButtonRects(frame5, layout5)[2]
         calloutX := box5.x + box5.w / 2, calloutY := box5.y + box5.h / 2
         held := true
         Loop 20 {
             now += 16
-            probe5.UpdateQuotaDeckState(disp5, now, calloutX, calloutY)
+            probe5.UpdateQuotaDeckState(disp5, now, right5.x + 5, right5.y + 5)
             held := held && probe5.deckPetal = 1 && probe5.petalLifts.Has("1|1") && probe5.petalLifts["1|1"].val > 0.9
         }
-        Check(checks, held, "Moving onto the callout keeps the petal lifted")
+        Check(checks, held, "Moving onto the callout's route switch keeps the petal lifted")
         now += 16
-        probe5.UpdateQuotaDeckState(disp5, now, rect.x + 2, rect.y + 2)
+        probe5.UpdateQuotaDeckState(disp5, now, rect5.x + 2, rect5.y + 2)
         dropped := !probe5.deckPetal
         Loop 20 {
             now += 16
@@ -2488,7 +2491,7 @@ RunGlassRenderingChecks() {
     rect := {x: 0, y: 0, w: 440, h: 308}
     row := {label: "Primary", pct: 25, value: "25%", reset: "Daily", timePct: 15}
     layer := {kind: "single", label: "Source", order: 1, rows: [row]}
-    frame := {rect: rect, full: rect, scale: 1, quota: {lines: [row]}, showPaceTicks: false,
+    frame := {rect: rect, full: rect, scale: 1, quota: {lines: [row]},
         deck: {layers: [layer], values: [0.0], reveal: 1.0, hover: 0}}
     item := ComputeQuotaDeckLayout(frame).items[1], radius := item.coreR - Round(8.5)
     Pixel(bmp, deg) {
@@ -2515,10 +2518,6 @@ RunGlassRenderingChecks() {
         Check(checks, (filled >> 24) > (empty >> 24) && (filled & 255) > (empty & 255)
             && ((meniscus >> 16) & 255) > ((filled >> 16) & 255),
             "R6 quota fill, empty channel and bright meniscus")
-        frame.showPaceTicks := true
-        ticks := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
-        Check(checks, Pixel(ticks, -144) != Pixel(bmp, -144) && Pixel(ticks, 25) = empty, "R6 pace ticks follow source time")
-        DisposeCachedBitmap(&ticks)
         row.pct := 100
         ticks := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
         Check(checks, (Pixel(ticks, 25) >> 24) > (empty >> 24), "R6 full quota closes the liquid loop")
@@ -2527,7 +2526,7 @@ RunGlassRenderingChecks() {
         DisposeCachedBitmap(&ticks)
     }
     paired := {kind: "pair", label: "Pair", order: 1, rows: [row, row]}
-    frame.deck.layers := [paired], frame.showPaceTicks := false
+    frame.deck.layers := [paired]
     bmp := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
     try {
         gap := DeckBandGapDeg(radius, DeckTubeWidth(DeckStroke(0, 1), 1), 1)
@@ -2571,7 +2570,6 @@ RunGlassRenderingChecks() {
             && TestPixelAlpha(bmp, 48, 28) = 255, "R7 rear quota strokes feather away from the icon")
     } finally DisposeCachedBitmap(&bmp)
     frame.deck.layers := [layer, layer], frame.deck.values := [0.0, 0.0]
-    frame.showPaceTicks := false
     layout := ComputeQuotaDeckLayout(frame), face := layout.items[1], back := layout.items[2]
     back.behind := 1, back.overlap := 0
     bmp := RenderToCachedBitmap(rect.w, rect.h, PaintVisibleQuotaLayer.Bind(frame, , back, layout, [back, face], 1))
@@ -2597,7 +2595,7 @@ RunDeckInvalidationChecks(checks) {
     rows := [{label: "5h Window", pct: 28, value: "28%", reset: "Resets 12/20 00:38", timePct: 9, window: "5h"},
         {label: "Weekly", pct: 64, value: "64%", reset: "Resets 12/24 19:10", timePct: 40, window: "weekly"}]
     layer := {kind: "pair", label: "OpenAI", order: 1, rows: rows}
-    frame := {rect: rect, full: rect, scale: 2, quota: {lines: rows}, showPaceTicks: false,
+    frame := {rect: rect, full: rect, scale: 2, quota: {lines: rows},
         tangmao: {ok: true, stale: false, balance: 177.03, unit: "USD", updatedAt: "21:01"},
         deck: {layers: [layer], values: [1.0], reveal: 1.0, hover: 1, petal: 1, petalT: 1.0,
             lifts: Map("1|1", 1.0), calloutKey: "1|1"}}
@@ -2635,7 +2633,7 @@ RunDeckInvalidationChecks(checks) {
     render := module ? DllCall("GetProcAddress", "Ptr", module, "AStr", "RenderTube", "Ptr") : 0
     if render {
         TubeAt(ms) => DeckTubePixels(render, 64, 20, 8, 1, -90, 180, 0.7, 0xFF38BDF8, 1.0,
-            0.8, 0.6, ms, 0, 0, 0, 1.0, 0, 7)
+            0.8, 0.6, ms, 0, 0, 0, 7)
         p0 := TubeAt(0), p100 := TubeAt(100), p133 := TubeAt(133)
         ; A settled popover paints every 100 ms; reusing the previous pixels there halves the glint
         ; to 5 fps. Consecutive animation frames still alternate.
@@ -2787,7 +2785,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
         && s.magRadius = 1.65 && s.glassOpacity = 88 && s.glassTint = 100 && !s.surfaceDepth && s.breathLevel = 1 && s.breathScale = 40 && s.hideDelayMs = 400
         && s.expandMs = 420 && s.collapseMs = 280 && s.jellyBounce = 40 && s.controlMotion = 2 && s.controlMorph
         && s.popoverDelayMs = 300 && s.showTelemetryPill && s.showSecondIsland && s.quotaRefreshSec = 60
-        && s.contextRefreshSec = 5 && s.showPaceTicks && s.warnTokensK = 150 && s.critTokensK = 250
+        && s.contextRefreshSec = 5 && s.warnTokensK = 150 && s.critTokensK = 250
         && s.warnPct = 50 && s.critPct = 75 && !s.appOrder.Length && !s.disabledApps.Count, "Settings defaults")
     Check(checks, s.codexCliRoute = "openai" && NormalizeCodexRoute("TANGMAO") = "tangmao"
         && NormalizeCodexRoute(" tangmao ") = "tangmao" && NormalizeCodexRoute("weird") = "openai"

@@ -150,11 +150,16 @@ QuotaDeckArea(frame) {
     return {x: S(12), y: top, w: full.w - S(24), h: full.h - top - bottom}
 }
 
-QuotaDeckTickReveal(reveal, timePct) {
-    if timePct < 0
-        return 0
-    at := 0.65 * Min(100, Max(0, timePct)) / 100.0
-    return Min(1.0, Max(0.0, (reveal - at) / Max(0.001, 1.0 - at)))
+; How visible a petal's callout is: it follows the lift and fades while any ring is travelling.
+; Painting, hit-testing and hover retention all read this one value.
+QuotaCalloutAlpha(frame, layout, item, lift) {
+    settle := Min(1.0, Max(0.0, (item.e - 0.9) / 0.08))
+    for other in layout.items {
+        if other.index != item.index
+            ; A ring caught mid-travel fades the text out smoothly instead of cutting it off.
+            settle := Min(settle, Max(0.0, 1.0 - 4.0 * other.e * (1.0 - other.e)))
+    }
+    return lift * settle
 }
 
 ComputeDiscTransform3D(yawDeg, pitchDeg, rollDeg) {
@@ -428,12 +433,9 @@ PaintQuotaDeckArcs(frame, g, item, opacity) {
     lifts := deck.HasOwnProp("lifts") ? deck.lifts : 0
     ; The seam gap follows the resting tube, so a lifted band never drags the other band's ends.
     gap := DeckBandGapDeg(arcR, tubeWidth, frame.scale)
-    DrawTube(r, pen, start, sweep, color, progress, timePct, tubeWidth, tubeWall, alpha := 1.0) {
+    DrawTube(r, pen, start, sweep, color, progress, tubeWidth, tubeWall, alpha := 1.0) {
         if IsObject(ctx) {
             ctx.gapDeg := 0
-            ctx.tick := Max(0, Min(1, timePct / 100))
-            ctx.strength := ShowPaceTicks(frame) && timePct >= 0 ? QuotaDeckTickReveal(arcReveal, timePct) : 0
-            ctx.nativeTick := false
             ctx.tubeWidth := tubeWidth
             ctx.tubeWall := tubeWall
         }
@@ -445,9 +447,6 @@ PaintQuotaDeckArcs(frame, g, item, opacity) {
         GlassEllipseArc(g, 0, 0, r, r, pen + S(3.4), start, sweep, 0,
             ScaleArgbAlpha(0x32000000 | (color & 0xFFFFFF), fade), progress)
         GlassEllipseArc(g, 0, 0, r, r, pen, start, sweep, 0, ScaleArgbAlpha(color, fade), progress)
-        if ShowPaceTicks(frame) && timePct >= 0 && !(IsObject(ctx) && ctx.nativeTick)
-            GlassEllipseTick(g, 0, 0, r, r, pen, start + sweep * (timePct / 100.0), 0xF00E1015, 0xFFFFFFFF,
-                QuotaDeckTickReveal(arcReveal, timePct) * fade)
     }
     for rowIndex, row in layer.rows {
         arcColor := QuotaDeckLayerColor(layer, rowIndex)
@@ -473,7 +472,7 @@ PaintQuotaDeckArcs(frame, g, item, opacity) {
                 ScaleArgbAlpha(0x80000000, lift * opacity), progress)
         if lift > 0
             arcColor := LiftArgb(arcColor, lift * 0.28)
-        DrawTube(r, stroke * gain, start, sweep, arcColor, progress, row.timePct, tubeWidth * gain, 0)
+        DrawTube(r, stroke * gain, start, sweep, arcColor, progress, tubeWidth * gain, 0)
     }
 }
 
@@ -489,7 +488,6 @@ PaintQuotaDeckReadout(g, item, frontAlpha) {
     TextLine(label, x, y, w, h, size, color, bold := 0) => GlassText(g, label, cx + (x - w / 2) * r,
         cy + (y - h / 2) * r, w * r, h * r, size * r, bold, ScaleArgbAlpha(color, frontAlpha), 1)
     GlassEllipse(g, cx, cy, r * 0.70, r * 0.70, ScaleArgbAlpha(item.hasIcon ? 0x380F131C : 0xB80F131C, frontAlpha))
-    GlassEllipseArc(g, cx, cy, r * 0.70, r * 0.70, 1, 0, 360, ScaleArgbAlpha(0x30FFFFFF, frontAlpha), 0)
     TextLine(TelemetryUiText(layer.label, "Source"), 0, -0.40, 1.18, 0.22, 0.144, 0xFFE2E8F0, 1)
     if layer.kind = "single" {
         row := layer.rows[1]
@@ -498,7 +496,6 @@ PaintQuotaDeckReadout(g, item, frontAlpha) {
         TextLine(TelemetryUiText(row.reset, "No reset cycle"), 0, 0.41, 1.04, 0.18, 0.112, 0xFFC1CBDA)
         return
     }
-    GlassShape(g, cx - r * 0.006, cy - r * 0.225, r * 0.012, r * 0.59, 0, ScaleArgbAlpha(0x35FFFFFF, frontAlpha))
     for i, row in layer.rows {
         x := i = 1 ? -0.305 : 0.305, pct := Round(row.pct) "%"
         window := row.HasOwnProp("window") ? row.window : ""

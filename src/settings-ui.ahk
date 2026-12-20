@@ -70,7 +70,7 @@ DefaultSettings(fallbackEdge := "left") {
         expandMs: 420, collapseMs: 280, jellyBounce: 40, controlMotion: 2, controlMorph: true,
         showTelemetryPill: true, showSecondIsland: true, quotaRefreshSec: 60, contextRefreshSec: 5,
         codexCliRoute: "openai",
-        showPaceTicks: true, warnTokensK: 150, critTokensK: 250, warnPct: 50, critPct: 75,
+        warnTokensK: 150, critTokensK: 250, warnPct: 50, critPct: 75,
         appOrder: [], disabledApps: SettingsNameMap()}
 }
 
@@ -88,7 +88,7 @@ ClampSettings(s) {
         value := s.HasOwnProp(key) && IsNumber(s.%key%) ? Number(s.%key%) : defaults.%key%
         s.%key% := Round(Min(bounds[2], Max(bounds[1], value)), bounds[3])
     }
-    for key in ["magEnabled", "showTelemetryPill", "showSecondIsland", "showPaceTicks", "controlMorph"]
+    for key in ["magEnabled", "showTelemetryPill", "showSecondIsland", "controlMorph"]
         s.%key% := !RegExMatch(s.%key%, "i)^(0|false|off|no)$")
     s.codexCliRoute := NormalizeCodexRoute(s.HasOwnProp("codexCliRoute") ? s.codexCliRoute : defaults.codexCliRoute)
     s.critTokensK := Max(s.critTokensK, s.warnTokensK + 25)
@@ -192,8 +192,6 @@ ComputeAnimDurations(settings) {
     }
 }
 
-ShowPaceTicks(frame) => !frame.HasOwnProp("showPaceTicks") || frame.showPaceTicks
-
 
 DrawGearIcon(g, cx, cy, r, color) {
     pen := 0
@@ -249,7 +247,6 @@ SettingsMoreColumns() {
                 ["quotaRefreshSec", "Quota Refresh", " s"],
                 ["contextRefreshSec", "Context Refresh", " s"]),
             SettingsGroup("TELEMETRY",
-                ["showPaceTicks", "Pace Ticks"],
                 ["warnTokensK", "High Tokens", "k"],
                 ["critTokensK", "Compact Tokens", "k"],
                 ["warnPct", "High Ratio", "%"],
@@ -284,7 +281,6 @@ SettingsHints() {
         "popoverDelayMs", "How long the pointer must rest before a detail card opens.",
         "quotaRefreshSec", "How often the quota numbers are refreshed, in seconds.",
         "contextRefreshSec", "How often the context numbers are refreshed, in seconds.",
-        "showPaceTicks", "Show the small tick that marks the reset time on the quota ring.",
         "warnTokensK", "The context size, in thousands of tokens, that turns the indicator amber.",
         "critTokensK", "The context size, in thousands of tokens, that turns the indicator red.",
         "warnPct", "The context share, in percent, that turns the indicator amber.",

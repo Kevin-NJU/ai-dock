@@ -100,7 +100,7 @@ BenchQuotaDeckOverlay(scale) {
         layers.Push({id: "qoder.bench." i, kind: "single", label: row.label, order: i, rows: [row]})
     }
     rect := {x: 0, y: 0, w: Round(440 * scale), h: Round(400 * scale)}
-    frame := {rect: rect, full: rect, scale: scale, badge: "QD", quota: {lines: rows}, showPaceTicks: true,
+    frame := {rect: rect, full: rect, scale: scale, badge: "QD", quota: {lines: rows},
         deck: {layers: layers, values: [0.0, 0.0, 0.0], reveal: 1.0, hover: 0}}
     surface := LayeredSurface(), painter := PaintGlassQuotaDeck.Bind(frame)
     total := peak := 0.0
@@ -153,7 +153,7 @@ BenchUnfoldShots(outDir) {
                 throw Error("Missing fixture backdrop")
             frame := {rect: rect, full: rect, scale: scale, backdrop: backdrop, quota: q, icon: icons[1],
                 badge: app.badge, name: app.name, activeStatus: "active", surfaceDepth: depth,
-                showPaceTicks: true, route: "openai", routeUi: false}
+                route: "openai", routeUi: false}
             cache.RenderToSelf(rect.w, rect.h, PaintQuotaPopoverStatic.Bind(frame))
             for step in [[0.2, 0], [0.5, 0], [0.8, 0], [0.95, 70]] {
                 t := step[1]
@@ -161,7 +161,7 @@ BenchUnfoldShots(outDir) {
                 deck := {layers: layers, values: [0.0, 0.0], reveal: 0.0, elapsedMs: step[2],
                     pointerX: -1, pointerY: -1, hover: 0, petal: 0, contentA: UnfoldContentAlpha(t)}
                 deckFrame := {rect: rect, full: rect, scale: scale, deck: deck, quota: q, icon: icons[1],
-                    badge: app.badge, showPaceTicks: true, surfaceDepth: depth, route: "openai", routeUi: false,
+                    badge: app.badge, surfaceDepth: depth, route: "openai", routeUi: false,
                     nowMs: 500, tangmao: 0, routeMix: 0.0, routeBtn: 0}
                 ; As in the live dock: one window rectangle for the whole motion, the frame inside it.
                 canvas := PopoverWindowRect("top", rect, scale)
@@ -202,7 +202,7 @@ BenchTemp() {
     Gp("SetTextRenderingHint", "Ptr", g, "Int", 3)
     scale := 1.5, r := 62
     context := {scale: scale, opacity: 1.0, xf: {m11: 1, m12: 0, m21: 0, m22: 1}, nowMs: 0,
-        behind: 0, gapDeg: 4, tick: 0.4, strength: 1, tubeWall: 0}
+        behind: 0, gapDeg: 4, tubeWall: 0}
     Gp("TranslateWorldTransform", "Ptr", g, "Float", 200, "Float", 200, "Int", 0)
     ; A realistic deck frame: six tubes, one entrance frame after another.
     t0 := QpcMs()
@@ -466,7 +466,7 @@ BenchIconAlignment(outFile, png) {
             surfaces.Push(surface), surface.Ensure(canvas.w, canvas.h)
             frame := {edge: s.edge, rect: full, full: full, canvas: canvas, magLayout: layout, apps: apps,
                 icons: icons, windows: [1, 1, 0, 1, 1, 1, 0], scale: metrics.scale, quotas: Map(),
-                glassOpacity: s.glassOpacity, showPaceTicks: s.showPaceTicks, surfaceDepth: s.surfaceDepth,
+                glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
                 indicators: 0, breathMs: -1, breathStrength: 0.0, breathLevel: s.breathLevel,
                 breathScale: s.breathScale, expandT: 1.0, sticky: false, active: 4, selection: 0,
                 highlight: 0, hover: 4, snapHint: "", dragging: false}

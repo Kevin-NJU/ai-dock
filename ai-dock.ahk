@@ -390,7 +390,7 @@ LoadMemoryCache(path) {
     for prop, key in {updatedAt: "updated_at", latestTitle: "latest_title", latestAuthor: "latest_author",
         latestStatus: "latest_status", latestNext: "latest_next", latestJobTitle: "latest_job_title",
         latestJobTarget: "latest_job_target", latestJobStatus: "latest_job_status"}.OwnProps()
-        mem.%prop% := MemoryCacheText(meta.Get(key, ""))
+        mem.%prop% := MemoryCacheText(meta.Get(key, ""), "", 120)
     sections := ParseIniUtf8(path)
     if sections.Has("Coach") {
         c := sections["Coach"]
@@ -408,7 +408,7 @@ LoadMemoryCache(path) {
         if mem.coach.stageTotal <= 0
             mem.coach.stageTotal := 4
         for prop, key in {status: "status", version: "version", agentsLine: "agents_line", note: "note"}.OwnProps()
-            mem.coach.%prop% := MemoryCacheText(c.Get(key, ""), "", 64)
+            mem.coach.%prop% := MemoryCacheText(c.Get(key, ""), "", 120)
         mem.coach.status := StrLower(mem.coach.status)
     }
     return mem
@@ -557,7 +557,7 @@ StepPopoverMotion(motion, now, openMs := 220, closeMs := 140, bounce := 40, clos
     return {t: motion.from + (motion.to - motion.from) * eased, done: false}
 }
 
-QuotaMeter(g, x, y, w, h, pct, track, fill, timePct := -1, depth := 0) {
+QuotaMeter(g, x, y, w, h, pct, track, fill, depth := 0) {
     sc := SurfaceDepthMode(depth)
     PaintRecessedGroove(g, x, y, w, h, h / 2, track, Max(1.0, h / 4.0), sc)
     fillW := Round(w * Min(1, Max(0, pct / 100)))
@@ -569,14 +569,6 @@ QuotaMeter(g, x, y, w, h, pct, track, fill, timePct := -1, depth := 0) {
             GlassShape(g, x + 0.5, y + 0.35, Max(1.0, fillW - 1.0), Max(1.0, h * 0.44),
                 Min(r, Max(1.0, h * 0.44) / 2), (sheenA << 24) | 0xFFFFFF)
         }
-    }
-    if timePct >= 0 {
-        tx := x + Round(w * Min(1, Max(0, timePct / 100)))
-        casingW := Max(4, Round(h * 1.35)), casingH := Round(h * 2.5)
-        coreW := Max(2.2, Round(h * 0.75)), coreH := Round(h * 1.9)
-        GlassShape(g, tx - casingW / 2, y + (h - casingH) / 2, casingW, casingH, casingW / 2, 0xE00E1015)
-        GlassShape(g, tx - coreW / 2, y + (h - coreH) / 2, coreW, coreH, coreW / 2, 0xFFFFFFFF,
-            sc ? 0x48FFFFFF : 0x24FFFFFF, 0.75)
     }
 }
 
@@ -2511,6 +2503,8 @@ GlassTextFit(g, text, px, style, maxWidth) {
     if GlassTextWidth(g, text, px, style) <= maxWidth
         return text
     tail := "…"
+    if GlassTextWidth(g, tail, px, style) > maxWidth
+        return ""
     low := 0, high := StrLen(text)
     while low < high {
         mid := Ceil((low + high) / 2)
@@ -3050,7 +3044,9 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
     compactText := labelText "  " valueText
     compactW := Max(Ceil(GlassTextWidth(g, compactText, S(11), 1)) + S(8), routeUi ? S(112) : 0)
     compactH := S(18) + toggleH + updatedH
-    for candidate in [[anchorX - compactW / 2, anchorY + arcOuter + gap],
+    for candidate in [[anchorX + arcOuter + gap, midY - compactH / 2],
+        [anchorX - arcOuter - gap - compactW, midY - compactH / 2],
+        [anchorX - compactW / 2, anchorY + arcOuter + gap],
         [anchorX - compactW / 2, anchorY - arcOuter - gap - compactH]] {
         if Fits(candidate[1], candidate[2], compactW, compactH) {
             return {x: candidate[1], y: candidate[2], w: compactW, h: compactH, compactText: compactText,
@@ -3065,13 +3061,7 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
         return
     S(px) => Round(px * frame.scale)
     deck := frame.deck
-    settle := Min(1.0, Max(0.0, (item.e - 0.9) / 0.08))
-    for other in layout.items {
-        if other.index != item.index
-            ; A ring caught mid-travel fades the text out smoothly instead of cutting it off.
-            settle := Min(settle, Max(0.0, 1.0 - 4.0 * other.e * (1.0 - other.e)))
-    }
-    alpha *= settle
+    alpha := QuotaCalloutAlpha(frame, layout, item, alpha)
     if alpha <= 0.01
         return
     box := QuotaCalloutBox(g, frame, layout, item, petal)
@@ -3570,7 +3560,7 @@ DeckGlassModulePath() {
 }
 
 DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacity,
-    lx, ly, ms, behind, gap, tick, strength, wall, slotId := 0) {
+    lx, ly, ms, behind, gap, wall, slotId := 0) {
     static cache := Map(), order := [], slots := Map(), spare := Map(), spareOrder := [], spareCount := 0
     ; Shading one tube costs about 2 ms and the deck asks for six of them per frame, so the animated
     ; inputs are quantised: a settled deck, and roughly every second frame of an entrance, a hover or
@@ -3580,7 +3570,7 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
         . "|" Round(start * 2) / 2 "|" Round(sweep * 2) / 2 "|" Round(progress * 32) / 32
         . "|" DeckTubeColorKey(color) "|" Round(opacity * 32) / 32 "|" Round(lx * 32) / 32 "|" Round(ly * 32) / 32
         . "|" Round(ms / 33) "|" Round(behind * 16) / 16 "|" Round(gap * 2) / 2
-        . "|" Round(tick * 64) / 64 "|" Round(strength * 8) / 8 "|" Round(wall * 4) / 4
+        . "|" Round(wall * 4) / 4
     if cache.Has(key)
         return cache[key]
     ; While the deck animates, the same band is asked for again on every frame. Shading it on
@@ -3604,7 +3594,6 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
         && rec.start = start && rec.sweep = sweep && rec.scale = scale
         && rec.gap = gap && rec.behind = behind && rec.wall = wall
         && Abs(progress - rec.progress) <= 0.04 && Abs(opacity - rec.opacity) <= 0.03
-        && Abs(tick - rec.tick) <= 0.02 && Abs(strength - rec.strength) <= 0.05
         && Abs(lx - rec.lx) <= 0.5 && Abs(ly - rec.ly) <= 0.5
         && DeckTubeColorDelta(color, rec.color) <= 120 {
         rec.skipped := true
@@ -3632,12 +3621,12 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
     DllCall(render, "Ptr", pixels, "Int", n, "Double", r, "Double", width, "Double", scale,
         "Double", start, "Double", sweep, "Double", progress, "UInt", color, "Double", opacity,
         "Double", lx, "Double", ly, "Double", ms, "Double", behind, "Double", gap,
-        "Double", tick, "Double", strength, "Double", wall)
+        "Double", 0, "Double", 0, "Double", wall)
     if slots.Count > 64
         slots.Clear()
     slots[slot] := {pixels: pixels, ms: ms, skipped: false, progress: progress, r: r, width: width, color: color,
         start: start, sweep: sweep, scale: scale, gap: gap, behind: behind, wall: wall,
-        opacity: opacity, tick: tick, strength: strength, lx: lx, ly: ly}
+        opacity: opacity, lx: lx, ly: ly}
     cache[key] := pixels, order.Push(key)
     if order.Length > 32 {
         Loop 8 {
@@ -3770,15 +3759,13 @@ PaintDeckGlassTube(g, r, start, sweep, stroke, color, progress, context) {
         lx := xf.m11*.7986 + xf.m12*.6018, ly := xf.m21*.7986 + xf.m22*.6018
         behind := context.HasOwnProp("behind") ? context.behind : 0
         gap := context.HasOwnProp("gapDeg") ? context.gapDeg : 0
-        tick := context.HasOwnProp("tick") ? context.tick : 0
-        strength := context.HasOwnProp("strength") ? context.strength : 0
         wall := context.HasOwnProp("tubeWall") ? context.tubeWall : 0
         ; The buffer is drawn centred from its own size, so a cached tube stays valid for any frame
         ; that lands on the same quantised key.
         n := 2 * Ceil(r + width/2 + 4*scale + 2)
         pT := FrameLogOn() ? QpcMs() : 0
         pixels := DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, context.opacity,
-            lx, ly, context.nowMs, behind, gap, tick, strength, wall,
+            lx, ly, context.nowMs, behind, gap, wall,
             context.HasOwnProp("index") ? context.index : 0)
         ProfEnd("tubeShade", pT)
         n := Round(Sqrt(pixels.Size / 4))
@@ -3788,7 +3775,6 @@ PaintDeckGlassTube(g, r, start, sweep, stroke, color, progress, context) {
         if rec {
             pC := FrameLogOn() ? QpcMs() : 0
             DllCall("kernel32\RtlMoveMemory", "Ptr", rec.bits, "Ptr", pixels, "Ptr", n * n * 4)
-            context.nativeTick := true
             DrawTubeBitmap(g, rec, n)
             ProfEnd("tubeDraw", pC)
             return
@@ -4033,34 +4019,6 @@ GlassEllipseArc(g, cx, cy, rx, ry, stroke, start, sweep, trackColor, arcColor, r
     }
 }
 
-GlassEllipseTick(g, cx, cy, rx, ry, stroke, angle, casingColor, tickColor, alpha := 1.0) {
-    if alpha <= 0.01
-        return
-    context := DeckGlassContext().Get(g, 0)
-    if IsObject(context) {
-        stroke := DeckTubeWidth(stroke, context.scale) * 0.46
-        ; Short marks keep both shoulders of the liquid visible at the time angle.
-        specs := [[stroke * 0.51, 1.75 * context.scale, 0x60101C2C],
-            [stroke * 0.32, 0.92 * context.scale, 0xBAE9F7FF]]
-    } else
-        specs := [[stroke * 1.25, Max(3.0, stroke * 1.2), casingColor],
-            [stroke * 0.82, Max(1.6, stroke * 0.48), tickColor]]
-    rad := angle * 0.017453292519943295, ux := Cos(rad), uy := Sin(rad)
-    for spec in specs {
-        pen := 0
-        try {
-            Gp("CreatePen1", "UInt", ScaleArgbAlpha(spec[3], alpha), "Float", spec[2], "Int", 2, "Ptr*", &pen)
-            Gp("SetPenStartCap", "Ptr", pen, "Int", 2)
-            Gp("SetPenEndCap", "Ptr", pen, "Int", 2)
-            Gp("DrawLine", "Ptr", g, "Ptr", pen, "Float", cx + (rx - spec[1]) * ux, "Float", cy + (ry - spec[1]) * uy,
-                "Float", cx + (rx + spec[1]) * ux, "Float", cy + (ry + spec[1]) * uy)
-        } finally {
-            if pen
-                Gp("DeletePen", "Ptr", pen)
-        }
-    }
-}
-
 
 LerpArgb(c1, c2, t) {
     t := Min(1.0, Max(0.0, t)), color := 0
@@ -4270,14 +4228,17 @@ NewBackdropDib(w, h, bpp := 24) {
 FreeBackdropDib(dib) {
     if !IsObject(dib)
         return
-    if dib.oldBitmap
-        DllCall("gdi32\SelectObject", "Ptr", dib.dc, "Ptr", dib.oldBitmap, "Ptr")
     ; The DC is released even when the bitmap fails to delete, and each handle is cleared
     ; before its call so a second pass never touches a handle that is already gone.
     failure := 0
+    if dib.oldBitmap {
+        previous := dib.oldBitmap, dib.oldBitmap := 0
+        if DllCall("gdi32\SelectObject", "Ptr", dib.dc, "Ptr", previous, "Ptr") = -1
+            failure := OSError()
+    }
     if dib.dib {
         handle := dib.dib, dib.dib := 0
-        if !DllCall("gdi32\DeleteObject", "Ptr", handle)
+        if !DllCall("gdi32\DeleteObject", "Ptr", handle) && !IsObject(failure)
             failure := OSError()
     }
     if dib.dc {
@@ -4358,7 +4319,7 @@ BackdropCapture(store, rect, sourceDC := 0) {
         store.captured := false
         return false
     }
-    t0 := QpcMs(), t1 := t0, t2 := t0
+    t0 := QpcMs(), t1 := t0, t2 := t0, released := true
     try {
         if !DllCall("gdi32\BitBlt", "Ptr", store.sharp.dc, "Int", 0, "Int", 0, "Int", w, "Int", h,
             "Ptr", screen, "Int", Round(rect.x), "Int", Round(rect.y), "UInt", BackdropRop()) {
@@ -4394,7 +4355,11 @@ BackdropCapture(store, rect, sourceDC := 0) {
         throw err
     } finally {
         if !sourceDC
-            DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
+            released := DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
+    }
+    if !released {
+        store.captured := false
+        return false
     }
     store.downMs := t1 - t0, store.upMs := t2 - t1, store.cost := t2 - t0
     store.serial += 1
@@ -4412,7 +4377,7 @@ BlurGlassSample(src, dst) {
     static guid := Buffer(16, 0)
     if !NumGet(guid, 0, "UInt")
         DllCall("ole32\CLSIDFromString", "WStr", "{633C80A4-1843-482B-9EF2-BE2834C5FDD4}", "Ptr", guid)
-    img := fx := g := attr := target := 0
+    img := fx := g := attr := target := 0, failure := 0
     try {
         Gp("CreateBitmapFromHBITMAP", "Ptr", src.dib, "Ptr", 0, "Ptr*", &img)
         Gp("CreateEffect", "Ptr", guid, "Ptr*", &fx)
@@ -4428,18 +4393,23 @@ BlurGlassSample(src, dst) {
         Gp("SetImageAttributesWrapMode", "Ptr", attr, "Int", 3, "UInt", 0, "Int", 0)
         Gp("DrawImageRectRectI", "Ptr", g, "Ptr", img, "Int", 0, "Int", 0, "Int", dst.w, "Int", dst.h,
             "Int", 0, "Int", 0, "Int", src.w, "Int", src.h, "Int", 2, "Ptr", attr, "Ptr", 0, "Ptr", 0)
-    } finally {
-        if attr
-            Gp("DisposeImageAttributes", "Ptr", attr)
-        if g
-            Gp("DeleteGraphics", "Ptr", g)
-        if target
-            Gp("DisposeImage", "Ptr", target)
-        if fx
-            Gp("DeleteEffect", "Ptr", fx)
-        if img
-            Gp("DisposeImage", "Ptr", img)
+    } catch as err {
+        failure := err
     }
+    ; Every handle is released even when an earlier release fails, and the first failure is
+    ; the one reported.
+    for release in [[attr, "DisposeImageAttributes"], [g, "DeleteGraphics"], [target, "DisposeImage"],
+        [fx, "DeleteEffect"], [img, "DisposeImage"]] {
+        if !release[1]
+            continue
+        try Gp(release[2], "Ptr", release[1])
+        catch as err {
+            if !IsObject(failure)
+                failure := err
+        }
+    }
+    if IsObject(failure)
+        throw failure
 }
 
 ; Crop out a collapsed tab or adjacent island. Fall back to the neutral plate on large overlaps.
@@ -4735,7 +4705,7 @@ PaintCollapsedPill(frame, g) {
         ctx.ok ? Max(8, ctx.pct) : 0, ScaleArgbAlpha(ContextColor(ctx.tier), fade), -1, depth, fade)
     PaintPillMeter(g, r.vertical, pad + first + gap, crossStart, span - first, thickness,
         q && q.ok ? Max(8, q.pct) : 0, ScaleArgbAlpha(RingColor(1, q && q.ok ? q.pct : 0), fade),
-        ShowPaceTicks(frame) ? QuotaTimePct(q) : -1, depth, fade)
+        QuotaTimePct(q), depth, fade)
 }
 
 ; The pill's glass is composed for the rect the pill has on screen right now, so the
@@ -4868,7 +4838,7 @@ MemoryAgentStatusColor(status) {
 ; One count with a bar that shows its share of the largest count.
 PaintMemoryStatTile(g, x, y, w, value, label, color, frac, scale) {
     S(px) => Max(1, Round(px * scale))
-    valueSize := GlassTextWidth(g, value, S(18), 1) > w - S(4) ? S(14) : S(18)
+    valueSize := Min(S(18), S(18) * (w - S(4)) / Max(1, GlassTextWidth(g, value, S(18), 1)))
     GlassText(g, value, x, y, w, S(24), valueSize, 1, 0xFFF4F8FD, 1)
     GlassText(g, label, x, y + S(25), w, S(13), S(8.5), 0, 0xFF94A3B8, 1)
     GlassShape(g, x, y + S(43), w, S(3), S(1.5), 0x2EFFFFFF)
@@ -4894,9 +4864,8 @@ PaintMemoryPopover(frame, g) {
         PaintMemoryStatTile(g, x, S(28), S(66), String(mem.%stat[1]%), stat[2], stat[3],
             mem.%stat[1]% / largest, frame.scale)
     }
-    PaintEtchedDivider(g, S(14), S(79), S(288), frame.scale, depth)
     ; The latest handoff: who wrote it, what it is, what comes next.
-    author := TelemetryUiText(mem.latestAuthor, "Unknown")
+    author := GlassTextFit(g, TelemetryUiText(mem.latestAuthor, "Unknown"), S(9.5), 1, S(120))
     authorColor := MemoryAuthorColor(author)
     authorW := Ceil(GlassTextWidth(g, author, S(9.5), 1)) + S(20)
     GlassShape(g, S(14), S(86), authorW, S(17), S(8.5), (0x30 << 24) | (authorColor & 0xFFFFFF))
@@ -4917,7 +4886,6 @@ PaintMemoryPopover(frame, g) {
     if mem.HasOwnProp("coach") && mem.coach.ok {
         coach := mem.coach, cState := CoachStatusState(coach)
         top := MemoryHasDispatch(mem) ? 166 : 146
-        PaintEtchedDivider(g, S(14), S(top), S(288), frame.scale, depth)
         ; A ring shows how far through its stages the coach is; the bar shows the playbook length.
         stageFrac := coach.stageTotal > 0 ? Min(1.0, coach.stage / coach.stageTotal) : 0
         cx := S(33), cy := S(top + 32), r := S(17)
@@ -4967,7 +4935,6 @@ PaintMemoryPopover(frame, g) {
         GlassText(g, GlassTextFit(g, TelemetryUiText(coach.note, coach.exemplars " exemplars"), S(9.5), 0, S(288)),
             S(14), S(top + 78), S(288), S(16), S(9.5), 0, noteColor)
     }
-    PaintEtchedDivider(g, S(14), footer - S(26), S(288), frame.scale, depth)
     GlassText(g, TelemetryUiText(mem.updatedAt, "--"), S(14), footer - S(21), S(200), S(16), S(9), 0, muted)
     GlassText(g, "Open ›", S(226), footer - S(21), S(76), S(16), S(9.5), 1, light, 2)
 }
@@ -5061,11 +5028,11 @@ PaintContextIsland(frame, g) {
     }
     GlassText(g, "Quota", S(12), rowY, meterW / 2, S(15), S(9.5), 0, 0xFF94A3B8)
     GlassText(g, quota, S(12) + meterW / 2, rowY, meterW / 2, S(15), S(9.5), 1, 0xFFFFFFFF, 2)
-    QuotaMeter(g, S(12), ctxY, meterW, ctxH, ctx.ok ? ctx.pct : 0, 0x28FFFFFF, color, -1, depth)
+    QuotaMeter(g, S(12), ctxY, meterW, ctxH, ctx.ok ? ctx.pct : 0, 0x28FFFFFF, color, depth)
     quotaPct := q && q.ok ? q.pct : 0
     linePct := q && q.ok && q.lines.Length ? q.lines[1].pct : quotaPct
     QuotaMeter(g, S(12), quotaY, meterW, S(r.vertical ? 4 : 3.5), linePct,
-        0x28FFFFFF, RingColor(1, quotaPct), ShowPaceTicks(frame) ? QuotaTimePct(q) : -1, depth)
+        0x28FFFFFF, RingColor(1, quotaPct), depth)
 }
 
 PaintContextPopover(frame, g) {
@@ -5076,20 +5043,16 @@ PaintContextPopover(frame, g) {
     tier := ctx.ok ? (ctx.tier >= 2 ? "Run /compact" : ContextTierLabel(ctx.tier)) : "--"
     GlassText(g, frame.name " " Chr(183) " Context", S(14), S(7), S(178), S(24), S(13), 1, 0xFFFFFFFF)
     GlassText(g, tier, S(193), S(7), S(109), S(24), S(11), 1, color, 2)
-    PaintEtchedDivider(g, S(14), S(34), S(288), frame.scale, depth)
     model := ctx.ok ? (TelemetryUiText(ctx.model, "Active Session")) : "No session"
     value := ctx.ok ? (ctx.hasTokens ? TelemetryUiText(ctx.short) " / " TelemetryUiText(ctx.windowShort) " " Chr(183) " " : "") ctx.pct "%" : "--"
     GlassText(g, model, S(14), S(41), S(144), S(20), S(11.5), 0, 0xFFCBD5E1)
     GlassText(g, value, S(158), S(41), S(144), S(20), S(12), 1, 0xFFFFFFFF, 2)
-    QuotaMeter(g, S(14), S(67), S(288), S(5), ctx.ok ? ctx.pct : 0, 0x28FFFFFF, color, -1, depth)
-    for threshold in frame.HasOwnProp("warnPct") ? [frame.warnPct / 100, frame.critPct / 100] : [0.5, 0.75]
-        GlassShape(g, S(14 + 288 * threshold), S(65), Max(1, S(1)), S(9), 0, 0x60FFFFFF)
+    QuotaMeter(g, S(14), S(67), S(288), S(5), ctx.ok ? ctx.pct : 0, 0x28FFFFFF, color, depth)
     alert := ctx.ok && ctx.tier >= 1
     GlassText(g, ctx.ok ? TelemetryUiText(ctx.detail) : "Context telemetry unavailable", S(14), S(80), S(alert ? 192 : 288),
         S(27), S(10.5), 0, 0xFFCBD5E1)
     if alert
         GlassText(g, "Run /compact", S(206), S(80), S(96), S(27), S(10.5), 1, color, 2)
-    PaintEtchedDivider(g, S(14), S(114), S(288), frame.scale, depth)
     hasTime := false
     if q && q.ok {
         for idx, row in q.lines {
@@ -5098,7 +5061,7 @@ PaintContextPopover(frame, g) {
             y := S(119 + (idx - 1) * 50)
             GlassText(g, TelemetryUiText(row.label), S(14), y, S(186), S(18), S(11.5), 1, 0xFFF1F5F9)
             GlassText(g, TelemetryUiText(row.value), S(202), y, S(100), S(18), S(11.5), 1, 0xFFFFFFFF, 2)
-            QuotaMeter(g, S(14), y + S(20), S(288), S(4), row.pct, 0x28FFFFFF, RingColor(idx, row.pct), ShowPaceTicks(frame) ? row.timePct : -1, depth)
+            QuotaMeter(g, S(14), y + S(20), S(288), S(4), row.pct, 0x28FFFFFF, RingColor(idx, row.pct), depth)
             meta := TelemetryUiText(row.reset) != "" ? TelemetryUiText(row.reset) : "No reset cycle"
             if row.timePct >= 0 {
                 hasTime := true
@@ -5110,8 +5073,6 @@ PaintContextPopover(frame, g) {
         }
     }
     y := full.h - S(24)
-    if q && q.ok && q.lines.Length
-        PaintEtchedDivider(g, S(14), y - S(2), S(288), frame.scale, depth)
     updated := TelemetryUiText(ctx.updatedAt) != "" ? TelemetryUiText(ctx.updatedAt) : q && q.ok ? TelemetryUiText(q.updatedAt) : ""
     if updated != ""
         GlassText(g, "Updated " updated, S(14), y, S(143), S(20), S(10), 0, 0xFFA8B3C5)
@@ -5917,7 +5878,6 @@ class AIDock {
         this.contextRevision += 1
         this.magFrame.glassOpacity := s.glassOpacity
         this.magFrame.edgeFade := s.edgeFade
-        this.magFrame.showPaceTicks := s.showPaceTicks
         this.magFrame.surfaceDepth := s.HasOwnProp("surfaceDepth") ? s.surfaceDepth : 0
         fitScale := ComputeFitScale(this.rawScale, this.wa, this.edge, Max(1, this.apps.Length))
         if Abs(fitScale - this.scale) > 0.001 {
@@ -5955,7 +5915,7 @@ class AIDock {
         depth := s.HasOwnProp("surfaceDepth") ? s.surfaceDepth : 0
         wasDepth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
         staticChanged := this.settings.glassOpacity != s.glassOpacity || wasDepth != depth
-            || this.settings.showPaceTicks != s.showPaceTicks || this.settings.edgeFade != s.edgeFade
+            || this.settings.edgeFade != s.edgeFade
             || this.settings.glassTint != s.glassTint
         ; The collapsed pill is cached at the largest rect the breath float can reach, and that rect
         ; is derived from the breath settings, so a change to either of them has to drop the cache
@@ -5965,7 +5925,6 @@ class AIDock {
         GlassTintPct := s.glassTint
         this.magFrame.glassOpacity := s.glassOpacity
         this.magFrame.edgeFade := s.edgeFade
-        this.magFrame.showPaceTicks := s.showPaceTicks
         this.magFrame.surfaceDepth := depth
         if !this.HasOwnProp("quotaPeriod") || this.quotaPeriod != s.quotaRefreshSec * 1000 {
             this.quotaPeriod := s.quotaRefreshSec * 1000
@@ -6342,7 +6301,7 @@ class AIDock {
         if !ctx.ok
             ctx := this.emptyContext
         ctx.tier := ComputeContextTier(ctx, this.settings)
-        return {name: app.name, badge: app.badge, context: ctx, showPaceTicks: this.settings.showPaceTicks,
+        return {name: app.name, badge: app.badge, context: ctx,
             quota: this.quotas.Get(app.name, 0), key: idx "|" this.contextRevision "|" this.quotaMtime}
     }
 
@@ -6581,9 +6540,11 @@ class AIDock {
         if calloutKey = "" || !frame.deck.HasOwnProp("lifts") || !frame.deck.lifts.Has(calloutKey)
             return layout
         parts := StrSplit(calloutKey, "|")
-        if !RouteSwitchReady(frame.deck.lifts[calloutKey])
+        item := layout.items[Integer(parts[1])]
+        lift := frame.deck.lifts[calloutKey]
+        if !RouteSwitchReady(lift) || QuotaCalloutAlpha(frame, layout, item, lift) <= 0.01
             return layout
-        layout.calloutBox := QuotaCalloutBox(0, frame, layout, layout.items[Integer(parts[1])], Integer(parts[2]))
+        layout.calloutBox := QuotaCalloutBox(0, frame, layout, item, Integer(parts[2]))
         return layout
     }
 
@@ -6772,19 +6733,26 @@ class AIDock {
         ; counts as still hovering that petal, or the callout would retract before it could be read
         ; or its route switch clicked. The box is widened to bridge the gap between the petal and
         ; the box, which a moving pointer crosses in one step.
-        if tracking && rawTarget = 0 && this.HasOwnProp("calloutKey") && this.calloutKey != "" {
+        if tracking && this.HasOwnProp("calloutKey") && this.calloutKey != "" {
             parts := StrSplit(this.calloutKey, "|")
             calloutLayer := Integer(parts[1]), calloutPetal := Integer(parts[2])
-            if calloutLayer <= disp.layers.Length {
-                layout := ComputeQuotaDeckLayout({rect: r, full: r, scale: disp.scale, deck: disp.deck, quota: disp.quota})
-                box := QuotaCalloutBox(0, {rect: r, full: r, scale: disp.scale, deck: disp.deck, quota: disp.quota},
-                    layout, layout.items[calloutLayer], calloutPetal)
+            ; The petal is only held while the pointer is on nothing else: off every band, or on
+            ; its own layer's band between petals.
+            if calloutLayer <= disp.layers.Length && (rawTarget = 0 || (rawTarget = calloutLayer && !hit.petal)) {
+                ; The same card the switch is painted and hit-tested on, switch row included.
+                calloutFrame := {rect: r, full: r, scale: disp.scale, quota: disp.quota, deck: disp.deck,
+                    routeUi: disp.HasOwnProp("routeUi") ? disp.routeUi : false}
+                layout := ComputeQuotaDeckLayout(calloutFrame)
+                box := QuotaCalloutBox(0, calloutFrame, layout, layout.items[calloutLayer], calloutPetal)
                 if IsObject(box) {
+                    inside := x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
                     pad := Round(8 * disp.scale)
-                    if x >= box.x - pad && x <= box.x + box.w + pad && y >= box.y - pad && y <= box.y + box.h + pad {
+                    near := x >= box.x - pad && x <= box.x + box.w + pad && y >= box.y - pad && y <= box.y + box.h + pad
+                    if inside || (near && this.deckHoverLayer = calloutLayer && this.deckPetal = calloutPetal) {
                         rawTarget := calloutLayer, hit.petal := calloutPetal
-                        ; A petal that was already dropped is picked up again from the callout's own key.
-                        this.deckHoverLayer := calloutLayer
+                        ; Only a pointer that is really on the callout picks a dropped petal up again.
+                        if inside
+                            this.deckHoverLayer := calloutLayer
                     }
                 }
             }
@@ -7119,7 +7087,7 @@ class AIDock {
         ProfEnd("popDeckSig", p0)
         route := SettingsCodexRoute(this.settings)
         cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h "|" depth
-            . "|" this.settings.showPaceTicks "|" route "|" this.settings.edgeFade "|" this.settings.glassTint
+            . "|" route "|" this.settings.edgeFade "|" this.settings.glassTint
         popBackdrop := this.BackdropStore("pop")
         if BackdropRefresh(popBackdrop, disp.fullRect, now) {
             this.popCacheKey := ""
@@ -7134,7 +7102,7 @@ class AIDock {
                 this.ReleasePopCache()
             this.popKey := "", this.popShapeKey := "", this.lastPopDeckSig := ""
             frame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, backdrop: popBackdrop,
-                showPaceTicks: this.settings.showPaceTicks, warnTokensK: this.settings.warnTokensK,
+                warnTokensK: this.settings.warnTokensK,
                 critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
                 surfaceDepth: depth, route: route, edgeFade: this.settings.edgeFade,
                 quota: disp.quota, name: disp.name, activeStatus: disp.activeStatus, deck: disp.deck,
@@ -7177,7 +7145,7 @@ class AIDock {
                     deck.reveal *= deck.contentA
                 }
                 deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
-                    icon: disp.icon, badge: disp.badge, showPaceTicks: this.settings.showPaceTicks,
+                    icon: disp.icon, badge: disp.badge, 
                     surfaceDepth: depth, route: route, routeUi: routeLive, nowMs: now,
                     tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
                     routeMix: this.RouteMix(now), routeBtn: this.routeBtn}
@@ -7802,7 +7770,7 @@ class AIDock {
                 contentKey .= "|plate"
             if contentKey != this.pillCacheKey || !this.pillFrame {
                 telemetry := this.focusedTelemetry ? this.TelemetryFrame(this.activeApp) : 0
-                this.pillFrame := {scale: this.scale, sticky: sticky, hasTelemetry: !!telemetry, showPaceTicks: this.settings.showPaceTicks,
+                this.pillFrame := {scale: this.scale, sticky: sticky, hasTelemetry: !!telemetry, 
                     edge: this.edge, backdropLuma: lumaBucket / 24.0, detached: detached, surfaceDepth: depth,
                     backdrop: pillBackdrop, edgeFade: this.settings.edgeFade,
                     context: telemetry ? telemetry.context : this.emptyContext, quota: telemetry ? telemetry.quota : 0}
@@ -7910,7 +7878,7 @@ class AIDock {
                 frame := {edge: this.edge, rect: full, full: full, apps: this.apps, icons: this.icons, iconsBaked: true,
                     windows: this.windows, scale: this.scale, quotas: this.quotas, backdrop: dockBackdrop,
                     backdropOrigin: this.DockBackdropOrigin(),
-                    glassOpacity: this.settings.glassOpacity, showPaceTicks: this.settings.showPaceTicks,
+                    glassOpacity: this.settings.glassOpacity, 
                     edgeFade: this.settings.edgeFade,
                     surfaceDepth: depth, indicators: this.HasOwnProp("indicators") ? this.indicators : 0,
                     expandT: 1.0, sticky: sticky, active: active, selection: this.selection,

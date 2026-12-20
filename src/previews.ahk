@@ -325,7 +325,7 @@ RenderDeckPreviews(outDir) {
             rect := {x: 0, y: 0, w: QuotaDeckWidth(layers.Length, routeUi), h: QuotaDeckHeight(layers.Length)
                 + 2 * QuotaDeckPadPx()}
             frame := {rect: rect, full: rect, scale: 1, quota: q, icon: icons[i], badge: app.badge, name: app.name,
-                activeStatus: "active", surfaceDepth: 1, showPaceTicks: true, route: "openai", routeUi: routeUi,
+                activeStatus: "active", surfaceDepth: 1, route: "openai", routeUi: routeUi,
                 nowMs: 1800, routeMix: 0.0,
                 tangmao: routeUi ? {ok: true, stale: false, balance: 281.99982021, unit: "USD", updatedAt: "10:30"} : 0,
                 routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
