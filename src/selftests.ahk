@@ -324,8 +324,8 @@ TestDockGlass(checks, apps) {
         d.x := d.y := upper ? -1000 : 4000
         card := DockCardRect(d.vertical, 1, 1)
         rect := ComputePopoverRect(edge, d, card, wa, 1, 2)
-        Check(checks, rect.x = (upper ? 10 : wa.r - 326) && rect.y = (upper ? 10 : wa.b - 76)
-            && rect.w = 316 && rect.h = 66, "quota popover clamp " edge)
+        Check(checks, rect.x = (upper ? 10 : wa.r - 326) && rect.y = (upper ? 10 : wa.b - 54)
+            && rect.w = 316 && rect.h = 44, "quota popover clamp " edge)
         rect := ComputePopoverRect(edge, d, card, wa, 1, 0, 164, 40)
         Check(checks, rect.x = (upper ? 10 : wa.r - 174) && rect.y = (upper ? 10 : wa.b - 50)
             && rect.w = 164 && rect.h = 40, "compact popover clamp " edge)
@@ -613,16 +613,8 @@ TestMemoryGlass(checks, count, wa, process) {
 TestRoutePanel(checks) {
     dot := Chr(0xB7)
     q := {ok: true, stale: false, header: "Codex " dot " ChatGPT Plus", updatedAt: "10:30", lines: [
-        {label: "5h Window", pct: 100, value: "100%", reset: "Resets 12/17 03:43", timePct: 100},
-        {label: "7d Window", pct: 100, value: "100%", reset: "Resets 12/23 22:43", timePct: 100}]}
-    Check(checks, QuotaHeaderText({name: "Codex", route: "openai"}, q) = "Codex " dot " OpenAI " dot " ChatGPT Plus"
-        && QuotaHeaderText({name: "Codex", route: "tangmao"}, q) = "Codex " dot " TANGMAO " dot " OpenAI quota"
-        && QuotaHeaderText({name: "Codex", route: "TANGMAO"}, q) = "Codex " dot " TANGMAO " dot " OpenAI quota"
-        && QuotaHeaderText({name: "Codex", route: "openai"}, {header: "Codex"}) = "Codex " dot " OpenAI"
-        && QuotaHeaderText({name: "Codex"}, q) = "Codex " dot " ChatGPT Plus"
-        && QuotaHeaderText({name: "Antigravity", route: "tangmao"}, {header: "Antigravity " dot " Google AI"})
-            = "Antigravity " dot " Google AI",
-        "Codex deck title names the active channel")
+        {label: "5h Window", pct: 100, value: "100%", reset: "Resets 12/17 03:43", timePct: 100, window: "5h", source: "codex"},
+        {label: "7d Window", pct: 100, value: "100%", reset: "Resets 12/23 22:43", timePct: 100, window: "weekly", source: "codex"}]}
     wallet := {ok: true, stale: false, balance: 281.99982021, unit: "USD", updatedAt: "10:30"}
     empty := {ok: false, stale: false, balance: "", unit: "USD", updatedAt: ""}
     Check(checks, TangmaoSignature(wallet) != TangmaoSignature(empty), "TANGMAO balance signature")
@@ -636,22 +628,32 @@ TestRoutePanel(checks) {
             && loaded.updatedAt = "10:30" && !LoadTangmaoCache(path ".missing").ok,
             "TANGMAO balance cache loads from quota-cache.ini")
     } finally FileDelete(path)
-    rect := {x: 0, y: 0, w: QuotaDeckWidth(1), h: 38 + 28 + QuotaDeckHeight(1) + ROUTE_ROW_PX}
+    rect := {x: 0, y: 0, w: QuotaDeckWidth(1, true), h: QuotaDeckHeight(1) + 2 * QuotaDeckPadPx()}
     base := {rect: rect, full: rect, scale: 1, quota: q, name: "Codex", activeStatus: "active",
         surfaceDepth: 1, showPaceTicks: true, route: "openai", routeUi: true,
-        extraBottom: ROUTE_ROW_PX, tangmao: wallet, nowMs: 1800, routeMix: 0.0,
+        tangmao: wallet, nowMs: 1800, routeMix: 0.0,
         routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
-    buttons := RouteButtonRects(base)
-    track := RouteTrackRect(base)
+    layers := OrderQuotaLayers("Codex", QuotaLayerDefinitions("Codex", q), {orders: Map(), maxSeq: 0}, A_Now)
+    base.deck := {layers: layers, values: [1.0], reveal: 1.0, hover: 1, petal: 1, petalT: 1.0,
+        lifts: Map("1|1", 1.0), calloutKey: "1|1"}
+    layout := ComputeQuotaDeckLayout(base), item := layout.items[1]
+    box := QuotaCalloutBox(0, base, layout, item, 1)
+    Check(checks, IsObject(box) && box.toggleH > 0 && box.h > box.labelH + box.valueH + box.resetH
+        && !RouteTrackRect(base, layout) && !RouteButtonRects(base).Length,
+        "Codex petal callout leaves room for the route switch")
+    layout.calloutBox := box
+    buttons := RouteButtonRects(base, layout)
+    track := RouteTrackRect(base, layout)
     Check(checks, buttons.Length = 2 && buttons[1].y = buttons[2].y && buttons[1].h = buttons[2].h
         && buttons[1].w = buttons[2].w && buttons[2].x >= buttons[1].x + buttons[1].w
         && buttons[1].y >= track.y && buttons[1].y + buttons[1].h <= track.y + track.h
-        && track.y + track.h <= rect.h - 26
-        && RouteButtonHitTest(base, buttons[1].x + 5, buttons[1].y + 5) = 1
-        && RouteButtonHitTest(base, buttons[2].x + 5, buttons[2].y + 5) = 2
-        && RouteButtonHitTest(base, buttons[1].x - 3, buttons[1].y - 3) = 0
-        && !RouteButtonHitTest({rect: rect, full: rect, scale: 1, quota: q}, buttons[1].x + 5, buttons[1].y + 5),
-        "Route buttons share one even track and hit-test")
+        && track.y >= box.y + box.labelH + box.valueH + box.resetH && track.y + track.h <= box.y + box.h
+        && track.x >= box.x && track.x + track.w <= box.x + box.w
+        && RouteButtonHitTest(base, buttons[1].x + 5, buttons[1].y + 5, layout) = 1
+        && RouteButtonHitTest(base, buttons[2].x + 5, buttons[2].y + 5, layout) = 2
+        && RouteButtonHitTest(base, buttons[1].x - 3, buttons[1].y - 3, layout) = 0
+        && !RouteButtonHitTest({rect: rect, full: rect, scale: 1, quota: q}, buttons[1].x + 5, buttons[1].y + 5, layout),
+        "Route buttons share one even track inside the callout and hit-test")
     DiffCount(a, b, x0, y0, x1, y1, stepX, stepY) {
         count := 0
         x := x0
@@ -666,29 +668,62 @@ TestRoutePanel(checks) {
         }
         return count
     }
-    openai := tangmao := plainA := plainB := 0
+    openai := tangmao := restA := restB := staleA := staleB := 0
     try {
         openai := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(base))
         routed := base.Clone(), routed.route := "tangmao", routed.routeMix := 1.0
         routed.routeBtn := {sel: [0.0, 1.0], press: [0.0, 0.0], hot: [0.0, 0.0]}
         tangmao := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(routed))
-        plain := base.Clone(), plain.routeUi := false, plain.tangmao := 0, plain.extraBottom := 0
-        plainA := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(plain))
-        plain.route := "tangmao"
-        plainB := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(plain))
-        titleDiff := DiffCount(openai, tangmao, 14, 8, 300, 30, 2, 2)
-        rowsDiff := DiffCount(openai, tangmao, 14, 40, rect.w - 14, 136, 6, 4)
-        buttonsDiff := DiffCount(openai, tangmao, 14, track.y - 2, rect.w - 14, track.y + track.h + 2, 4, 4)
-        plainBody := DiffCount(plainA, plainB, 14, 40, rect.w - 14, rect.h - 30, 6, 4)
-        Check(checks, titleDiff >= 40 && buttonsDiff >= 20 && !plainBody,
-            "Route panel title and buttons move with the route (title " titleDiff
-            " buttons " buttonsDiff " plain " plainBody ")")
+        buttonsDiff := DiffCount(openai, tangmao, box.x, track.y - 2, box.x + box.w, track.y + track.h + 2, 2, 2)
+        ; The popover has no title: the band above the stage is plain glass, so a row of it is
+        ; one colour across its width apart from the rounded corners.
+        headerInk := 0, yHeader := 8
+        rowColour := TestPixelArgb(openai, rect.w // 2, yHeader)
+        x := 40
+        while x < rect.w - 40 {
+            headerInk += (TestPixelArgb(openai, x, yHeader) != rowColour) ? 1 : 0
+            x += 1
+        }
+        ; At rest the cloud wallet sits under the Codex icon in the ring centre, only on the TANGMAO route.
+        rest := base.Clone(), rest.badge := "CX"
+        rest.deck := {layers: layers, values: [0.0], reveal: 1.0, hover: 0, lifts: Map(), calloutKey: ""}
+        restA := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(rest))
+        rest.route := "tangmao", rest.routeMix := 1.0
+        rest.routeBtn := {sel: [0.0, 1.0], press: [0.0, 0.0], hot: [0.0, 0.0]}
+        restB := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(rest))
+        restItem := ComputeQuotaDeckLayout(rest).items[1], icon := QuotaDeckIconGeometry(rest, restItem)
+        centreDiff := 0
+        if icon {
+            y := Round(icon.cy + icon.size / 2)
+            while y <= Round(icon.cy + icon.size / 2) + S13(rect, 12) {
+                x := Round(icon.cx - 32)
+                while x <= Round(icon.cx + 32) {
+                    centreDiff += (TestPixelArgb(restA, x, y) != TestPixelArgb(restB, x, y)) ? 1 : 0
+                    x += 1
+                }
+                y += 1
+            }
+        }
+        ; A stale sample dims the ring and marks it with a dot instead of a text label.
+        stale := rest.Clone(), stale.quota := q.Clone(), stale.quota.stale := true
+        staleA := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(stale))
+        staleB := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(rest))
+        dotX := Round(restItem.cx), dotY := Round(restItem.cy - restItem.r - 5)
+        dotDiff := (TestPixelArgb(staleA, dotX, dotY) != TestPixelArgb(staleB, dotX, dotY)) ? 1 : 0
+        ringDiff := DiffCount(staleA, staleB, Round(restItem.cx - restItem.r), Round(restItem.cy - 4),
+            Round(restItem.cx + restItem.r), Round(restItem.cy + 4), 4, 1)
+        Check(checks, buttonsDiff >= 20 && headerInk = 0 && centreDiff > 20 && dotDiff && ringDiff > 10,
+            "Route switch follows the hovered petal, wallet and stale mark sit on the ring (buttons " buttonsDiff
+            " header " headerInk " centre " centreDiff " dot " dotDiff " ring " ringDiff ")")
     } finally {
         DisposeCachedBitmap(&openai)
         DisposeCachedBitmap(&tangmao)
-        DisposeCachedBitmap(&plainA)
-        DisposeCachedBitmap(&plainB)
+        DisposeCachedBitmap(&restA)
+        DisposeCachedBitmap(&restB)
+        DisposeCachedBitmap(&staleA)
+        DisposeCachedBitmap(&staleB)
     }
+    S13(rect, px) => Max(1, Round(px))
 }
 
 TestQuotaDeck(checks) {
@@ -765,7 +800,7 @@ TestQuotaDeck(checks) {
             FileDelete(path)
     }
 
-    agRect := {x: 0, y: 0, w: 440, h: 38 + 28 + QuotaDeckHeight(2)}
+    agRect := {x: 0, y: 0, w: 440, h: QuotaDeckHeight(2) + 2 * QuotaDeckPadPx()}
     restFrame := {rect: agRect, full: agRect, scale: 1, quota: qAg,
         deck: {layers: agLayers, values: [0.0, 0.0], reveal: 1.0, hover: 0}, showPaceTicks: true, badge: "AG"}
     layout := ComputeQuotaDeckLayout(restFrame)
@@ -777,7 +812,7 @@ TestQuotaDeck(checks) {
             && item.rRest = 54 && Abs(item.coreR - item.rRest * (1.0 - Min(0.12, (i - 1) * 0.032))) < 0.000001
             && Flat(item.xf) && item.cx = first.cx + layout.splitStepX * (i - 1)
             && item.cy = layout.area.y + 108 && item.restCy = layout.baseY
-    Check(checks, layout.area.h = 252 && layout.baseY = layout.area.y + 108
+    Check(checks, layout.area.h = 256 && layout.baseY = layout.area.y + 108
         && Abs((first.cx + second.cx) / 2 - (layout.area.x + layout.area.w / 2)) <= 1 && second.r < first.r,
         "Resting stack is horizontally centered with front-to-back depth scaling")
     Check(checks, aligned, "One flat disc per source shares the horizontal centerline with the icon inside the first ring")
@@ -984,7 +1019,8 @@ TestQuotaDeckCache(checks, q, layers, layout) {
             probe.UpdateQuotaPopover(1, 1544 + A_Index * 18, rect.x + p.x + 5, rect.y + p.y + 9)
         Check(checks, !probe.deckActive && probe.deckValues[2] = 1 && probe.lastDeckPaintAt < 2984
             && cache.renders = 1 && !DllCall("IsWindowVisible", "Ptr", hidden.Hwnd),
-            "Settled deck skips idle paints on a hidden surface")
+            "Settled deck skips idle paints on a hidden surface (active " probe.deckActive " v2 " probe.deckValues[2]
+            " paintAt " probe.lastDeckPaintAt " renders " cache.renders " vis " DllCall("IsWindowVisible", "Ptr", hidden.Hwnd) ")")
         previousDisplay := probe.popDisplay, previousSnapshotKey := previousDisplay.snapshotKey
         previousStructKey := previousDisplay.deckStructKey, previousDeckKey := probe.deckKey
         previousHover := probe.deckHoverLayer, previousValues := probe.deckValues
@@ -1059,7 +1095,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         probe.quotas.Clear()
         probe.UpdateQuotaPopover(1, 3400, 0, 0)
         status := probe.popDisplay.fullRect
-        Check(checks, rect.w = 440 && rect.h = 322 && compact.w = 316 && compact.h = 66
+        Check(checks, rect.w = 440 && rect.h = 300 && compact.w = 316 && compact.h = 44
             && status.w = 164 && status.h = 40, "Deck, plain quota and status snapshots size independently")
         probe.settingsWin := {visible: true, closing: false, curRect: {x: 100, y: 100, w: 620, h: 476}}
         probe.UpdateQuotaPopover(1, 3500, 200, 200)
@@ -1219,7 +1255,7 @@ TestTubePlainDraw(checks) {
         pathsFollow := true
         q := {ok: true, stale: false, header: "Antigravity · Quota", updatedAt: "10:30", lines: app.lines}
         layers := OrderQuotaLayers(app.name, QuotaLayerDefinitions(app.name, q), {orders: Map(), maxSeq: 0}, A_Now)
-        rect := {x: 0, y: 0, w: 440, h: 322}, pixels := []
+        rect := {x: 0, y: 0, w: 440, h: 300}, pixels := []
         ; At rest the rings do not touch; with the first one extracted it reaches over the second,
         ; which is the only state where the rear ring is drawn under a cut-out.
         for state in [[0.0, 0.0], [1.0, 0.0]] {
@@ -1229,7 +1265,7 @@ TestTubePlainDraw(checks) {
                 deck := {layers: layers, values: state, reveal: 1.0, elapsedMs: 1500,
                     pointerX: -1, pointerY: -1, hover: 0, petal: 0}
                 frame := {rect: rect, full: rect, scale: 1, deck: deck, quota: q, icon: icons[1], badge: app.badge,
-                    showPaceTicks: true, surfaceDepth: 1, route: "openai", routeUi: false, nowMs: 500, extraBottom: 0,
+                    showPaceTicks: true, surfaceDepth: 1, route: "openai", routeUi: false, nowMs: 500,
                     tangmao: 0, routeMix: 0.0, routeBtn: 0}
                 surface := LayeredSurface()
                 try {
@@ -2499,7 +2535,7 @@ RunDeckInvalidationChecks(checks) {
         && !InStr(DockLiveFrameKey("base", 5000, "", true, 10, 20), "|time|")
         && InStr(DockLiveFrameKey("base", 5000, "", false, 0, 0), "|time|100"),
         "R15 resting pointer keeps the breathing clock in the dock key")
-    rect := {x: 0, y: 0, w: QuotaDeckWidth(1) * 2, h: (38 + 28 + QuotaDeckHeight(1) + ROUTE_ROW_PX) * 2}
+    rect := {x: 0, y: 0, w: QuotaDeckWidth(1, true) * 2, h: (QuotaDeckHeight(1) + 2 * QuotaDeckPadPx()) * 2}
     rows := [{label: "5h Window", pct: 28, value: "28%", reset: "Resets 12/20 00:38", timePct: 9, window: "5h"},
         {label: "Weekly", pct: 64, value: "64%", reset: "Resets 12/24 19:10", timePct: 40, window: "weekly"}]
     layer := {kind: "pair", label: "OpenAI", order: 1, rows: rows}

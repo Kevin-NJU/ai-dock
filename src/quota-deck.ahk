@@ -132,8 +132,9 @@ OrderQuotaLayers(appName, layers, state, now, path := "") {
 QuotaDeckHeight(layerCount) => layerCount = 0 ? 0 : (layerCount = 1 ? 220 : 256)
 
 ; A single ring only needs room for itself and the extras parked beside it, so its popover is
-; narrower; a stacked deck keeps the full width for the sources that sit side by side.
-QuotaDeckWidth(layerCount) => layerCount = 1 ? 424 : 440
+; narrower; a stacked deck keeps the full width for the sources that sit side by side. The Codex
+; ring carries the route switch in its callout, which needs a wider slot beside the ring.
+QuotaDeckWidth(layerCount, routeUi := false) => layerCount = 1 ? (routeUi ? 468 : 424) : 440
 
 ; Radial room the outer short-window arc adds beyond the core disc radius.
 DeckOuterBand(e, scale) => 1.3 * DeckTubeWidth(DeckStroke(e, scale), scale) - 3.5 * scale
@@ -144,8 +145,8 @@ DeckBandGapDeg(arcR, tubeWidth, scale) => 2.0 * ASin((tubeWidth + 6.0 * scale) /
 QuotaDeckArea(frame) {
     S(px) => Round(px * frame.scale)
     full := frame.HasOwnProp("full") ? frame.full : frame.rect
-    top := S(40)
-    bottom := S(30 + (frame.HasOwnProp("extraBottom") ? frame.extraBottom : 0))
+    top := S(QuotaDeckPadPx())
+    bottom := S(QuotaDeckPadPx())
     return {x: S(12), y: top, w: full.w - S(24), h: full.h - top - bottom}
 }
 
@@ -564,25 +565,30 @@ StepRouteSpring(value, velocity, desired, dtMs, stiffness := 210.0, damping := 2
     return {value: value, velocity: velocity}
 }
 
-RouteTrackRect(frame) {
+RouteTrackRect(frame, layout := 0) {
+    if !IsObject(layout) || !layout.HasOwnProp("calloutBox") || !IsObject(layout.calloutBox)
+        || !layout.calloutBox.toggleH
+        return 0
     S(px) => Round(px * frame.scale)
-    full := frame.HasOwnProp("full") ? frame.full : frame.rect
-    area := QuotaDeckArea(frame)
-    return {x: S(14), y: area.y + area.h + S(6), w: full.w - S(28), h: S(30 + 2 * ROUTE_TRACK_PAD_PX)}
+    box := layout.calloutBox
+    top := box.compact ? S(18) : box.labelH + box.valueH + box.resetH
+    return {x: box.x, y: box.y + top + S(5), w: box.w, h: box.toggleH - S(5)}
 }
 
-RouteButtonRects(frame) {
-    track := RouteTrackRect(frame)
+RouteButtonRects(frame, layout := 0) {
+    track := RouteTrackRect(frame, layout)
+    if !IsObject(track)
+        return []
     S(px) => Round(px * frame.scale)
     pad := S(ROUTE_TRACK_PAD_PX), gap := S(ROUTE_TRACK_GAP_PX)
     w := (track.w - 2 * pad - gap) / 2, y := track.y + pad, h := track.h - 2 * pad
     return [{x: track.x + pad, y: y, w: w, h: h}, {x: track.x + pad + w + gap, y: y, w: w, h: h}]
 }
 
-RouteButtonHitTest(frame, x, y) {
+RouteButtonHitTest(frame, x, y, layout := 0) {
     if !frame.HasOwnProp("routeUi") || !frame.routeUi
         return 0
-    for i, r in RouteButtonRects(frame) {
+    for i, r in RouteButtonRects(frame, layout) {
         if x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
             return i
     }
@@ -673,10 +679,10 @@ PaintRouteButton(frame, g, rect, label, accent, selected, down, hot, depth) {
     PaintRaisedPill(g, rect.x, rect.y, rect.w, faceH, r, top, bot, 0x00FFFFFF, frame.scale, depth, down > 0.5)
     PaintFaceInnerShadow(g, rect.x, rect.y, rect.w, faceH, r, 0.34 * down)
     textColor := selected ? 0xFFFFFFFF : down > 0.5 ? 0xFFE2E8F0 : LerpArgb(0xFF94A3B8, 0xFFFFFFFF, hot)
-    GlassText(g, label, rect.x, rect.y, rect.w, rect.h, S(12), 1, textColor, 1)
+    GlassText(g, label, rect.x, rect.y, rect.w, rect.h, S(9), 1, textColor, 1)
 }
 
-PaintRouteButtons(frame, g) {
+PaintRouteButtons(frame, g, layout := 0) {
     if !frame.HasOwnProp("routeUi") || !frame.routeUi
         return
     S(px) => Round(px * frame.scale)
@@ -685,12 +691,14 @@ PaintRouteButtons(frame, g) {
     labels := [CodexRouteLabel("openai"), CodexRouteLabel("tangmao")]
     accents := [0xFF38BDF8, 0xFF34D399]
     btn := frame.HasOwnProp("routeBtn") ? frame.routeBtn : 0
-    track := RouteTrackRect(frame)
+    track := RouteTrackRect(frame, layout)
+    if !IsObject(track)
+        return
     state := 0
     Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
     try {
-        PaintRecessedGroove(g, track.x, track.y, track.w, track.h, S(14), 0x40000000, frame.scale, depth)
-        for i, rect in RouteButtonRects(frame) {
+        PaintRecessedGroove(g, track.x, track.y, track.w, track.h, S(9), 0x40000000, frame.scale, depth)
+        for i, rect in RouteButtonRects(frame, layout) {
             down := i = selected ? 1.0 : 0.0, hot := 0.0
             if btn {
                 down := Max(btn.sel[i], btn.press[i])

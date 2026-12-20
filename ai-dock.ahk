@@ -25,8 +25,8 @@ DeckTubePlainDraws := 0
 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION := 0x2
 TIMER_ALL_ACCESS := 0x1F0003
 FrameWaitTimer := 0
-ROUTE_ROW_PX := 50
-ROUTE_TRACK_PAD_PX := 4
+QuotaDeckPadPx() => 22
+ROUTE_TRACK_PAD_PX := 2
 ROUTE_TRACK_GAP_PX := 6
 GlassTintPct := 100
 frameProfile := Map()
@@ -456,21 +456,6 @@ TelemetryUiText(value, fallback := "") {
     return value != "" ? value : fallback
 }
 
-; The Codex deck title names the channel in use: the plan stays on the OpenAI route, TANGMAO replaces it.
-QuotaHeaderText(frame, q) {
-    header := TelemetryUiText(q.header, "Quota")
-    if !frame.HasOwnProp("route") || frame.name != "Codex"
-        return header
-    cut := InStr(header, Chr(0xB7))
-    prefix := cut ? Trim(SubStr(header, 1, cut - 1)) : ""
-    plan := cut ? Trim(SubStr(header, cut + 1)) : ""
-    if prefix = ""
-        prefix := frame.name
-    if NormalizeCodexRoute(frame.route) = "tangmao"
-        return prefix " " Chr(0xB7) " TANGMAO " Chr(0xB7) " OpenAI quota"
-    return prefix " " Chr(0xB7) " OpenAI" (plan != "" ? " " Chr(0xB7) " " plan : "")
-}
-
 
 ContextColor(tier) => tier = 0 ? 0xEB34D399 : tier = 1 ? 0xF2FBBF24 : 0xF2F87171
 ContextTierLabel(tier) => tier = 0 ? "Healthy" : tier = 1 ? "High" : "Compact"
@@ -501,7 +486,7 @@ PaceInfo(pct, timePct) {
 ComputePopoverRect(edge, dockRect, cardRect, wa, scale, lineCount, popW := 316, popH := 0, avoid := 0) {
     S(px) => Round(px * scale)
     if popH = 0
-        popH := 38 + 28
+        popH := 2 * QuotaDeckPadPx()
     w := S(popW), h := S(popH)
     gap := margin := S(10)
     x := dockRect.x + cardRect.x + (cardRect.w - w) // 2
@@ -698,29 +683,8 @@ PaintQuotaPopoverStatic(frame, g) {
         GlassText(g, label, S(106), 0, S(46), full.h, S(11.5), 0, 0xE8E2E8F0, 2)
         return
     }
-    innerW := full.w - S(28)
-    GlassText(g, QuotaHeaderText(frame, q), S(14), S(7), q.stale ? innerW - S(60) : innerW, S(24), S(13), 1, 0xFFFFFFFF)
-    if q.stale
-        GlassText(g, "Cached", S(14) + innerW - S(56), S(7), S(56), S(24), S(11), 1, 0xFFFBBF24, 2)
-    PaintEtchedDivider(g, S(14), S(34), innerW, frame.scale, depth)
     if frame.HasOwnProp("deck") && frame.deck && frame.deck.layers.Length
         PaintQuotaDeckStage(frame, g)
-    y := full.h - S(24)
-    PaintEtchedDivider(g, S(14), full.h - S(26), innerW, frame.scale, depth)
-    unused := true
-    for row in q.lines
-        unused := unused && row.pct <= 0
-    footerText := (q.stale ? "Cached · " : "Updated ") TelemetryUiText(q.updatedAt)
-    if frame.HasOwnProp("name") && frame.name = "Codex" && frame.HasOwnProp("route")
-        && NormalizeCodexRoute(frame.route) = "tangmao"
-        footerText .= " · OpenAI quota"
-    if unused
-        footerText .= " · nothing used yet"
-    GlassText(g, footerText, S(14), y, innerW - S(118), S(20), S(10), 0, 0xFFA8B3C5)
-    if !ShowPaceTicks(frame) || !QuotaHasPaceTick(frame)
-        return
-    GlassShape(g, S(14) + innerW - S(62), y + (S(20) - S(9)) / 2, S(2.6), S(9), S(1.3), 0xFFFFFFFF)
-    GlassText(g, "Time left", S(14) + innerW - S(55), y, S(55), S(20), S(10), 0, 0xFFA8B3C5, 2)
 }
 
 BlendHex(hexA, hexB, ratio) {
@@ -2512,8 +2476,27 @@ GlassText(graphics, label, x, y, w, h, px, style, color, align := 0) {
     }
 }
 
-GlassTextWidth(graphics, label, px, style) {
-    static box := Buffer(16), measured := Buffer(16)
+GlassTextWidth(graphics, label, px, style, release := false) {
+    static box := Buffer(16), measured := Buffer(16), scratch := 0, scratchBmp := 0
+    if release {
+        if scratch
+            Gp("DeleteGraphics", "Ptr", scratch)
+        if scratchBmp
+            Gp("DisposeImage", "Ptr", scratchBmp)
+        scratch := 0, scratchBmp := 0
+        return 0
+    }
+    ; A caller that only needs a layout (a hit test) has no surface to measure on, so a
+    ; throwaway graphics stands in; the result depends on the font alone, not on the surface.
+    if !graphics {
+        if !scratch {
+            bitmap := 0
+            Gp("CreateBitmapFromScan0", "Int", 1, "Int", 1, "Int", 4, "Int", 0x000E200B, "Ptr", 0, "Ptr*", &bitmap)
+            Gp("GetImageGraphicsContext", "Ptr", bitmap, "Ptr*", &scratch)
+            scratchBmp := bitmap
+        }
+        graphics := scratch
+    }
     NumPut("Float", 0, "Float", 0, "Float", 100000, "Float", 100000, box)
     Gp("MeasureString", "Ptr", graphics, "WStr", label, "Int", -1,
         "Ptr", GlassTextFont(px, style), "Ptr", box, "Ptr", GlassTextFormat(0), "Ptr", measured, "Int*", 0, "Int*", 0)
@@ -2839,6 +2822,7 @@ ReleaseGlassStatics() {
         DllCall("gdiplus\GdipDisposeImageAttributes", "Ptr", GlassFadeAttributes.attr)
         GlassFadeAttributes.attr := 0
     }
+    GlassTextWidth(0, "", 1, 0, true)
 }
 
 
@@ -2876,8 +2860,9 @@ DeckGlassContext() {
 }
 
 PaintGlassPopoverOverlay(frame, g) {
-    PaintGlassQuotaDeck(frame, g)
-    PaintRouteButtons(frame, g)
+    layout := frame.HasOwnProp("deck") && frame.deck && frame.deck.layers.Length ? ComputeQuotaDeckLayout(frame) : 0
+    PaintGlassQuotaDeck(frame, g, layout)
+    PaintRouteButtons(frame, g, layout)
 }
 
 OrderDeckLayers(items) {
@@ -2912,49 +2897,49 @@ PaintQuotaSideExtras(frame, g, layout) {
             return
         }
     }
-    if frame.HasOwnProp("tangmao") && IsObject(frame.tangmao) {
-        w := S(92), h := S(34)
-        x := Max(area.x + S(2), slot.right - w), y := slot.cy - h / 2
-        layout.extrasRect := {x: x, y: y, w: w, h: h + S(13)}
-        PaintBalancePill(g, x, y, w, h, frame.tangmao)
-        ; The wallet belongs to the cloud route, not to the tab that happens to be open.
-        GlassText(g, "TANGMAO", x, y + h + S(1), w, S(13), S(10), 0, ScaleArgbAlpha(0xFFCBD5E1, 1.0), 1)
+    if frame.quota.HasOwnProp("stale") && frame.quota.stale && layout.items.Length {
+        ring := layout.items[1]
+        PaintSculptedDot(g, ring.cx, ring.cy - ring.r - S(5), S(2.6), 0xFFFBBF24, frame.scale, SurfaceDepthMode(frame))
+    }
+    if frame.HasOwnProp("tangmao") && IsObject(frame.tangmao)
+        && NormalizeCodexRoute(frame.HasOwnProp("route") ? frame.route : "openai") = "tangmao" {
+        icon := QuotaDeckIconGeometry(frame, layout.items[1])
+        if icon {
+            balance := QuotaExtrasField(frame.tangmao, "balance")
+            text := IsNumber(balance) ? QuotaExtrasMoney(Number(balance), QuotaExtrasCurrencySymbol(QuotaExtrasText(QuotaExtrasField(frame.tangmao, "unit")))) : "--"
+            GlassText(g, text, icon.cx - S(32), icon.cy + icon.size / 2 + S(1), S(64), S(14), S(9.5), 1,
+                ScaleArgbAlpha(0xFFE2E8F0, icon.opacity), 1)
+        }
     }
 }
 
-PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
-    if !item || petal < 1 || petal > item.layer.rows.Length || alpha <= 0.01
-        return
+; The box a petal callout needs: three lines, and for the Codex ring the route switch and the
+; sample time underneath. Everything is placed from the geometry the ring ends at, so the slot
+; cannot move while the ring is still travelling.
+QuotaCalloutBox(g, frame, layout, item, petal) {
+    if !item || petal < 1 || petal > item.layer.rows.Length
+        return 0
     row := item.layer.rows[petal]
     S(px) => Round(px * frame.scale)
-    area := layout.area, scale := frame.scale, deck := frame.deck
-    lift := (deck.HasOwnProp("lifts") && deck.lifts.Has(item.index "|" petal))
-        ? deck.lifts[item.index "|" petal] : 0.0
+    area := layout.area, scale := frame.scale
     tubeWidth := DeckTubeWidth(DeckStroke(1.0, scale), scale)
-    ; Everything is placed from the geometry the ring ends at, so the slot cannot move while the
-    ; ring is still travelling; only the opacity follows the motion.
     settledCoreR := item.HasOwnProp("extractCoreR") ? item.extractCoreR : item.coreR
     arcOuter := settledCoreR - Round(8.5 * scale) + 12 * scale + tubeWidth * 1.35 / 2
-    settle := Min(1.0, Max(0.0, (item.e - 0.9) / 0.08))
-    for other in layout.items {
-        if other.index != item.index
-            ; A ring caught mid-travel fades the text out smoothly instead of cutting it off.
-            settle := Min(settle, Max(0.0, 1.0 - 4.0 * other.e * (1.0 - other.e)))
-    }
-    alpha *= settle
-    if alpha <= 0.01
-        return
     ; The slot is anchored where the ring ends up, not where it happens to be this frame, so a ring
     ; that is still gliding cannot drag the text along with it.
     anchorX := item.restCx
     anchorY := item.restCy
     labelText := QuotaRowTag(row), valueText := TelemetryUiText(row.value)
     resetText := TelemetryUiText(row.reset)
-    labelH := S(16), valueH := S(22), resetH := S(15), boxH := labelH + valueH + resetH
+    routeUi := frame.HasOwnProp("routeUi") && frame.routeUi
+    labelH := S(16), valueH := S(22), resetH := S(15)
+    toggleH := routeUi ? S(20) + S(5) : 0
+    updatedH := S(14)
+    boxH := labelH + valueH + resetH + toggleH + updatedH
     gap := S(4)
     labelSize := S(11), valueSize := S(15), resetSize := S(10)
     pad := S(4)
-    boxW := S(48)
+    boxW := routeUi ? S(112) : S(48)
     boxW := Max(boxW, Ceil(GlassTextWidth(g, labelText, labelSize, 1)) + pad)
     boxW := Max(boxW, Ceil(GlassTextWidth(g, valueText, valueSize, 1)) + pad)
     boxW := Max(boxW, Ceil(GlassTextWidth(g, resetText, resetSize, 0)) + pad)
@@ -2985,6 +2970,8 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
         boxW := Max(S(48), Ceil(GlassTextWidth(g, labelText, labelSize, 1)) + pad)
         boxW := Max(boxW, Ceil(GlassTextWidth(g, valueText, valueSize, 1)) + pad)
         boxW := Max(boxW, Ceil(GlassTextWidth(g, resetText, resetSize, 0)) + pad)
+        ; The route switch keeps its width: the text shrinks, the toggle does not.
+        boxW := Max(boxW, routeUi ? S(112) : S(48))
     }
     extras := layout.HasOwnProp("extrasRect") ? layout.extrasRect : 0
     pillTop := area.y + area.h - S(23)
@@ -3020,7 +3007,6 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
         return true
     }
     midY := anchorY - boxH / 2
-    x := 0, y := 0, placed := false
     ; The corners only clear the ring when the offset reaches the ring radius along the diagonal.
     corner := (arcOuter + S(6)) * 0.7071
     ; Side slots first, then the corners the round ring leaves empty.
@@ -3031,37 +3017,67 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
         [anchorX + corner, anchorY + corner],
         [anchorX - corner - boxW, anchorY + corner]] {
         if Fits(candidate[1], candidate[2], boxW, boxH) {
-            x := candidate[1], y := candidate[2], placed := true
-            break
+            return {x: candidate[1], y: candidate[2], w: boxW, h: boxH, labelText: labelText, valueText: valueText,
+                resetText: resetText, labelH: labelH, valueH: valueH, resetH: resetH, toggleH: toggleH,
+                labelSize: labelSize, valueSize: valueSize, resetSize: resetSize, compact: false}
         }
-    }
-    if placed {
-        GlassText(g, labelText, x, y, boxW, labelH, labelSize, 1, ScaleArgbAlpha(0xFFE2E8F0, alpha))
-        GlassText(g, valueText, x, y + labelH, boxW, valueH, valueSize, 1, ScaleArgbAlpha(0xFFFFFFFF, alpha))
-        GlassText(g, resetText, x, y + labelH + valueH, boxW, resetH, resetSize, 0,
-            ScaleArgbAlpha(0xFFB6C2D4, alpha))
-        return
     }
     ; A fully extracted ring fills the stage, so the three lines fall back to one compact line under
     ; or above it rather than disappearing.
     compactText := labelText "  " valueText
     compactW := Ceil(GlassTextWidth(g, compactText, S(11), 1)) + S(8)
-    compactH := S(18)
+    compactH := S(18) + toggleH + updatedH
     for candidate in [[anchorX - compactW / 2, anchorY + arcOuter + gap],
         [anchorX - compactW / 2, anchorY - arcOuter - gap - compactH]] {
         if Fits(candidate[1], candidate[2], compactW, compactH) {
-            GlassText(g, compactText, candidate[1], candidate[2], compactW, compactH, S(11), 1,
-                ScaleArgbAlpha(0xFFE2E8F0, alpha), 1)
-            return
+            return {x: candidate[1], y: candidate[2], w: compactW, h: compactH, compactText: compactText,
+                toggleH: toggleH, compact: true}
         }
+    }
+    return 0
+}
+
+PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
+    if !item || petal < 1 || petal > item.layer.rows.Length || alpha <= 0.01
+        return
+    S(px) => Round(px * frame.scale)
+    deck := frame.deck
+    settle := Min(1.0, Max(0.0, (item.e - 0.9) / 0.08))
+    for other in layout.items {
+        if other.index != item.index
+            ; A ring caught mid-travel fades the text out smoothly instead of cutting it off.
+            settle := Min(settle, Max(0.0, 1.0 - 4.0 * other.e * (1.0 - other.e)))
+    }
+    alpha *= settle
+    if alpha <= 0.01
+        return
+    box := QuotaCalloutBox(g, frame, layout, item, petal)
+    if !IsObject(box)
+        return
+    layout.calloutBox := box
+    x := box.x, y := box.y
+    if box.compact {
+        GlassText(g, box.compactText, x, y, box.w, S(18), S(11), 1, ScaleArgbAlpha(0xFFE2E8F0, alpha), 1)
+    } else {
+        GlassText(g, box.labelText, x, y, box.w, box.labelH, box.labelSize, 1, ScaleArgbAlpha(0xFFE2E8F0, alpha))
+        GlassText(g, box.valueText, x, y + box.labelH, box.w, box.valueH, box.valueSize, 1, ScaleArgbAlpha(0xFFFFFFFF, alpha))
+        GlassText(g, box.resetText, x, y + box.labelH + box.valueH, box.w, box.resetH, box.resetSize, 0,
+            ScaleArgbAlpha(0xFFB6C2D4, alpha))
+    }
+    if frame.HasOwnProp("routeUi") && frame.routeUi {
+        q := frame.HasOwnProp("quota") ? frame.quota : 0
+        updated := "Updated " TelemetryUiText(q ? q.updatedAt : "", "--")
+        GlassText(g, updated, x, y + box.h - S(14), box.w, S(14), S(9), 0, ScaleArgbAlpha(0xFF8A97A8, alpha))
     }
 }
 
-PaintGlassQuotaDeck(frame, g) {
+PaintGlassQuotaDeck(frame, g, layout := 0) {
     if !frame.HasOwnProp("deck") || !frame.deck || !frame.deck.layers.Length
         return
     pL := FrameLogOn() ? QpcMs() : 0
-    layout := ComputeQuotaDeckLayout(frame), area := layout.area, state := 0
+    if !IsObject(layout)
+        layout := ComputeQuotaDeckLayout(frame)
+    area := layout.area, state := 0
     ordered := OrderDeckLayers(layout.items)
 
     icon := QuotaDeckIconGeometry(frame, layout.items[1])
@@ -3262,6 +3278,8 @@ PaintGlassQuotaLayer(frame, g, item, layout, mode := "full") {
     ; Hovering or selecting a source no longer dims the others; only the depth cue of a rear layer
     ; that is actually covered stays.
     opacity := item.appear * (1.0 - 0.29 * item.behind)
+    if frame.HasOwnProp("quota") && frame.quota && frame.quota.HasOwnProp("stale") && frame.quota.stale
+        opacity *= 0.7
     if opacity <= 0.005
         return
     contexts := DeckGlassContext()
@@ -4670,7 +4688,7 @@ PaintCollapsedPill(frame, g) {
         ctx.ok ? Max(8, ctx.pct) : 0, ScaleArgbAlpha(ContextColor(ctx.tier), fade), -1, depth)
     PaintPillMeter(g, r.vertical, pad + first + gap, crossStart, span - first, thickness,
         q && q.ok ? Max(8, q.pct) : 0, ScaleArgbAlpha(RingColor(1, q && q.ok ? q.pct : 0), fade),
-        ShowPaceTicks(frame) ? ScaleArgbAlpha(QuotaTimePct(q), fade) : -1, depth)
+        ShowPaceTicks(frame) ? QuotaTimePct(q) : -1, depth, fade)
 }
 
 ; The pill's glass is composed for the rect the pill has on screen right now, so the
@@ -4709,13 +4727,13 @@ PaintCollapsedPillLayer(layer, g) {
     PaintCollapsedPill(pf, g)
 }
 
-PaintPillMeter(g, vertical, start, cross, length, thickness, pct, color, timePct := -1, depth := 0) {
+PaintPillMeter(g, vertical, start, cross, length, thickness, pct, color, timePct := -1, depth := 0, fade := 1.0) {
     Bar(offset, span, fill) => GlassShape(g, vertical ? cross : start + offset, vertical ? start + offset : cross,
         vertical ? thickness : span, vertical ? span : thickness, Min(thickness, span) / 2, fill)
     sc := SurfaceDepthMode(depth)
     tx := vertical ? cross : start, ty := vertical ? start : cross
     tw := vertical ? thickness : length, th := vertical ? length : thickness
-    PaintRecessedGroove(g, tx, ty, tw, th, Min(thickness, length) / 2, 0x28FFFFFF, Max(1.0, thickness / 4.0), sc)
+    PaintRecessedGroove(g, tx, ty, tw, th, Min(thickness, length) / 2, ScaleArgbAlpha(0x28FFFFFF, fade), Max(1.0, thickness / 4.0), sc)
     if pct > 0 {
         span := length * Min(100, pct) / 100
         Bar(0, span, color)
@@ -4723,15 +4741,15 @@ PaintPillMeter(g, vertical, start, cross, length, thickness, pct, color, timePct
             sheenA := sc ? 0x52 : 0x34
             if vertical
                 GlassShape(g, cross + 0.4, start + 0.5, Max(1.0, thickness * 0.4), Max(1.0, span - 1.0),
-                    Min(thickness * 0.2, (span - 1.0) / 2), (sheenA << 24) | 0xFFFFFF)
+                    Min(thickness * 0.2, (span - 1.0) / 2), (Round(sheenA * fade) << 24) | 0xFFFFFF)
             else
                 GlassShape(g, start + 0.5, cross + 0.4, Max(1.0, span - 1.0), Max(1.0, thickness * 0.4),
-                    Min(span - 1.0, thickness * 0.4) / 2, (sheenA << 24) | 0xFFFFFF)
+                    Min(span - 1.0, thickness * 0.4) / 2, (Round(sheenA * fade) << 24) | 0xFFFFFF)
         }
     }
     if timePct >= 0 {
         pip := Min(thickness / 2, length)
-        Bar((length - pip) * Min(100, timePct) / 100, pip, 0xC0FFFFFF)
+        Bar((length - pip) * Min(100, timePct) / 100, pip, ScaleArgbAlpha(0xC0FFFFFF, fade))
     }
 }
 
@@ -6424,8 +6442,20 @@ class AIDock {
     RouteUiFrame(disp) {
         return {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, quota: disp.quota,
             routeUi: disp.HasOwnProp("routeUi") ? disp.routeUi : false,
-            extraBottom: disp.HasOwnProp("extraBottom") ? disp.extraBottom : 0,
+            deck: disp.HasOwnProp("deck") ? disp.deck : 0,
             surfaceDepth: this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0}
+    }
+
+    RouteUiLayout(frame) {
+        if !frame.deck || !frame.deck.layers.Length
+            return 0
+        layout := ComputeQuotaDeckLayout(frame)
+        calloutKey := frame.deck.HasOwnProp("calloutKey") ? frame.deck.calloutKey : ""
+        if calloutKey = "" || !frame.deck.HasOwnProp("lifts") || !frame.deck.lifts.Has(calloutKey)
+            return layout
+        parts := StrSplit(calloutKey, "|")
+        layout.calloutBox := QuotaCalloutBox(0, frame, layout, layout.items[Integer(parts[1])], Integer(parts[2]))
+        return layout
     }
 
     RouteMixValue(now) {
@@ -6454,8 +6484,10 @@ class AIDock {
         btn := this.routeBtn
         live := disp.HasOwnProp("routeUi") && disp.routeUi && this.popT >= 0.995 && !this.popMotion
         hit := 0
-        if live && IsSet(mx) && IsSet(my)
-            hit := RouteButtonHitTest(this.RouteUiFrame(disp), mx - animRect.x, my - animRect.y)
+        if live && IsSet(mx) && IsSet(my) {
+            frame := this.RouteUiFrame(disp)
+            hit := RouteButtonHitTest(frame, mx - animRect.x, my - animRect.y, this.RouteUiLayout(frame))
+        }
         btn.hover := hit
         dt := btn.last ? Min(40.0, Max(1.0, now - btn.last)) : 16.0
         btn.last := now
@@ -6591,7 +6623,7 @@ class AIDock {
             previousLifts[liftKey] := liftState.val
         disp.deck.lifts := previousLifts
         hitFrame := {rect: r, full: r, scale: disp.scale, quota: disp.quota, deck: disp.deck,
-            extraBottom: disp.HasOwnProp("extraBottom") ? disp.extraBottom : 0}
+}
         hit := tracking ? QuotaDeckHitDetail(hitFrame, x, y) : {index: 0, petal: 0}
         rawTarget := hit.index
         ; A pointer parked where the layer was committed keeps that layer even when the ring has
@@ -6811,10 +6843,9 @@ class AIDock {
             q.layers := layers
         lineCount := hasQuota ? q.lines.Length : 0
         routeUi := hasQuota && app.name = "Codex"
-        extraBottom := routeUi ? ROUTE_ROW_PX : 0
         tangmao := routeUi && this.HasOwnProp("tangmao") ? this.tangmao : 0
-        popW := hasQuota ? (layers.Length ? QuotaDeckWidth(layers.Length) : 316) : 164
-        popH := hasQuota ? 38 + 28 + QuotaDeckHeight(layers.Length) + extraBottom : 40
+        popW := hasQuota ? (layers.Length ? QuotaDeckWidth(layers.Length, routeUi) : 316) : 164
+        popH := hasQuota ? QuotaDeckHeight(layers.Length) + 2 * QuotaDeckPadPx() : 40
         active := this.targetApp ? this.targetApp : this.activeApp
         activeStatus := hover = active ? "active" : this.windows[hover] ? "running" : "idle"
         anchor := this.PopoverAnchor(hover)
@@ -6830,7 +6861,7 @@ class AIDock {
         return {hover: hover, edge: this.edge, fullRect: rect, scale: this.scale,
             quota: hasQuota ? q : 0, layers: layers, name: app.name, activeStatus: activeStatus, contentKey: contentKey,
             deckStructKey: deckStructKey, icon: this.allIcons.Get(app.name, 0), badge: app.badge,
-            routeUi: routeUi, extraBottom: extraBottom, tangmao: tangmao,
+            routeUi: routeUi, tangmao: tangmao,
             lineCount: lineCount, popW: popW, popH: popH}
     }
 
@@ -6945,7 +6976,6 @@ class AIDock {
                 critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
                 surfaceDepth: depth, route: route, edgeFade: this.settings.edgeFade,
                 quota: disp.quota, name: disp.name, activeStatus: disp.activeStatus, deck: disp.deck,
-                extraBottom: disp.HasOwnProp("extraBottom") ? disp.extraBottom : 0,
                 tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
                 icon: disp.HasOwnProp("icon") ? disp.icon : 0, badge: disp.HasOwnProp("badge") ? disp.badge : ""}
             if disp.HasOwnProp("contextDetail")
@@ -6987,7 +7017,6 @@ class AIDock {
                 deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
                     icon: disp.icon, badge: disp.badge, showPaceTicks: this.settings.showPaceTicks,
                     surfaceDepth: depth, route: route, routeUi: routeLive, nowMs: now,
-                    extraBottom: disp.HasOwnProp("extraBottom") ? disp.extraBottom : 0,
                     tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
                     routeMix: this.RouteMix(now), routeBtn: this.routeBtn}
                 deckOverlay := PaintGlassPopoverOverlay.Bind(deckFrame)
@@ -7580,18 +7609,19 @@ class AIDock {
             if this.focusedTelemetry
                 contentKey .= "|" this.contextRevision "|" this.quotaMtime
             pillBackdrop := this.BackdropStore("pill")
-            ; The pill stays on screen for hours, so what is behind it is sampled again every
-            ; second. A failed sample drops to the flat plate and is tried again a second later.
             ; The sample covers the pill at rest and at the top of its float, so the glass stays
             ; registered to the desktop through the whole breath. A failed sample drops to the
             ; flat plate and is tried again a second later.
+            base := this.HasOwnProp("baseCollapsedRect") && IsObject(this.baseCollapsedRect) ? this.baseCollapsedRect : r
+            peak := this.PillCacheRect(r)
+            sample := {x: Min(base.x, peak.x) - 4, y: Min(base.y, peak.y) - 4,
+                w: Max(base.x + base.w, peak.x + peak.w) - Min(base.x, peak.x) + 8,
+                h: Max(base.y + base.h, peak.y + peak.h) - Min(base.y, peak.y) + 8}
+            if this.HasOwnProp("pillStoreRect") && IsObject(this.pillStoreRect)
+                && !DockContains(this.pillStoreRect, sample.x, sample.y)
+                BackdropInvalidate(pillBackdrop)
             if BackdropLive() && now - pillBackdrop.at >= 1000 {
                 pillBackdrop.at := now
-                base := this.HasOwnProp("baseCollapsedRect") && IsObject(this.baseCollapsedRect) ? this.baseCollapsedRect : r
-                peak := this.PillCacheRect(r)
-                sample := {x: Min(base.x, peak.x) - 4, y: Min(base.y, peak.y) - 4,
-                    w: Max(base.x + base.w, peak.x + peak.w) - Min(base.x, peak.x) + 8,
-                    h: Max(base.y + base.h, peak.y + peak.h) - Min(base.y, peak.y) + 8}
                 try {
                     if BackdropCapture(pillBackdrop, sample)
                         this.pillStoreRect := sample
@@ -7855,7 +7885,8 @@ class AIDock {
             if this.popVisible && this.popDisplay && this.popDisplay.HasOwnProp("routeUi") && this.popDisplay.routeUi
                 && this.popT >= 0.995 {
                 lx := lParam & 0xFFFF, ly := (lParam >> 16) & 0xFFFF
-                hit := RouteButtonHitTest(this.RouteUiFrame(this.popDisplay), lx, ly)
+                frame := this.RouteUiFrame(this.popDisplay)
+                hit := RouteButtonHitTest(frame, lx, ly, this.RouteUiLayout(frame))
                 if hit > 0
                     this.SetCodexRoute(hit = 2 ? "tangmao" : "openai")
             }

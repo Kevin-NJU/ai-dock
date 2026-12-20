@@ -313,12 +313,11 @@ RenderDeckPreviews(outDir) {
             q := {ok: true, stale: false, header: header, updatedAt: "10:30", lines: app.lines}
             layers := OrderQuotaLayers(app.name, QuotaLayerDefinitions(app.name, q), {orders: Map(), maxSeq: 0}, A_Now)
             routeUi := app.name = "Codex"
-            extraBottom := routeUi ? ROUTE_ROW_PX : 0
-            rect := {x: 0, y: 0, w: QuotaDeckWidth(layers.Length), h: 38 + 28 + QuotaDeckHeight(layers.Length)
-                + extraBottom}
+            rect := {x: 0, y: 0, w: QuotaDeckWidth(layers.Length, routeUi), h: QuotaDeckHeight(layers.Length)
+                + 2 * QuotaDeckPadPx()}
             frame := {rect: rect, full: rect, scale: 1, quota: q, icon: icons[i], badge: app.badge, name: app.name,
                 activeStatus: "active", surfaceDepth: 1, showPaceTicks: true, route: "openai", routeUi: routeUi,
-                extraBottom: extraBottom, nowMs: 1800, routeMix: 0.0,
+                nowMs: 1800, routeMix: 0.0,
                 tangmao: routeUi ? {ok: true, stale: false, balance: 281.99982021, unit: "USD", updatedAt: "10:30"} : 0,
                 routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
             for view in app.views {
