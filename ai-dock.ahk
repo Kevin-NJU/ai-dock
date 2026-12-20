@@ -2019,7 +2019,7 @@ class LayeredSurface {
             }
             if overlayPainter {
                 p := inset * scale
-                this.PaintOverlay(overlayPainter, ox + p, oy + p, rect.w - 2 * p, rect.h - 2 * p, radius * scale)
+                this.PaintOverlay(overlayPainter, ox + p, oy + p, rect.w - 2 * p, rect.h - 2 * p, radius * scale, ox, oy)
             }
             Gp("Flush", "Ptr", g, "Int", 1)
             this.lastW := bounds.w, this.lastH := bounds.h
@@ -7230,6 +7230,7 @@ class AIDock {
                     "Int", 0, "Ptr", 0, "Ptr", 0, "Int", 0) {
                     ; A timer the system will not arm is as good as none: the next frames wait with Sleep.
                     this.WaitTimerHandle(true)
+                    timer := 0
                     break
                 }
                 DllCall("kernel32\WaitForSingleObjectEx", "Ptr", timer, "UInt", Ceil(chunk) + 1, "Int", 0)
@@ -7253,6 +7254,8 @@ class AIDock {
     WaitTimerHandle(drop := false) {
         global FrameWaitTimer
         if drop {
+            if FrameWaitTimer
+                DllCall("kernel32\CloseHandle", "Ptr", FrameWaitTimer)
             FrameWaitTimer := 0
             return 0
         }

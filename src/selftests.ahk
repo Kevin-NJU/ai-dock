@@ -1018,6 +1018,16 @@ TestQuotaDeckCache(checks, q, layers, layout) {
             0xFA17191F, 0xFC101217, 0x36FFFFFF, 1.5, hidden.Hwnd, 1, 0, marker)
         Check(checks, TestPixelArgb(surface.image, cur.w // 2, cur.h // 2) = 0xFFFF00CC,
             "Unfolding scales and centres the overlay with the frame")
+        ; The settled card sits below the top edge of its fixed window rectangle, so the overlay
+        ; has to move with it.
+        canvas := PopoverWindowRect("top", rect, 1)
+        fullLocal := {x: rect.x - canvas.x, y: rect.y - canvas.y, w: rect.w, h: rect.h}
+        surface.PresentUnfolding(cache, fullLocal, fullLocal, 1, 1, 13,
+            0xFA17191F, 0xFC101217, 0x36FFFFFF, 1.5, hidden.Hwnd, 1, 0, marker, canvas)
+        Check(checks, fullLocal.y > 0
+            && TestPixelArgb(surface.image, Round(fullLocal.x + rect.w / 2), Round(fullLocal.y + rect.h / 2)) = 0xFFFF00CC
+            && TestPixelArgb(surface.image, rect.w // 2, rect.h // 2) != 0xFFFF00CC,
+            "The settled overlay follows the card inside the fixed window rectangle")
         for direction in [1, 0] {
             probe.popMotion := {from: 0.75, to: direction, start: 3100}
             probe.popHover := direction
