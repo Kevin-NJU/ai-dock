@@ -156,6 +156,7 @@ RunSelfTest() {
         "leaving after peek expiration collapses dock")
     TestDockGlass(checks, apps)
     TestDeckMotionTrace(checks)
+    RunQuotaExtrasChecks(checks)
     return checks.failures ? 1 : 0
 }
 

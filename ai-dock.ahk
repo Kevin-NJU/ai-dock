@@ -12,10 +12,9 @@
 DirCreate(A_ScriptDir "\data")
 
 MAG_SPREAD_PX := 52.0
-FRAME_TARGET_MS := 16.667
 ; A measured magnified dock paint costs ~8.6 ms, so an 8 ms slot overran on every frame and the
 ; accumulated deadline turned motion into back-to-back paints. 60 Hz leaves headroom instead.
-FRAME_FAST_MS := 16.667
+FRAME_TARGET_MS := 16.667
 ROUTE_ROW_PX := 50
 ROUTE_TRACK_PAD_PX := 4
 ROUTE_TRACK_GAP_PX := 6
@@ -2268,11 +2267,6 @@ PaintLinearSweepStroke(g, borderPath, bounds, angleDeg, strokeW, colors, positio
     }
 }
 
-PointerInRect(rect) {
-    CoordMode("Mouse", "Screen")
-    MouseGetPos(&mx, &my)
-    return {x: mx - rect.x, y: my - rect.y}
-}
 
 PaintCachedGlass(bmp, rect, scale, now, percent, neonPct, pointer, radius, pal, inset, g) {
     Gp("DrawImageRectI", "Ptr", g, "Ptr", bmp, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h)
@@ -2612,32 +2606,6 @@ ReleaseGlassStatics() {
     }
 }
 
-GlassRing(g, cx, cy, radius, stroke, pct, trackColor, arcColor) {
-    track := arc := 0
-    x := cx - radius, y := cy - radius, diameter := radius * 2
-    try {
-        Gp("CreatePen1", "UInt", trackColor, "Float", stroke, "Int", 2, "Ptr*", &track)
-        Gp("DrawEllipse", "Ptr", g, "Ptr", track, "Float", x, "Float", y, "Float", diameter, "Float", diameter)
-        if pct > 0 {
-            Gp("CreatePen1", "UInt", arcColor, "Float", stroke, "Int", 2, "Ptr*", &arc)
-            Gp("SetPenStartCap", "Ptr", arc, "Int", 2)
-            Gp("SetPenEndCap", "Ptr", arc, "Int", 2)
-            if pct >= 99.5
-                Gp("DrawEllipse", "Ptr", g, "Ptr", arc, "Float", x, "Float", y, "Float", diameter, "Float", diameter)
-            else
-                Gp("DrawArc", "Ptr", g, "Ptr", arc, "Float", x, "Float", y, "Float", diameter,
-                    "Float", diameter, "Float", -90.0, "Float", 360.0 * Min(1, Max(0, pct / 100.0)))
-        }
-    } finally {
-        try {
-            if arc
-                Gp("DeletePen", "Ptr", arc)
-        } finally {
-            if track
-                Gp("DeletePen", "Ptr", track)
-        }
-    }
-}
 
 GlassEllipse(g, cx, cy, rx, ry, color) {
     if (color & 0xFFFFFF) = 0x0F131C && DeckGlassContext().Get(g, 0) = "readout"
@@ -3707,19 +3675,6 @@ GlassEllipseTick(g, cx, cy, rx, ry, stroke, angle, casingColor, tickColor, alpha
     }
 }
 
-GlassCircleImage(g, bitmap, cx, cy, diameter, alpha) {
-    path := 0
-    x := cx - diameter / 2, y := cy - diameter / 2
-    Gp("CreatePath", "Int", 0, "Ptr*", &path)
-    try {
-        Gp("AddPathEllipse", "Ptr", path, "Float", x, "Float", y, "Float", diameter, "Float", diameter)
-        Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 0)
-        GlassImage(g, bitmap, x, y, diameter, diameter, alpha)
-    } finally {
-        try Gp("ResetClip", "Ptr", g)
-        finally Gp("DeletePath", "Ptr", path)
-    }
-}
 
 LerpArgb(c1, c2, t) {
     t := Min(1.0, Max(0.0, t)), color := 0
@@ -4925,21 +4880,6 @@ GlassDisc(g, cx, cy, radius, color) {
     finally Gp("DeleteBrush", "Ptr", brush)
 }
 
-; A lit plate needs a gradient, not a flat fill: a single colour reads as a sticker.
-GlassGradientDisc(g, cx, cy, radius, topColor, bottomColor) {
-    brush := 0
-    try {
-        box := Buffer(16)
-        NumPut("Float", cx - radius, "Float", cy - radius, "Float", 2 * radius, "Float", 2 * radius, box)
-        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", topColor, "UInt", bottomColor,
-            "Int", 1, "Int", 3, "Ptr*", &brush)
-        Gp("FillEllipse", "Ptr", g, "Ptr", brush, "Float", cx - radius, "Float", cy - radius,
-            "Float", 2 * radius, "Float", 2 * radius)
-    } finally {
-        if brush
-            Gp("DeleteBrush", "Ptr", brush)
-    }
-}
 
 ; GdipSetPathGradientPresetBlend takes ARGB colours, not weights; the weights go to
 ; GdipSetPathGradientBlend.
@@ -4999,71 +4939,6 @@ GlassRimRing(g, cx, cy, radius, strokeW, colors, positions) {
     }
 }
 
-; Hover plate: a thin sheet of tinted glass, not a moulded puck. Hard white outlines and a lit
-; side wall read as plastic, so the edge is a hairline that catches light on top and fades out
-; below, the wall stays in shadow, and the sheen is wide and soft.
-PaintHoverLens(g, cx, cy, radius, strength, scale, accentHex := "", light := 0) {
-    k := Min(1.0, Max(0.0, strength))
-    if k <= 0.02 || radius <= 2
-        return
-    wall := Max(1.0, radius * 0.07)
-    face := wallPath := 0
-    try {
-        Gp("CreatePath", "Int", 0, "Ptr*", &face)
-        Gp("AddPathEllipse", "Ptr", face, "Float", cx - radius, "Float", cy - radius,
-            "Float", 2 * radius, "Float", 2 * radius)
-        Gp("CreatePath", "Int", 0, "Ptr*", &wallPath)
-        Gp("AddPathEllipse", "Ptr", wallPath, "Float", cx - radius, "Float", cy - radius + wall,
-            "Float", 2 * radius, "Float", 2 * radius)
-        box := Buffer(16)
-        brush := 0
-        ; Side wall: the plate's own body, kept in shadow so the face reads as raised.
-        NumPut("Float", cx - radius, "Float", cy - radius, "Float", 2 * radius, "Float", 2 * radius + wall, box)
-        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", Argb(Round(0x30 * k), "050814"),
-            "UInt", Argb(Round(0x8C * k), "050814"), "Int", 1, "Int", 3, "Ptr*", &brush)
-        Gp("SetClipPath", "Ptr", g, "Ptr", face, "Int", 4)
-        try Gp("FillPath", "Ptr", g, "Ptr", brush, "Ptr", wallPath)
-        finally {
-            Gp("ResetClip", "Ptr", g)
-            Gp("DeleteBrush", "Ptr", brush)
-        }
-        ; Face: mostly clear, so the shelf shows through, with a soft light from above. The app's
-        ; colour is left out on purpose: over the warm border glow it turns the plate yellow-green.
-        brush := 0
-        NumPut("Float", cx - radius, "Float", cy - radius, "Float", 2 * radius, "Float", 2 * radius, box)
-        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", ScaleArgbAlpha(0x58F5F8FF, k),
-            "UInt", ScaleArgbAlpha(0x24FFFFFF, k), "Int", 1, "Int", 3, "Ptr*", &brush)
-        try Gp("FillPath", "Ptr", g, "Ptr", brush, "Ptr", face)
-        finally Gp("DeleteBrush", "Ptr", brush)
-        if light {
-            Gp("SetClipPath", "Ptr", g, "Ptr", face, "Int", 0)
-            try {
-                gx := cx + (light.x - cx) * 0.25, gy := cy + (light.y - cy) * 0.18 - radius * 0.40
-                GlassSoftDisc(g, gx, gy, radius * 0.72, radius * 0.33, ScaleArgbAlpha(0x26FFFFFF, k))
-            } finally Gp("ResetClip", "Ptr", g)
-        }
-        ; The perimeter carries the edge light, and a narrow arc on top carries the specular. A
-        ; radial layer inside the plate only produced a second, concentric band.
-        lensStroke := Max(1.0, 1.15 * scale)
-        GlassRimRing(g, cx, cy, radius, lensStroke,
-            [ScaleArgbAlpha(0x90FFFFFF, k), ScaleArgbAlpha(0x58FFFFFF, k),
-             ScaleArgbAlpha(0x33FFFFFF, k), ScaleArgbAlpha(0x18C8D4E2, k)],
-            [0.0, 0.18, 0.50, 1.0])
-        GlassEllipseArc(g, cx, cy, radius, radius, Max(0.75, 0.80 * scale),
-            -128.0, 76.0, 0, ScaleArgbAlpha(0x40FFFFFF, k))
-        ; A faint line where the wall meets the shelf, so the plate keeps its thickness.
-        Gp("SetClipPath", "Ptr", g, "Ptr", face, "Int", 4)
-        try GlassRimRing(g, cx, cy + wall, radius, Max(1.0, 0.6 * scale),
-            [Argb(Round(0x04 * k), "BAE6FD"), Argb(Round(0x14 * k), "E0F2FE"), Argb(Round(0x3C * k), "BAE6FD")],
-            [0.0, 0.55, 1.0])
-        finally Gp("ResetClip", "Ptr", g)
-    } finally {
-        if wallPath
-            Gp("DeletePath", "Ptr", wallPath)
-        if face
-            Gp("DeletePath", "Ptr", face)
-    }
-}
 
 SurfaceDepthMode(frameOrDepth) => IsObject(frameOrDepth)
     ? (frameOrDepth.HasOwnProp("surfaceDepth") && frameOrDepth.surfaceDepth ? 1 : 0)
@@ -7304,12 +7179,9 @@ class AIDock {
         ; that overran it must not wait for the next slot, or a paint that is only slightly too slow
         ; would halve the frame rate.
         now := QpcMs()
-        ; requestedFast is what the frame just decided about itself, so the slot follows the work
-        ; instead of the other way round: both cadences are 60 Hz, motion only skips the idle shortcuts.
-        fast := this.HasOwnProp("requestedFast") && this.requestedFast
         this.SetHiResTimer(true)
         next := this.HasOwnProp("nextFrameAt") ? this.nextFrameAt : now
-        target := next + (fast ? FRAME_FAST_MS : FRAME_TARGET_MS)
+        target := next + FRAME_TARGET_MS
         if target <= now
             target := now + 1
         this.nextFrameAt := target
