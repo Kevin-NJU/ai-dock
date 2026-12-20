@@ -2135,8 +2135,9 @@ class LayeredSurface {
     }
 
     Dispose(*) {
-        ; Every handle is taken off the surface before it is released, so a second pass, including
-        ; the one from __Delete, never releases a handle twice even if a call throws.
+        ; Every handle is taken off the surface before it is released, so the second pass from
+        ; __Delete never releases a handle twice. A release that fails leaves its handle on the
+        ; surface for a later pass, and the releases after it still run.
         graphics := this.graphics, this.graphics := 0
         image := this.image, this.image := 0
         oldBitmap := this.oldBitmap, this.oldBitmap := 0
@@ -2144,22 +2145,64 @@ class LayeredSurface {
         dc := this.dc, this.dc := 0
         this.bits := this.w := this.h := 0
         this.lastW := this.lastH := this.lastBmp := 0
-        if graphics {
-            DeckSurfaceDc(graphics, 0)
-            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+        failure := 0
+        Fail(err) {
+            if !IsObject(failure)
+                failure := err
         }
-        if image
-            DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
-        if oldBitmap
-            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", oldBitmap, "Ptr")
-        if dib
-            DllCall("gdi32\DeleteObject", "Ptr", dib)
-        if dc
-            DllCall("gdi32\DeleteDC", "Ptr", dc)
+        if graphics {
+            try {
+                DeckSurfaceDc(graphics, 0)
+                Gp("DeleteGraphics", "Ptr", graphics)
+            } catch as err {
+                Fail(err)
+            }
+        }
+        if image {
+            try Gp("DisposeImage", "Ptr", image)
+            catch as err {
+                ; The image may still read the DIB's pixels, so the DIB and its DC stay with it.
+                this.image := image, this.dib := dib, this.dc := dc, this.oldBitmap := oldBitmap
+                dib := 0, dc := 0, oldBitmap := 0
+                Fail(err)
+            }
+        }
+        if oldBitmap {
+            try {
+                if DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", oldBitmap, "Ptr") = -1
+                    Fail(OSError())
+            } catch as err {
+                Fail(err)
+            }
+        }
+        if dib {
+            try {
+                if !DllCall("gdi32\DeleteObject", "Ptr", dib) {
+                    this.dib := dib, this.dc := dc, dc := 0
+                    Fail(OSError())
+                }
+            } catch as err {
+                this.dib := dib, this.dc := dc, dc := 0
+                Fail(err)
+            }
+        }
+        if dc {
+            try {
+                if !DllCall("gdi32\DeleteDC", "Ptr", dc) {
+                    this.dc := dc
+                    Fail(OSError())
+                }
+            } catch as err {
+                this.dc := dc
+                Fail(err)
+            }
+        }
+        if IsObject(failure)
+            throw failure
     }
 
     __Delete() {
-        this.Dispose()
+        try this.Dispose()
     }
 }
 
