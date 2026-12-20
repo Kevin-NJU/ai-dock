@@ -6712,6 +6712,9 @@ class AIDock {
         while remaining > 1.5 {
             DllCall("Sleep", "UInt", Min(5, Max(1, Floor(remaining) - 1)))
             remaining := target - QpcMs()
+            ; Pump messages between chunks: the native sleep blocks dispatch, and a hotkey or an
+            ; OnMessage handler must not wait for the whole slot.
+            Sleep(-1)
         }
         if remaining > 0.2
             DllCall("Sleep", "UInt", 1)
