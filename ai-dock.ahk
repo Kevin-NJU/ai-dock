@@ -13,11 +13,13 @@ DirCreate(A_ScriptDir "\data")
 
 MAG_SPREAD_PX := 52.0
 FRAME_TARGET_MS := 16.667
-; A frame that has something moving on screen is asked for every 8 ms; an idle frame keeps 60 Hz.
-FRAME_FAST_MS := 8.0
+; A measured magnified dock paint costs ~8.6 ms, so an 8 ms slot overran on every frame and the
+; accumulated deadline turned motion into back-to-back paints. 60 Hz leaves headroom instead.
+FRAME_FAST_MS := 16.667
 ROUTE_ROW_PX := 50
 ROUTE_TRACK_PAD_PX := 4
 ROUTE_TRACK_GAP_PX := 6
+GlassTintPct := 100
 OnError(HandleDockError)
 EnablePerMonitorDpi()
 
@@ -614,7 +616,7 @@ PaintQuotaPopoverStatic(frame, g) {
         try {
             PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5)
             PaintGlassPath(g, shellPath, 0.75, 0.75, full.w - 1.5, full.h - 1.5,
-                BackdropTint(0xFA1B202B, 0.71), 0x48000000, 1, BackdropTint(0xFC0C1019, 0.83))
+                BackdropTint(0xFA1B202B, 0.66 * GlassTintGain()), 0x48000000, 1, BackdropTint(0xFC0C1019, 0.78 * GlassTintGain()))
             ; A narrow stationary reflection along the lip. No bloom or sweep.
             PaintLinearSweepStroke(g, shellPath, {x:0.75, y:0.75, w:full.w-1.5, h:full.h-1.5},
                 48.0, Max(1, 0.8 * frame.scale), [0x62F2F7FF, 0x16E9F3FF, 0x04DCE8FA, 0x34E0EBFF], [0, 0.26, 0.68, 1])
@@ -2503,6 +2505,7 @@ DisposeDockIcons(icons, *) {
             }
         }
     }
+    QuotaIconDepth(0, true)
 }
 
 ; The attributes object is immutable between calls apart from its colour matrix, so one object serves
@@ -2756,13 +2759,25 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
     rightAvail := area.x + area.w - S(1) - (anchorX + arcOuter + gap)
     if rightAvail >= S(56) && boxW > rightAvail {
         ; Text width does not scale linearly with the font size, so the size is walked down until the
-        ; value really fits the column instead of being scaled once and missing by a hair.
+        ; value really fits the column instead of being scaled once and missing by a hair. The widest
+        ; line drives the box, so a long reset date has to shrink too or the whole callout is rejected.
         target := rightAvail - pad
-        Loop 8 {
-            measured := Ceil(GlassTextWidth(g, valueText, valueSize, 1))
-            if measured <= target || valueSize <= S(10)
+        Loop 10 {
+            wl := Ceil(GlassTextWidth(g, labelText, labelSize, 1))
+            wv := Ceil(GlassTextWidth(g, valueText, valueSize, 1))
+            wr := Ceil(GlassTextWidth(g, resetText, resetSize, 0))
+            widest := Max(wl, wv, wr)
+            if widest <= target
                 break
-            valueSize := Max(S(10), valueSize * target / measured * 0.97)
+            factor := target / widest * 0.97
+            if wl = widest && labelSize > S(8)
+                labelSize := Max(S(8), labelSize * factor)
+            else if wv = widest && valueSize > S(10)
+                valueSize := Max(S(10), valueSize * factor)
+            else if wr = widest && resetSize > S(7)
+                resetSize := Max(S(7), resetSize * factor)
+            else
+                break
         }
         boxW := Max(S(48), Ceil(GlassTextWidth(g, labelText, labelSize, 1)) + pad)
         boxW := Max(boxW, Ceil(GlassTextWidth(g, valueText, valueSize, 1)) + pad)
@@ -3132,8 +3147,17 @@ BakeQuotaIconDepth(src, srcPad, inner, crop := true) {
     return bmp
 }
 
-QuotaIconDepth(icon) {
-    static cache := Map()
+QuotaIconDepth(icon, reset := false) {
+    static cache := Map(), order := []
+    ; A disposed icon's address can be handed to the next bitmap, so the bake cache is dropped
+    ; whenever the icon set is freed instead of waiting for the cap to evict it.
+    if reset {
+        for _, baked in cache
+            if baked
+                DisposeCachedBitmap(&baked)
+        cache.Clear(), order.Length := 0
+        return 0
+    }
     key := IsObject(icon) ? icon.Ptr : icon
     if !cache.Has(key) {
         baked := 0
@@ -3150,6 +3174,18 @@ QuotaIconDepth(icon) {
             }
         }
         cache[key] := baked
+        order.Push(key)
+        ; Icons are reloaded on scale and theme changes, and a disposed bitmap's pointer can be
+        ; handed out again, so the bake cache is capped and the oldest bitmaps are really freed.
+        while order.Length > 24 {
+            stale := order.RemoveAt(1)
+            if !cache.Has(stale)
+                continue
+            old := cache[stale]
+            cache.Delete(stale)
+            if old
+                DisposeCachedBitmap(&old)
+        }
     }
     return cache[key] ? cache[key] : icon
 }
@@ -3256,7 +3292,7 @@ DeckGlassModulePath() {
 
 DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacity,
     lx, ly, ms, behind, gap, tick, strength, wall, slotId := 0) {
-    static cache := Map(), order := [], slots := Map(), spare := Map()
+    static cache := Map(), order := [], slots := Map(), spare := Map(), spareOrder := [], spareCount := 0
     ; Shading one tube costs about 2 ms and the deck asks for six of them per frame, so the animated
     ; inputs are quantised: a settled deck, and roughly every second frame of an entrance, a hover or
     ; a petal spring, reuse pixels that were already shaded. The buffer is drawn centred from its own
@@ -3281,7 +3317,10 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
     ; radius and the width are compared against the quantisation the key above already uses
     ; (2 px on the radius, 1 px on the width), so a band that only drifted inside one key step
     ; still reuses its pixels instead of being shaded again on every single frame.
-    if rec && !rec.skipped && rec.ms != ms && Abs(ms - rec.ms) < 120
+    ; The skip is only for consecutive animation frames. A settled popover already paints on a 100 ms
+    ; bucket, so a wider window would hand back the previous pixels there too and halve the glint to
+    ; 5 fps; 40 ms keeps the alternation at 60 Hz and shades every throttled paint.
+    if rec && !rec.skipped && rec.ms != ms && Abs(ms - rec.ms) < 40
         && Abs(r - rec.r) <= 0.75 && Abs(width - rec.width) <= 0.5
         && rec.start = start && rec.sweep = sweep && rec.scale = scale
         && rec.gap = gap && rec.behind = behind && rec.wall = wall
@@ -3297,7 +3336,19 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
     ; by byte size so a recycled buffer is always exactly the size the caller derives its own n from.
     bytes := n * n * 4
     pool := spare.Get(bytes, 0)
-    pixels := pool && pool.Length ? pool.Pop() : Buffer(bytes)
+    if pool && pool.Length {
+        spareCount -= 1
+        pixels := pool.Pop()
+        if !pool.Length {
+            spare.Delete(bytes)
+            for i, sz in spareOrder
+                if sz = bytes {
+                    spareOrder.RemoveAt(i)
+                    break
+                }
+        }
+    } else
+        pixels := Buffer(bytes)
     DllCall("kernel32\RtlZeroMemory", "Ptr", pixels, "Ptr", bytes)
     DllCall(render, "Ptr", pixels, "Int", n, "Double", r, "Double", width, "Double", scale,
         "Double", start, "Double", sweep, "Double", progress, "UInt", color, "Double", opacity,
@@ -3328,10 +3379,21 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
                 }
             }
             if !held {
-                if !spare.Has(freed.Size)
+                if !spare.Has(freed.Size) {
                     spare[freed.Size] := []
+                    spareOrder.Push(freed.Size)
+                }
                 if spare[freed.Size].Length < 8
-                    spare[freed.Size].Push(freed)
+                    spare[freed.Size].Push(freed), spareCount += 1
+                ; Springs visit a new pixel size on nearly every frame, so an unbounded pool of
+                ; per-size spares retains hundreds of buffers. Cap the total and drop the size that
+                ; has been idle longest: Map walks integer keys in ascending order, so iterating it
+                ; would evict the smallest buffers and keep the largest ones resident.
+                while spareCount > 16 && spareOrder.Length {
+                    sz := spareOrder.RemoveAt(1)
+                    spareCount -= spare[sz].Length
+                    spare.Delete(sz)
+                }
             }
         }
     }
@@ -3807,7 +3869,12 @@ BackdropRop() => 0x00CC0020
 BackdropStretchMode() => 4
 ; The tint sits on top of the blur: dark enough for the text, translucent enough that the backdrop
 ; still reads as glass.
-BackdropTint(argb, strength) => (Round(((argb >> 24) & 255) * strength) << 24) | (argb & 0xFFFFFF)
+BackdropTint(argb, strength) => (Min(255, Round(((argb >> 24) & 255) * strength)) << 24) | (argb & 0xFFFFFF)
+; One setting scales every glass panel's tint strength; 100 leaves the tuned baseline untouched.
+GlassTintGain() {
+    global GlassTintPct
+    return GlassTintPct / 100.0
+}
 ; Previews and headless runs have no desktop behind the panel, so a neutral placeholder stands in
 ; for the blurred backdrop and the panel still renders.
 BackdropPlaceholderTop() => 0xFF4A5568
@@ -3973,29 +4040,41 @@ GlassClearRect(r, x, y, w, h) {
     return 0
 }
 
-BackdropRefresh(store, rect, now, sourceDC := 0) {
-    if !IsObject(store) || store.captured || store.at || (!sourceDC && !BackdropLive())
+BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
+    if !IsObject(store) || store.captured || (!sourceDC && !BackdropLive())
         return false
-    store.at := Max(1, now)
-    if !sourceDC {
-        for hwnd in WinGetList("ahk_pid " DllCall("GetCurrentProcessId")) {
-            try WinGetPos(&x, &y, &w, &h, hwnd)
-            catch
-                return false
-            if w > 0 && h > 0 && !(rect := GlassClearRect(rect, x, y, w, h))
-                return false
-        }
-    }
+    ; A failed capture (occluded rect, lost DC) must stay retryable, but the blur is too expensive
+    ; to retry on every frame slot, so a failure backs off for a second instead of latching forever.
+    if store.at && now - store.at < 1000
+        return false
+    ; The stamp goes on the way out: BackdropCapture frees the store when the size changed, which
+    ; zeroes store.at, so stamping before the attempt would lose the backoff on the first failure.
     try {
-        if !BackdropCapture(store, rect, sourceDC)
+        if !sourceDC {
+            for hwnd in WinGetList("ahk_pid " DllCall("GetCurrentProcessId")) {
+                ; A panel that covers its own sample rect would otherwise cut it away entirely and
+                ; never capture, so the caller excludes its own window.
+                if excludeHwnd && hwnd = excludeHwnd
+                    continue
+                try WinGetPos(&x, &y, &w, &h, hwnd)
+                catch
+                    return false
+                if w > 0 && h > 0 && !(rect := GlassClearRect(rect, x, y, w, h))
+                    return false
+            }
+        }
+        try {
+            if !BackdropCapture(store, rect, sourceDC)
+                return false
+        } catch as err {
+            LogDockError(err, "Backdrop")
             return false
-    } catch as err {
-        LogDockError(err, "Backdrop")
-        return false
+        }
+        store.key := Round(rect.x) "|" Round(rect.y) "|" Round(rect.w) "|" Round(rect.h)
+        return true
+    } finally {
+        store.at := Max(1, now)
     }
-    store.key := Round(rect.x) "|" Round(rect.y) "|" Round(rect.w) "|" Round(rect.h)
-    store.at := Max(1, now)
-    return true
 }
 
 ; Draws the captured backdrop inside `path`, following the fade the panel itself uses.
@@ -4098,7 +4177,7 @@ PaintIslandShell(frame, g, palette) {
     try {
         PaintPanelBackdrop(g, frame, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5)
         PaintGlassPath(g, shellPath, 0.75, 0.75, r.w - 1.5, r.h - 1.5,
-            BackdropTint(0xDF16171B, 0.6), 0x5A000000, 1, BackdropTint(0xEA101114, 0.6))
+            BackdropTint(0xDF16171B, 0.55 * GlassTintGain()), 0x5A000000, 1, BackdropTint(0xEA101114, 0.55 * GlassTintGain()))
     } finally Gp("DeletePath", "Ptr", shellPath)
     GlassShape(g, 1.75, 1.75, r.w - 3.5, r.h - 3.5, radius - 1, 0, frame.HasOwnProp("hover") && frame.hover ? (depth ? 0x18FFFFFF : 0x20FFFFFF) : (depth ? 0x0CFFFFFF : 0x12FFFFFF))
     PaintGlassRectDepth(g, 0.75, 0.75, r.w - 1.5, r.h - 1.5, radius, frame.scale, depth)
@@ -4478,7 +4557,89 @@ RunGlassRenderingChecks() {
             "R10 rear arc reads through the front centre island")
     } finally DisposeCachedBitmap(&bmp)
     RunDeckLiquidChecks(checks)
+    RunDeckInvalidationChecks(checks)
     return checks.failures
+}
+
+RunDeckInvalidationChecks(checks) {
+    ; A pointer resting inside the dock used to replace the breathing clock with pointer coordinates,
+    ; which froze the icon breath until the mouse moved again.
+    Check(checks, InStr(DockLiveFrameKey("base", 5000, "42|1", true, 10, 20), "|42|1")
+        && !InStr(DockLiveFrameKey("base", 5000, "", true, 10, 20), "|time|")
+        && InStr(DockLiveFrameKey("base", 5000, "", false, 0, 0), "|time|100"),
+        "R15 resting pointer keeps the breathing clock in the dock key")
+    rect := {x: 0, y: 0, w: QuotaDeckWidth(1) * 2, h: (38 + 28 + QuotaDeckHeight(1) + ROUTE_ROW_PX) * 2}
+    rows := [{label: "5h Window", pct: 28, value: "28%", reset: "Resets 12/20 00:38", timePct: 9, window: "5h"},
+        {label: "Weekly", pct: 64, value: "64%", reset: "Resets 12/24 19:10", timePct: 40, window: "weekly"}]
+    layer := {kind: "pair", label: "OpenAI", order: 1, rows: rows}
+    frame := {rect: rect, full: rect, scale: 2, quota: {lines: rows}, showPaceTicks: false,
+        tangmao: {ok: true, stale: false, balance: 177.03, unit: "USD", updatedAt: "21:01"},
+        deck: {layers: [layer], values: [1.0], reveal: 1.0, hover: 1, petal: 1, petalT: 1.0,
+            lifts: Map("1|1", 1.0), calloutKey: "1|1"}}
+    layout := ComputeQuotaDeckLayout(frame), item := layout.items[1], area := layout.area
+    bmp := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
+    try {
+        scale := frame.scale
+        tubeWidth := DeckTubeWidth(DeckStroke(1.0, scale), scale)
+        arcOuter := item.coreR - Round(8.5 * scale) + 12 * scale + tubeWidth * 1.35 / 2
+        x0 := Round(item.restCx + arcOuter + 4 * scale), ink := 0
+        Loop area.h {
+            y := area.y + A_Index - 1, x := x0
+            while x < area.x + area.w - 2 {
+                if TestPixelAlpha(bmp, x, y) > 40
+                    ink += 1
+                x += 2
+            }
+        }
+        ; The wallet pill takes the left slot, so a reset string that crosses midnight must shrink to
+        ; fit the right one instead of rejecting every candidate and painting nothing.
+        Check(checks, ink > 200, "R15 long reset date still paints the petal callout ink=" ink)
+    } finally DisposeCachedBitmap(&bmp)
+    ; Magnification used to suppress the breath clock, so a pointer resting on a magnified dock
+    ; froze the icons until it moved again.
+    breathStub := {base: AIDock.Prototype, iconBreathFade: 1.0}
+    magContent := "mag|base|1"
+    k0 := DockLiveFrameKey(magContent, 5000, breathStub.BreathTimeKey(true, true, false, 5000, false), true, 10, 20)
+    k1 := DockLiveFrameKey(magContent, 5200, breathStub.BreathTimeKey(true, true, false, 5200, false), true, 10, 20)
+    Check(checks, k0 != k1 && InStr(k0, "|pointer|10|20|")
+        && breathStub.BreathTimeKey(true, false, false, 5040, false)
+            = breathStub.BreathTimeKey(true, false, false, 5000, false)
+        && breathStub.BreathTimeKey(true, true, true, 5000, false) = "",
+        "R15 magnified dock with a resting pointer still breathes")
+    module := DllCall("LoadLibraryW", "Str", DeckGlassModulePath(), "Ptr")
+    render := module ? DllCall("GetProcAddress", "Ptr", module, "AStr", "RenderTube", "Ptr") : 0
+    if render {
+        TubeAt(ms) => DeckTubePixels(render, 64, 20, 8, 1, -90, 180, 0.7, 0xFF38BDF8, 1.0,
+            0.8, 0.6, ms, 0, 0, 0, 1.0, 0, 7)
+        p0 := TubeAt(0), p100 := TubeAt(100), p133 := TubeAt(133)
+        ; A settled popover paints every 100 ms; reusing the previous pixels there halves the glint
+        ; to 5 fps. Consecutive animation frames still alternate.
+        Check(checks, p100 != p0 && p133 == p100,
+            "R15 throttled glint paints shade fresh pixels instead of 100ms old ones")
+    }
+    Check(checks, PopoverRouteGap(false, true, false) = 30 && PopoverRouteGap(true, false, false) = 30
+        && PopoverRouteGap(false, false, true) = 30 && PopoverRouteGap(false, false, false) = 100,
+        "R15 deck motion keeps the Codex popover off the settled glint throttle")
+    ; A fast sweep must neither open a panel nor rebuild an open one once per icon; dwelling opens it.
+    dwellStub := {base: AIDock.Prototype, settings: {popoverDelayMs: 300}, popVisible: false}
+    openDwell := dwellStub.PopoverDwellMs(true)
+    dwellStub.popVisible := true
+    Check(checks, openDwell = 300 && dwellStub.PopoverDwellMs(true) = 120 && dwellStub.PopoverDwellMs(false) = 300,
+        "R15 popover dwell gates opening and switching separately")
+    ; A failed capture keeps its backoff stamp even though BackdropCapture frees the store when the
+    ; size changed, and it must not retry on the next frame slot.
+    store := NewBackdrop()
+    screen := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
+    try {
+        BackdropRefresh(store, {x: 0, y: 0, w: 4, h: 4}, 5000, screen)
+        BackdropRefresh(store, {x: 0, y: 0, w: 4, h: 4}, 5016, screen)
+        Check(checks, store.at = 5000 && !store.captured, "R15 failed backdrop capture backs off for a second")
+        BackdropRefresh(store, {x: 0, y: 0, w: 4, h: 4}, 6100, screen)
+        Check(checks, store.at = 6100, "R15 failed backdrop capture retries once the backoff expires")
+    } finally {
+        DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
+        FreeBackdrop(store)
+    }
 }
 
 RunDeckLiquidChecks(checks) {
@@ -4528,8 +4689,25 @@ QpcMs() {
 
 DockLiveFrameKey(contentKey, now, timeKey, inside, pointerX, pointerY) {
     if inside
-        return contentKey "|pointer|" pointerX "|" pointerY
+        return contentKey "|pointer|" pointerX "|" pointerY (timeKey != "" ? "|" timeKey : "")
     return contentKey "|time|" (timeKey != "" ? timeKey : Round(now / 50))
+}
+
+; Quantised so an idle dock does not repaint the capsule on every frame slot. Magnification is not
+; an exemption: a pointer resting on a magnified dock still breathes, on a coarser bucket because
+; the magnified canvas costs several times a plain capsule paint.
+DockBreathTimeKey(settled, magnified, indActive, now, fade, settingsAnim, prev) {
+    if !settled || indActive
+        return ""
+    if !settingsAnim || prev = ""
+        return Round(now / (magnified ? 150 : 100)) "|" fade
+    return prev
+}
+
+; The Codex popover runs on the route clock, but a deck that is still entering, hovering or lifting
+; a petal must not be throttled down to the settled glint bucket.
+PopoverRouteGap(routeAnim, deckActive, mixMoving) {
+    return routeAnim || deckActive || mixMoving ? 30 : 100
 }
 
 BenchDockFrames(outFile) {
@@ -5121,8 +5299,8 @@ PaintDockGlass(frame, g) {
         PaintPanelBackdrop(g, frame, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0),
             bounds.w, bounds.h + extra, opacity)
         PaintGlassPath(g, capPath, bounds.x, bounds.y - (edge = "bottom" ? extra : 0), bounds.w, bounds.h + extra,
-            BackdropTint(Fade((topA << 24) | 0x242A35), 0.66), 0x5A000000, 1,
-            BackdropTint(Fade((botA << 24) | 0x0D111A), 0.84))
+            BackdropTint(Fade((topA << 24) | 0x242A35), 0.61 * GlassTintGain()), 0x5A000000, 1,
+            BackdropTint(Fade((botA << 24) | 0x0D111A), 0.79 * GlassTintGain()))
         PaintGlassDepthOverlay(g, capPath, bounds, frame.scale, depth, radius, opacity)
         ; Carry keyboard focus across adjacent logos without adding a selection plate.
         focusPos := frame.selection > 0 && frame.highlight > 0 ? Min(items.Length, Max(1, frame.highlight)) : 0
@@ -5328,6 +5506,8 @@ class AIDock {
             this.edge := "left"
         this.settingsPath := A_ScriptDir "\data\settings.ini"
         this.settings := LoadSettings(this.settingsPath, this.edge)
+        global GlassTintPct
+        GlassTintPct := this.settings.glassTint
         enabledCount := Max(1, ResolveEffectiveApps(apps, this.settings).enabled.Length)
         this.scale := ComputeFitScale(this.rawScale, this.wa, this.settings.edge, enabledCount)
         this.pendingLaunch := 0
@@ -5425,7 +5605,10 @@ class AIDock {
 
     IsDisplayBusy() {
         win := this.settingsWin, menu := this.contextMenu
-        return this.dragging || this.dockSurface.painting || this.popSurface.painting
+        ; The whole paint section is locked, not just the individual surfaces: a DPI change between
+        ; two paints of the same frame would still dispose canvases the frame goes on to use.
+        return (this.HasOwnProp("frameLocked") && this.frameLocked)
+            || this.dragging || this.dockSurface.painting || this.popSurface.painting
             || this.islandSurface.painting || (this.HasOwnProp("memIslandSurface") && this.memIslandSurface.painting) || this.popCache.painting
             || (win && (win.inPaint || win.uiCache.painting || win.surface.painting))
             || (menu && (menu.inStep || menu.cache.painting || menu.surface.painting))
@@ -5584,7 +5767,31 @@ class AIDock {
 
     ApplySettings(save := true, rebuildApps := false) {
         Critical()
+        global GlassTintPct
+        ; A paint runs unlocked, so a commit that lands mid-frame has to wait: growing a surface
+        ; here would free the canvas the frame is still drawing into. The frame end runs it, which
+        ; cannot starve the way a re-armed timer can, and the intents are merged so nothing is lost.
+        if this.HasOwnProp("frameLocked") && this.frameLocked {
+            prev := this.HasOwnProp("applyPending") && this.applyPending ? this.applyPending : {save: false, rebuild: false}
+            ; The snapshot is what the commit saw; a preview that slips in before the frame end must
+            ; not become the value that gets saved.
+            this.applyPending := {save: prev.save || save, rebuild: prev.rebuild || rebuildApps,
+                settings: CloneSettings(this.settings)}
+            ; The commit carries newer settings than any preview queued during this paint, and the
+            ; frame end runs the preview first, so leaving it queued would overwrite the commit.
+            this.livePending := 0
+            return
+        }
+        ; A direct commit supersedes a queued one, but it still owes the queued save and rebuild.
+        if this.HasOwnProp("applyPending") && this.applyPending {
+            save := save || this.applyPending.save, rebuildApps := rebuildApps || this.applyPending.rebuild
+            this.applyPending := 0
+        }
+        ; A full commit carries the newest settings, so a preview queued during the paint must not
+        ; be replayed over it afterwards.
+        this.livePending := 0
         s := ClampSettings(this.settings)
+        GlassTintPct := s.glassTint
         if this.HasOwnProp("settingsWin") && this.settingsWin && this.settingsWin.HasOwnProp("visible") && !this.settingsWin.visible
             this.settingsWin.InvalidateCache()
         if rebuildApps
@@ -5632,6 +5839,12 @@ class AIDock {
     ; three settings they are baked from actually changed.
     ApplySettingsLive(copy) {
         Critical()
+        ; Same hazard as the full apply: ResetLayout can grow the canvas, so a preview that lands
+        ; mid-paint waits for the frame end instead of freeing the canvas being drawn into.
+        if this.HasOwnProp("frameLocked") && this.frameLocked {
+            this.livePending := copy
+            return
+        }
         s := ClampSettings(copy)
         depth := s.HasOwnProp("surfaceDepth") ? s.surfaceDepth : 0
         wasDepth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
@@ -5686,6 +5899,10 @@ class AIDock {
 
     CleanupGraphics(*) {
         SetTimer(this.displayTimer, 0)
+        if this.HasOwnProp("applyPending")
+            this.applyPending := 0
+        if this.HasOwnProp("livePending")
+            this.livePending := 0
         if this.HasOwnProp("scanTimer")
             SetTimer(this.scanTimer, 0)
         for msg in [0x02E0, 0x007E, 0x001A]
@@ -6101,7 +6318,10 @@ class AIDock {
         drawKey := key "|" r.x "|" r.y "|" r.w "|" r.h "|" alphaByte
         repaint := !this.memIslandSurface.lastBmp
         if rebuilt || repaint || drawKey != this.memIslandDrawKey {
-            if !this.memIslandSurface.lastBmp || key != this.memIslandPresentedKey || !this.memIslandSurface.SetAlpha(r, this.memIslandGui.Hwnd, alphaByte / 255)
+            ; A rebuild must reach the screen even when the key is unchanged: SetAlpha only re-presents
+            ; the pixels the surface already holds, which after a backdrop retry are the old ones.
+            if rebuilt || !this.memIslandSurface.lastBmp || key != this.memIslandPresentedKey
+                || !this.memIslandSurface.SetAlpha(r, this.memIslandGui.Hwnd, alphaByte / 255)
                 this.memIslandSurface.PresentBitmap(this.memIslandCacheBmp, r, this.memIslandGui.Hwnd, alphaByte / 255, !!this.memIslandMotion)
             this.memIslandPresentedKey := key
             if !this.memIslandRect {
@@ -6191,7 +6411,8 @@ class AIDock {
         drawKey := key "|" r.x "|" r.y "|" r.w "|" r.h "|" alphaByte
         repaint := !this.islandSurface.lastBmp
         if rebuilt || repaint || drawKey != this.islandDrawKey {
-            if !this.islandSurface.lastBmp || key != this.islandPresentedKey || !this.islandSurface.SetAlpha(r, this.islandGui.Hwnd, alphaByte / 255)
+            if rebuilt || !this.islandSurface.lastBmp || key != this.islandPresentedKey
+                || !this.islandSurface.SetAlpha(r, this.islandGui.Hwnd, alphaByte / 255)
                 this.islandSurface.PresentBitmap(this.islandCacheBmp, r, this.islandGui.Hwnd, alphaByte / 255, !!this.islandMotion)
             this.islandPresentedKey := key
             if !this.islandRect {
@@ -6289,6 +6510,13 @@ class AIDock {
             step := StepRouteSpring(btn.hot[i], btn.hotVel[i], i = hit ? 1.0 : 0.0, dt, 200.0, 26.0)
             btn.hot[i] := step.value, btn.hotVel[i] := step.velocity
         }
+        settled := true
+        for i in [1, 2] {
+            if btn.sel[i] != (i = selected ? 1.0 : 0.0) || btn.press[i] != (i = hit && held ? 1.0 : 0.0)
+                || btn.hot[i] != (i = hit ? 1.0 : 0.0)
+                settled := false
+        }
+        this.routeAnim := !settled
         return live && hit > 0
     }
 
@@ -6314,6 +6542,14 @@ class AIDock {
         this.ApplySettings(true)
         if this.HasOwnProp("settingsWin") && this.settingsWin && this.settingsWin.visible
             this.settingsWin.Sync()
+    }
+
+    ; Opening asks for the full dwell so a fast sweep never expands anything. Switching an already
+    ; open panel asks for a shorter one: deliberate browsing still feels instant, while sweeping
+    ; across icons no longer rebuilds and re-entrances the deck once per icon.
+    PopoverDwellMs(hasQuota) {
+        delay := this.settings.popoverDelayMs
+        return this.popVisible && hasQuota ? Max(60, Round(delay * 0.4)) : delay
     }
 
     StartPopoverDismiss(now) {
@@ -6649,10 +6885,17 @@ class AIDock {
             this.popSince := now
             if effectiveHover = 0
                 this.StartPopoverDismiss(now)
-            else if this.popDisplay && this.popDisplay.hover = effectiveHover && this.popVisible
-                this.popMotion := {from: this.popT, to: 1, start: now}
-            else if this.popVisible
+            else if this.popDisplay && this.popDisplay.hover = effectiveHover && this.popVisible {
+                ; Returning to the icon that is already shown must not start a 1 to 1 animation.
+                if this.popT < 1
+                    this.popMotion := {from: this.popT, to: 1, start: now}
+            } else if this.popVisible && (effectiveHover < 0 || !this.quotas.Has(this.apps[effectiveHover].name))
                 this.StartPopoverDismiss(now)
+            else if this.popVisible && this.popMotion && this.popMotion.to = 0
+                ; Moving to another icon that has quota holds the open panel steady until the switch
+                ; dwell elapses, so a fast sweep neither fades it out nor rebuilds it once per icon.
+                ; A fade that was already running has to be turned around first or it would finish.
+                this.popMotion := {from: this.popT, to: 1, start: now}
         }
         if effectiveHover != 0 {
             hasQuota := effectiveHover = -3 || effectiveHover = -2 || this.quotas.Has(this.apps[effectiveHover].name)
@@ -6666,7 +6909,7 @@ class AIDock {
                 }
                 if (!this.popMotion && this.popT < 1) || (this.popMotion && this.popMotion.to = 0)
                     this.popMotion := {from: this.popT, to: 1, start: now}
-            } else if now - this.popSince >= this.settings.popoverDelayMs || (this.popVisible && hasQuota) {
+            } else if now - this.popSince >= this.PopoverDwellMs(hasQuota) {
                 if hasQuota && effectiveHover != -3
                     this.MaybeRefreshQuotaOnDemand(now)
                 if this.popVisible {
@@ -6745,11 +6988,20 @@ class AIDock {
         }
         shapeKey := cacheKey "|" animRect.w "|" animRect.h "|" alphaByte
         key := shapeKey "|" animRect.x "|" animRect.y
+        ; The liquid glint runs on a 6.2 s clock even after every spring settled, so a settled deck
+        ; still repaints on a coarse bucket instead of freezing until the next pointer event.
+        glintBucket := Round(now / 100)
+        if !this.HasOwnProp("popGlintBucket")
+            this.popGlintBucket := -1
+        routeGap := PopoverRouteGap(this.HasOwnProp("routeAnim") && this.routeAnim,
+            this.HasOwnProp("deckActive") && this.deckActive,
+            this.HasOwnProp("routeMixTo") && this.RouteMixValue(now) != this.routeMixTo)
         if routeLive && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
-            && this.HasOwnProp("lastRoutePaintAt") && now - this.lastRoutePaintAt < 30
+            && deckSig = this.lastPopDeckSig && this.HasOwnProp("lastRoutePaintAt")
+            && now - this.lastRoutePaintAt < routeGap
             return this.MovePopover(animRect, alphaByte, key)
         if !routeLive && disp.deck && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
-            && !this.deckActive && deckSig = this.lastPopDeckSig
+            && !this.deckActive && deckSig = this.lastPopDeckSig && glintBucket = this.popGlintBucket
             return this.MovePopover(animRect, alphaByte, key)
         if disp.deck || routeLive || this.popMotion || this.popT != 1 {
             deckOverlay := 0
@@ -6773,7 +7025,7 @@ class AIDock {
                 now, 0, this.settings.glowNeon, 0, radius,
                 0xFA17191F, 0xFC101217, 0x36FFFFFF, PopoverPalette(disp), 1.5, this.popGui.Hwnd, alphaByte / 255.0, depth, deckOverlay)
             if disp.deck
-                this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig
+                this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig, this.popGlintBucket := glintBucket
             if routeLive
                 this.lastRoutePaintAt := now
         } else if shapeKey = this.popShapeKey && this.popSurface.lastBmp
@@ -7025,6 +7277,25 @@ class AIDock {
             || (!this.dockState.expanded && (this.breath.energy > 0.06 || this.breath.nudgeActive))
         this.requestedFast := fast
         this.ScheduleFrame()
+        ; Settings that arrived while the frame was painting are applied after the next slot is
+        ; already armed, so a failure in here cannot stall the animation. No canvas is in use now.
+        ; The drain is atomic: an interruption between the two applies could otherwise let a newer
+        ; commit run after the preview was dequeued and then be overwritten by the stale replay.
+        Critical()
+        try {
+            if this.HasOwnProp("livePending") && this.livePending {
+                copy := this.livePending, this.livePending := 0
+                this.ApplySettingsLive(copy)
+            }
+            if this.HasOwnProp("applyPending") && this.applyPending {
+                pending := this.applyPending, this.applyPending := 0
+                ; Restore the committed snapshot: a preview that ran between the commit and the
+                ; drain is unconfirmed and must not be what the save writes.
+                if IsObject(pending.settings)
+                    this.settings := pending.settings
+                this.ApplySettings(pending.save, pending.rebuild)
+            }
+        } finally Critical("Off")
         Sleep(-1)
     }
 
@@ -7034,7 +7305,7 @@ class AIDock {
         ; would halve the frame rate.
         now := QpcMs()
         ; requestedFast is what the frame just decided about itself, so the slot follows the work
-        ; instead of the other way round: 8 ms while anything moves, 16.667 ms once it has settled.
+        ; instead of the other way round: both cadences are 60 Hz, motion only skips the idle shortcuts.
         fast := this.HasOwnProp("requestedFast") && this.requestedFast
         this.SetHiResTimer(true)
         next := this.HasOwnProp("nextFrameAt") ? this.nextFrameAt : now
@@ -7148,6 +7419,14 @@ class AIDock {
         return {x: full.x + cap.x, y: full.y + cap.y, w: cap.w, h: cap.h}
     }
 
+    BreathTimeKey(settled, magnified, indActive, now, settingsAnim) {
+        prev := this.HasOwnProp("idleGlowKey") ? this.idleGlowKey : ""
+        key := DockBreathTimeKey(settled, magnified, indActive, now, this.iconBreathFade, settingsAnim, prev)
+        if key != ""
+            this.idleGlowKey := key
+        return key
+    }
+
     RenderFrame(hover := 0, now := 0, mx := unset, my := unset, settingsAnim := false) {
         if !now
             now := NowMs()
@@ -7231,14 +7510,7 @@ class AIDock {
                     ? DockVisualContains(this.magLayout, full, mx, my) : DockContains(full, mx, my))
                 timeKey := ""
                 if breathActive {
-                    idle := settled && !magnified && !indActive
-                    if idle {
-                        ; The breathing repaint is quantised to 100 ms so an idle dock does not
-                        ; repaint the whole capsule on every 16.667 ms frame slot.
-                        if !settingsAnim || !this.HasOwnProp("idleGlowKey")
-                            this.idleGlowKey := Round(now / 100) "|" this.iconBreathFade
-                        timeKey := this.idleGlowKey
-                    }
+                    timeKey := this.BreathTimeKey(settled, magnified, indActive, now, settingsAnim)
                     key .= "|" this.iconBreathFade
                 }
                 if magnified || breathActive

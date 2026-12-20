@@ -1,7 +1,7 @@
 ; Settings share one schema for validation and slider bounds.
 SettingRanges() {
     static ranges := Map("magMaxScale", [1.15, 1.65, 2], "magLift", [0, 22, 0],
-        "magRadius", [1.10, 2.20, 2], "glassOpacity", [55, 100, 0], "surfaceDepth", [0, 1, 0],
+        "magRadius", [1.10, 2.20, 2], "glassOpacity", [55, 100, 0], "glassTint", [60, 140, 0], "surfaceDepth", [0, 1, 0],
         "borderGlow", [0, 100, 0], "glowNeon", [0, 100, 0], "breathLevel", [0, 2, 0], "breathScale", [0, 100, 0],
         "expandMs", [150, 800, 0], "collapseMs", [150, 800, 0], "jellyBounce", [0, 100, 0], "controlMotion", [0, 2, 0],
         "hideDelayMs", [100, 1200, 0], "popoverDelayMs", [0, 500, 0],
@@ -66,7 +66,7 @@ CodexRouteKeyAvailable(refresh := false) {
 DefaultSettings(fallbackEdge := "left") {
     edge := RegExMatch(fallbackEdge, "i)^(left|right|top|bottom)$") ? StrLower(fallbackEdge) : "left"
     return {edge: edge, magEnabled: true, magMaxScale: 1.44, magLift: 13, magRadius: 1.65,
-        glassOpacity: 88, surfaceDepth: 0, borderGlow: 65, glowNeon: 65, breathLevel: 1, breathScale: 40, hideDelayMs: 400, popoverDelayMs: 180,
+        glassOpacity: 88, glassTint: 100, surfaceDepth: 0, borderGlow: 65, glowNeon: 65, breathLevel: 1, breathScale: 40, hideDelayMs: 400, popoverDelayMs: 300,
         expandMs: 420, collapseMs: 280, jellyBounce: 40, controlMotion: 2, controlMorph: true,
         showTelemetryPill: true, showSecondIsland: true, quotaRefreshSec: 60, contextRefreshSec: 5,
         codexCliRoute: "openai",
@@ -239,7 +239,7 @@ BuildSettingsLayout(tab, settings, appData, scale) {
             rows := [["edge", "Dock Edge", ["Left", "Right", "Top", "Bottom"]],
                 ["magEnabled", "Fisheye Magnification"], ["magMaxScale", "Peak Zoom", "x"],
                 ["magLift", "Inward Lift", " px"], ["magRadius", "Wave Reach", ""],
-                ["glassOpacity", "Glass Opacity", "%"], ["surfaceDepth", "Surface Depth", ["Liquid", "Sculpted"]],
+                ["glassTint", "Glass Tint", "%"], ["surfaceDepth", "Surface Depth", ["Liquid", "Sculpted"]],
                 ["breathLevel", "Collapsed Breathing", ["Off", "Subtle", "Vivid"]],
                 ["breathScale", "Breath Stretch", "%"]]
         case "Behavior":
@@ -493,7 +493,8 @@ PaintSettingsGlass(frame, g) {
     white := 0xFFF7FAFF, muted := 0xFFADB9CA
     hoverKey := frame.HasOwnProp("hoverKey") ? frame.hoverKey : ""
     glassOpacity := frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88
-    op := Min(1.0, Max(0.55, glassOpacity / 100.0))
+    ; The panel follows the tint setting live so dragging the slider shows the glass responding.
+    op := Min(1.0, Max(0.55, glassOpacity / 100.0)) * (frame.HasOwnProp("glassTint") ? frame.glassTint : 100) / 100.0
     ; The blurred backdrop replaces the opaque plate: what is behind the panel is blurred instead of
     ; hidden, and the tint keeps the text readable.
     panelPath := CreateRoundedRectPath(1, 1, 618, 474, 24)
@@ -1101,6 +1102,7 @@ class SettingsWindow {
         this.gui := Gui("-Caption +E0x80000 -DPIScale", "AI Dock Settings")
         try DllCall("imm32\ImmAssociateContext", "Ptr", this.gui.Hwnd, "Ptr", 0, "Ptr")
         this.editKey := this.editText := ""
+        this.slidePending := false
         this.editSelectAll := false, this.caretOn := true
         this.caretTimer := ObjBindMethod(this, "ToggleCaret")
         this.keyHandler := ObjBindMethod(this, "OnKeyMsg")
@@ -1114,6 +1116,7 @@ class SettingsWindow {
         this.LoadWindowIcons()
         this.badge := LoadDockIcons([{icon: A_ScriptDir "\assets\icons\ai-dock.png"}])[1]
         this.saveTimer := ObjBindMethod(this, "Flush")
+        this.commitTimer := ObjBindMethod(this, "CommitPending")
         this.mouseHandler := ObjBindMethod(this, "Mouse")
         this.messages := [0x201, 0x200, 0x202, 0x2A3, 0x215]
         for msg in this.messages
@@ -1183,7 +1186,7 @@ class SettingsWindow {
     RefreshBackdrop() {
         if !this.HasOwnProp("backdrop")
             return false
-        if !BackdropRefresh(this.backdrop, this.rect, NowMs())
+        if !BackdropRefresh(this.backdrop, this.rect, NowMs(), 0, this.gui.Hwnd)
             return false
         this.uiCacheSig := ""
         return true
@@ -1256,6 +1259,10 @@ class SettingsWindow {
         ; The panel no longer glides out of the way: the popover avoids it instead.
         ; Kept as a no-op because the frame loop still calls it.
         this.SyncDockEdge()
+        ; A capture that failed on opening (the panel was occluded) retries while it stays open
+        ; instead of showing the placeholder for the whole opening. BackdropRefresh backs off 1 s.
+        if this.HasOwnProp("backdrop") && !this.backdrop.captured && this.RefreshBackdrop()
+            this.Paint()
         return false
     }
 
@@ -1738,7 +1745,7 @@ class SettingsWindow {
         this.fxSigCache := this.FxSig(fx)
         return {layout: this.layout, hoverKey: this.hoverKey, status: this.status,
             editKey: this.editKey, editText: this.editText, editSelectAll: this.editSelectAll, caretOn: this.caretOn,
-            captureKey: this.captureKey, fx: fx, glassOpacity: this.settings.glassOpacity,
+            captureKey: this.captureKey, fx: fx, glassOpacity: this.settings.glassOpacity, glassTint: this.settings.glassTint,
             icons: this.owner.allIcons, badge: this.badge, surfaceDepth: SurfaceDepthMode(this.settings),
             backdrop: this.HasOwnProp("backdrop") ? this.backdrop : 0}
     }
@@ -1791,8 +1798,13 @@ class SettingsWindow {
         ; a light path, use it instead of the full apply.
         if defer && this.owner.HasMethod("ApplySettingsLive")
             this.owner.ApplySettingsLive(copy)
-        else
+        else {
+            ; A full apply satisfies any pending commit, so a wheel step followed by an edit cannot
+            ; leave the runtime behind the value the panel already shows.
+            this.slidePending := false
+            SetTimer(this.commitTimer, 0)
             this.onApply.Call(copy, rebuild, false)
+        }
         this.dirty := true, this.status := ""
         ; The INI write blocks, so it is always scheduled behind the interaction instead of
         ; running inside the click or drag handler.
@@ -1809,6 +1821,10 @@ class SettingsWindow {
         SetTimer(this.saveTimer, 0)
         if !this.dirty
             return
+        ; An unconfirmed edit preview must not reach the INI: Escape restores the runtime value but
+        ; cannot undo a file that was already written.
+        if this.editKey != "" && this.previewed
+            return
         try {
             SaveSettings(this.owner.settingsPath, this.settings)
             this.status := "Saved", this.dirty := false
@@ -1822,6 +1838,9 @@ class SettingsWindow {
         if this.editKey != key {
             this.CommitEdit()
             this.ScheduleFlush()
+            ; The edit takes the value over: a pending wheel commit must not apply an unconfirmed
+            ; preview underneath it. The intent stays pending so the edit's own exit applies it.
+            SetTimer(this.commitTimer, 0)
             this.editKey := key
             this.editOriginal := CloneSettings(this.settings)
             this.previewed := false
@@ -1854,12 +1873,16 @@ class SettingsWindow {
     CancelEdit() {
         if this.editKey = ""
             return
-        if this.previewed {
+        previewed := this.previewed
+        if previewed
             this.settings := this.editOriginal
-            this.onApply.Call(CloneSettings(this.settings), false, false)
-        }
         this.EndEdit()
-        this.Paint()
+        ; Escaping an edit still owes the full apply when a wheel step was pending, or the runtime
+        ; keeps the old value while the panel and the INI already show the new one.
+        if previewed || this.slidePending
+            this.Apply()
+        else
+            this.Paint()
     }
 
     StepSetting(key, dir) {
@@ -1873,8 +1896,10 @@ class SettingsWindow {
         this.FxThumbMove(key, next)
         this.settings.%key% := next
         this.TriggerPulse(key)
-        if !editing
+        if !editing {
+            this.ScheduleCommit()
             return this.Apply(false, true)
+        }
         ; Preview without saving so Escape also restores linked thresholds.
         ClampSettings(this.settings)
         this.previewed := true
@@ -2045,6 +2070,7 @@ class SettingsWindow {
         value := this.SliderValueAt(c, x)
         if value != this.settings.%key% {
             this.settings.%key% := value
+            this.slidePending := true
             this.Apply(false, true)
         } else if morphed
             this.Paint()
@@ -2057,11 +2083,33 @@ class SettingsWindow {
             this.FxThumbRelease(key)
         if DllCall("GetCapture", "Ptr") = this.gui.Hwnd
             DllCall("ReleaseCapture")
+        ; A drag only previews through the light path; the release commits once through the full
+        ; apply so globals synced there (glass tint) and the static glass layers actually update.
+        SetTimer(this.commitTimer, 0)
+        if this.HasOwnProp("slidePending") && this.slidePending {
+            this.slidePending := false
+            this.Apply(false, false)
+        }
         ; Releasing a slider only schedules the write; teardown still writes immediately.
         if flushNow
             this.Flush()
         else
             this.ScheduleFlush()
+    }
+
+    ; A wheel notch, an arrow key or a click on the rail has no drag release to commit on, so the
+    ; full apply waits until the stepping stops instead of tearing the dock down on every notch.
+    ScheduleCommit() {
+        this.slidePending := true
+        SetTimer(this.commitTimer, -180)
+    }
+
+    CommitPending(*) {
+        SetTimer(this.commitTimer, 0)
+        if this.captureKey != "" || !this.HasOwnProp("slidePending") || !this.slidePending
+            return
+        this.slidePending := false
+        this.Apply(false, false)
     }
 
     MapUnfoldPoint(&x, &y) {
@@ -2185,6 +2233,7 @@ class SettingsWindow {
                         this.FxThumbMove(hit, value, 110)
                         if value != this.settings.%hit% {
                             this.settings.%hit% := value
+                            this.ScheduleCommit()
                             this.Apply(false, true)
                         }
                     }
@@ -2246,6 +2295,7 @@ class SettingsWindow {
         this.HideImmediate()
         this.BindEscape("Off")
         SetTimer(this.caretTimer, 0)
+        SetTimer(this.commitTimer, 0)
         for msg in this.keyMessages
             OnMessage(msg, this.keyHandler, 0)
         for msg in this.messages
@@ -2259,7 +2309,7 @@ class SettingsWindow {
         for icon in this.handles
             DllCall("DestroyIcon", "Ptr", icon)
         this.handles := []
-        this.animTimer := this.caretTimer := this.saveTimer := this.keyHandler := this.mouseHandler := this.escape := 0
+        this.animTimer := this.caretTimer := this.saveTimer := this.commitTimer := this.keyHandler := this.mouseHandler := this.escape := 0
         this.owner := this.onApply := 0
     }
 }
@@ -2357,6 +2407,7 @@ RenderSettingsPreviews(outDir) {
 }
 
 TestSettingsAndUi(checks, apps, wa, process) {
+    global GlassTintPct
     GdiCount() => DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     ; Reading status interrupts PaintSettingsGlass after scaling and before the tab controls.
     ReenterOnStatus(target, probe, self) {
@@ -2385,6 +2436,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
 
     for item in [["expandMs", " 550 MS ", 550], ["magRadius", "1.57x", 1.57], ["magLift", "12 px", 12],
         ["contextRefreshSec", "10 s", 10], ["warnTokensK", "80K", 80], ["glassOpacity", "92%", 92],
+        ["glassTint", "120%", 120], ["glassTint", "200", 140], ["glassTint", "10", 60],
         ["jellyBounce", "150", 100], ["jellyBounce", "-10", 0], ["jellyBounce", "65%", 65],
         ["borderGlow", "65%", 65], ["borderGlow", "-5", 0], ["borderGlow", "150%", 100],
         ["glowNeon", "85%", 85], ["glowNeon", "-5", 0], ["glowNeon", "130%", 100],
@@ -2402,9 +2454,9 @@ TestSettingsAndUi(checks, apps, wa, process) {
     path := A_Temp "\ai-dock-settings-" DllCall("GetCurrentProcessId") ".tmp"
     s := DefaultSettings("right")
     Check(checks, s.edge = "right" && s.magEnabled && s.magMaxScale = 1.44 && s.magLift = 13
-        && s.magRadius = 1.65 && s.glassOpacity = 88 && !s.surfaceDepth && s.borderGlow = 65 && s.glowNeon = 65 && s.breathLevel = 1 && s.breathScale = 40 && s.hideDelayMs = 400
+        && s.magRadius = 1.65 && s.glassOpacity = 88 && s.glassTint = 100 && !s.surfaceDepth && s.borderGlow = 65 && s.glowNeon = 65 && s.breathLevel = 1 && s.breathScale = 40 && s.hideDelayMs = 400
         && s.expandMs = 420 && s.collapseMs = 280 && s.jellyBounce = 40 && s.controlMotion = 2 && s.controlMorph
-        && s.popoverDelayMs = 180 && s.showTelemetryPill && s.showSecondIsland && s.quotaRefreshSec = 60
+        && s.popoverDelayMs = 300 && s.showTelemetryPill && s.showSecondIsland && s.quotaRefreshSec = 60
         && s.contextRefreshSec = 5 && s.showPaceTicks && s.warnTokensK = 150 && s.critTokensK = 250
         && s.warnPct = 50 && s.critPct = 75 && !s.appOrder.Length && !s.disabledApps.Count, "Settings defaults")
     Check(checks, s.codexCliRoute = "openai" && NormalizeCodexRoute("TANGMAO") = "tangmao"
@@ -3162,6 +3214,19 @@ TestSettingsAndUi(checks, apps, wa, process) {
         Check(checks, win.dirty && !FileExist(path), "Slider release defers the INI write")
         win.Flush()
         Check(checks, !win.dirty && LoadSettings(path).magMaxScale = 1.65, "Deferred slider flush writes the INI")
+        ; Releasing a slider must commit once through the full apply: the glass tint global is synced
+        ; only there, so a release that merely writes the INI leaves the dock on the old tint.
+        fullCalls := 0, origApply := win.onApply
+        win.onApply := (copy, rebuild, defer) => (fullCalls += 1, origApply.Call(copy, rebuild, defer))
+        tintCtl := win.layout.controls["glassTint"]
+        win.captureKey := "glassTint"
+        win.Slide((tintCtl.x + 10 + 0.9 * (tintCtl.w - 20)) * win.scale)
+        win.EndCapture()
+        win.onApply := origApply
+        committedTint := GlassTintPct
+        GlassTintPct := 100
+        Check(checks, fullCalls = 1 && committedTint = 132 && win.settings.glassTint = 132 && !win.slidePending,
+            "Slider release commits once through the full apply")
         ; A live slider preview prefers the owner's light path when it offers one.
         lightCalls := 0
         owner.DefineProp("ApplySettingsLive", {Call: (self, copy) => (self.settings := copy, lightCalls += 1, 0)})
@@ -3171,6 +3236,86 @@ TestSettingsAndUi(checks, apps, wa, process) {
         win.Flush()
         Check(checks, lightCalls = 1 && owner.settings.magLift = 0 && win.settings.magLift = 0,
             "Live slider uses the owner light path")
+        ; A wheel notch or a click on the rail never produces a drag release, so it has to reach the
+        ; full apply on its own or the tint global stays behind the preview.
+        owner.DefineProp("ApplySettingsLive", {Call: (self, copy) => (self.settings := copy, 0)})
+        win.captureKey := ""
+        win.settings.glassTint := 100
+        GlassTintPct := 100
+        win.StepSetting("glassTint", 1)
+        steppedTint := win.settings.glassTint
+        Check(checks, win.slidePending && GlassTintPct = 100 && steppedTint > 100,
+            "Wheel step previews live without committing yet")
+        win.CommitPending()
+        Check(checks, !win.slidePending && GlassTintPct = steppedTint,
+            "Wheel step commits through the full apply once stepping stops")
+        owner.DeleteProp("ApplySettingsLive")
+        win.settings.glassTint := 100
+        GlassTintPct := 100
+        ; A commit that lands while a frame is painting must wait instead of resizing the canvas the
+        ; frame is still drawing into, and a second commit must not lose the first one's intent.
+        owner.frameLocked := true
+        owner.settings.glassTint := 120
+        owner.ApplySettings(true, true)
+        owner.ApplySettings(false)
+        Check(checks, GlassTintPct = 100 && owner.applyPending.save && owner.applyPending.rebuild,
+            "A settings commit landing mid-frame waits and merges its intent")
+        ; A preview queued during the same paint is older than the commit, and the frame end runs it
+        ; first, so the commit has to drop it or it overwrites the newer settings.
+        owner.livePending := CloneSettings(owner.settings)
+        owner.livePending.glassTint := 101
+        owner.ApplySettings(false)
+        Check(checks, !owner.livePending, "A deferred commit drops the stale queued preview")
+        owner.frameLocked := false
+        owner.ApplySettings(false)
+        Check(checks, !owner.applyPending && GlassTintPct = 120,
+            "A direct apply supersedes the queued commit")
+        owner.settings.glassTint := 100
+        GlassTintPct := 100
+        ; A commit that waits for the frame end keeps the settings it saw, so a preview that slips in
+        ; before the drain cannot become the value that gets saved.
+        owner.frameLocked := true
+        owner.settings.glassTint := 120
+        owner.ApplySettings(false)
+        owner.settings.glassTint := 999
+        Check(checks, owner.applyPending.settings.glassTint = 120,
+            "A deferred commit keeps its own settings snapshot")
+        owner.frameLocked := false
+        owner.applyPending := 0
+        owner.settings.glassTint := 100
+        ; The light preview path can grow the canvas too, so it waits for the frame end as well.
+        owner.frameLocked := true
+        liveCopy := CloneSettings(owner.settings)
+        liveCopy.magLift := 7
+        owner.ApplySettingsLive(liveCopy)
+        Check(checks, owner.livePending.magLift = 7 && owner.settings.magLift != 7,
+            "A live preview landing mid-frame waits for the frame end")
+        owner.frameLocked := false
+        owner.livePending := 0
+        ; An unconfirmed edit preview must not reach the INI: Escape cannot undo a written file.
+        tintBefore := LoadSettings(path).glassTint
+        win.StartEdit("glassTint")
+        win.editText := "137"
+        win.StepSetting("glassTint", 1)
+        win.Flush()
+        Check(checks, win.previewed && LoadSettings(path).glassTint = tintBefore,
+            "An unconfirmed edit preview is not written to the INI")
+        win.CancelEdit()
+        win.Flush()
+        ; A wheel step followed by an edit and Escape still owes the runtime a full apply.
+        owner.DefineProp("ApplySettingsLive", {Call: (self, copy) => (self.settings := copy, 0)})
+        win.captureKey := ""
+        win.settings.glassTint := 100
+        GlassTintPct := 100
+        win.StepSetting("glassTint", 1)
+        escapeTint := win.settings.glassTint
+        win.StartEdit("glassTint")
+        win.CancelEdit()
+        Check(checks, !win.slidePending && GlassTintPct = escapeTint && win.settings.glassTint = escapeTint,
+            "Escape after a wheel step still commits the stepped value")
+        owner.DeleteProp("ApplySettingsLive")
+        win.settings.glassTint := 100
+        GlassTintPct := 100
         fxWin := win.visible
         win.visible := true
         win.Click(win.layout.controls["surfaceDepth.1"])
@@ -3199,7 +3344,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
         Check(checks, win.fxShape["magRadius"] > 1.5, "Slider velocity strengthens morph")
         ; The value mapping has to agree with the knob the panel actually draws.
         knobOk := true
-        for key in ["magMaxScale", "magLift", "magRadius", "glassOpacity", "breathScale"] {
+        for key in ["magMaxScale", "magLift", "magRadius", "glassTint", "breathScale"] {
             c := win.layout.controls[key]
             for pos in [0, 0.25, 0.5, 0.75, 1] {
                 knobX := (c.x + 10 + pos * (c.w - 20)) * win.scale
