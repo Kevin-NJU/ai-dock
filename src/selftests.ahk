@@ -332,7 +332,7 @@ TestDockGlass(checks, apps) {
     }
     dock2 := ComputeDockedRect("top", true, wa, 1, apps.Length)
     card2 := DockCardRect(dock2.vertical, 1, 1)
-    free := ComputePopoverRect("top", dock2, card2, wa, 1, 2, 316, 66)
+    free := ComputePopoverRect("top", dock2, card2, wa, 1, 2, 316, 44)
     avoid := {x: free.x - 20, y: free.y - 10, w: free.w + 40, h: free.h + 20}
     moved := ComputePopoverRect("top", dock2, card2, wa, 1, 2, 316, 66, avoid)
     Check(checks, (moved.x >= avoid.x + avoid.w || moved.x + moved.w <= avoid.x
@@ -708,7 +708,7 @@ TestRoutePanel(checks) {
         stale := rest.Clone(), stale.quota := q.Clone(), stale.quota.stale := true
         staleA := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(stale))
         staleB := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(rest))
-        dotX := Round(restItem.cx), dotY := Round(restItem.cy - restItem.r - 5)
+        dotOffset := Round((restItem.r + 5) * 0.7071), dotX := Round(restItem.cx) + dotOffset, dotY := Round(restItem.cy) - dotOffset
         dotDiff := (TestPixelArgb(staleA, dotX, dotY) != TestPixelArgb(staleB, dotX, dotY)) ? 1 : 0
         ringDiff := DiffCount(staleA, staleB, Round(restItem.cx - restItem.r), Round(restItem.cy - 4),
             Round(restItem.cx + restItem.r), Round(restItem.cy + 4), 4, 1)
@@ -1095,8 +1095,10 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         probe.quotas.Clear()
         probe.UpdateQuotaPopover(1, 3400, 0, 0)
         status := probe.popDisplay.fullRect
-        Check(checks, rect.w = 440 && rect.h = 300 && compact.w = 316 && compact.h = 44
-            && status.w = 164 && status.h = 40, "Deck, plain quota and status snapshots size independently")
+        ; A quota with lines but no layers is not a deck: it shows the plain status card, not an
+        ; empty shell.
+        Check(checks, rect.w = 440 && rect.h = 300 && compact.w = 164 && compact.h = 40
+            && status.w = 164 && status.h = 40, "Deck and status snapshots size independently")
         probe.settingsWin := {visible: true, closing: false, curRect: {x: 100, y: 100, w: 620, h: 476}}
         probe.UpdateQuotaPopover(1, 3500, 200, 200)
         Check(checks, probe.popHover = 0 && probe.popMotion && probe.popMotion.to = 0,

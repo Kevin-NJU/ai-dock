@@ -142,7 +142,7 @@ BenchUnfoldShots(outDir) {
         q := {ok: true, stale: false, header: app.name " · Google AI", updatedAt: "03:07", lines: app.lines}
         layers := OrderQuotaLayers(app.name, QuotaLayerDefinitions(app.name, q), {orders: Map(), maxSeq: 0}, A_Now)
         rect := {x: 0, y: 0, w: Round(QuotaDeckWidth(layers.Length) * scale),
-            h: Round((38 + 28 + QuotaDeckHeight(layers.Length)) * scale)}
+            h: Round((QuotaDeckHeight(layers.Length) + 2 * QuotaDeckPadPx()) * scale)}
         backdrop := NewBackdrop(), scene := LayeredSurface(), cache := LayeredSurface(), surface := LayeredSurface()
         hidden := Gui("-Caption +ToolWindow +E0x80000 +E0x08000000")
         ; The frame starts above the card, towards the dock, so the shot keeps room for it.
@@ -153,7 +153,7 @@ BenchUnfoldShots(outDir) {
                 throw Error("Missing fixture backdrop")
             frame := {rect: rect, full: rect, scale: scale, backdrop: backdrop, quota: q, icon: icons[1],
                 badge: app.badge, name: app.name, activeStatus: "active", surfaceDepth: depth,
-                showPaceTicks: true, route: "openai", routeUi: false, extraBottom: 0}
+                showPaceTicks: true, route: "openai", routeUi: false}
             cache.RenderToSelf(rect.w, rect.h, PaintQuotaPopoverStatic.Bind(frame))
             for step in [[0.2, 0], [0.5, 0], [0.8, 0], [0.95, 70]] {
                 t := step[1]
@@ -162,7 +162,7 @@ BenchUnfoldShots(outDir) {
                     pointerX: -1, pointerY: -1, hover: 0, petal: 0, contentA: UnfoldContentAlpha(t)}
                 deckFrame := {rect: rect, full: rect, scale: scale, deck: deck, quota: q, icon: icons[1],
                     badge: app.badge, showPaceTicks: true, surfaceDepth: depth, route: "openai", routeUi: false,
-                    nowMs: 500, extraBottom: 0, tangmao: 0, routeMix: 0.0, routeBtn: 0}
+                    nowMs: 500, tangmao: 0, routeMix: 0.0, routeBtn: 0}
                 ; As in the live dock: one window rectangle for the whole motion, the frame inside it.
                 canvas := PopoverWindowRect("top", rect, scale)
                 anim := {x: cur.x - canvas.x, y: cur.y - canvas.y, w: cur.w, h: cur.h}

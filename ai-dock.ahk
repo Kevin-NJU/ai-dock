@@ -2878,11 +2878,16 @@ PaintQuotaSideExtras(frame, g, layout) {
     if !frame.HasOwnProp("quota") || !frame.quota
         return
     slot := layout.HasOwnProp("extrasSlot") ? layout.extrasSlot : 0
+    S(px) => Round(px * frame.scale)
+    area := layout.area
+    if frame.quota.HasOwnProp("stale") && frame.quota.stale && layout.items.Length {
+        ring := layout.items[1]
+        offset := (ring.r + S(5)) * 0.7071
+        PaintSculptedDot(g, ring.cx + offset, ring.cy - offset, S(2.6), 0xFFFBBF24, frame.scale, SurfaceDepthMode(frame))
+    }
     ; A stacked deck leaves no room beside the first ring, so the extras would only cover it.
     if !slot
         return
-    S(px) => Round(px * frame.scale)
-    area := layout.area
     index := 0
     for row in frame.quota.lines {
         index += 1
@@ -2896,10 +2901,6 @@ PaintQuotaSideExtras(frame, g, layout) {
                 ScaleArgbAlpha(0xFFCBD5E1, 1.0), 1)
             return
         }
-    }
-    if frame.quota.HasOwnProp("stale") && frame.quota.stale && layout.items.Length {
-        ring := layout.items[1]
-        PaintSculptedDot(g, ring.cx, ring.cy - ring.r - S(5), S(2.6), 0xFFFBBF24, frame.scale, SurfaceDepthMode(frame))
     }
     if frame.HasOwnProp("tangmao") && IsObject(frame.tangmao)
         && NormalizeCodexRoute(frame.HasOwnProp("route") ? frame.route : "openai") = "tangmao" {
@@ -3025,7 +3026,7 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
     ; A fully extracted ring fills the stage, so the three lines fall back to one compact line under
     ; or above it rather than disappearing.
     compactText := labelText "  " valueText
-    compactW := Ceil(GlassTextWidth(g, compactText, S(11), 1)) + S(8)
+    compactW := Max(Ceil(GlassTextWidth(g, compactText, S(11), 1)) + S(8), routeUi ? S(112) : 0)
     compactH := S(18) + toggleH + updatedH
     for candidate in [[anchorX - compactW / 2, anchorY + arcOuter + gap],
         [anchorX - compactW / 2, anchorY - arcOuter - gap - compactH]] {
@@ -3442,6 +3443,8 @@ PrewarmQuotaIconDepths(icons) {
 
 PaintFloatingQuotaIcon(frame, g, icon) {
     cx := icon.cx, cy := icon.cy, size := icon.size, opacity := icon.opacity
+    if frame.HasOwnProp("quota") && frame.quota && frame.quota.HasOwnProp("stale") && frame.quota.stale
+        opacity *= 0.7
     if icon.hasIcon {
         PaintQuotaTubeShadow(g, cx + 0.5 * frame.scale, cy + size * 0.31, size * 0.42, size * 0.17, 0.40 * opacity)
         GlassImage(g, QuotaIconDepth(frame.icon), cx - size / 2, cy - size / 2, size, size, opacity)
@@ -4245,16 +4248,21 @@ FreeBackdropDib(dib) {
         return
     if dib.oldBitmap
         DllCall("gdi32\SelectObject", "Ptr", dib.dc, "Ptr", dib.oldBitmap, "Ptr")
+    ; The DC is released even when the bitmap fails to delete, and each handle is cleared
+    ; before its call so a second pass never touches a handle that is already gone.
+    failure := 0
     if dib.dib {
-        if !DllCall("gdi32\DeleteObject", "Ptr", dib.dib)
-            throw OSError()
-        dib.dib := 0
+        handle := dib.dib, dib.dib := 0
+        if !DllCall("gdi32\DeleteObject", "Ptr", handle)
+            failure := OSError()
     }
     if dib.dc {
-        if !DllCall("gdi32\DeleteDC", "Ptr", dib.dc)
-            throw OSError()
-        dib.dc := 0
+        handle := dib.dc, dib.dc := 0
+        if !DllCall("gdi32\DeleteDC", "Ptr", handle) && !IsObject(failure)
+            failure := OSError()
     }
+    if IsObject(failure)
+        throw failure
 }
 
 FreeBackdrop(store) {
@@ -4307,8 +4315,10 @@ BackdropStretch(dst, srcDc, sx, sy, sw, sh) {
 
 BackdropCapture(store, rect, sourceDC := 0) {
     w := Round(rect.w), h := Round(rect.h)
-    if w < 8 || h < 8
+    if w < 8 || h < 8 {
+        store.captured := false
         return false
+    }
     if !IsObject(store.big) || store.w != w || store.h != h {
         FreeBackdrop(store)
         store.small := NewBackdropDib(Max(2, Round(w / 4)), Max(2, Round(h / 4)))
@@ -4320,8 +4330,10 @@ BackdropCapture(store, rect, sourceDC := 0) {
         store.w := w, store.h := h
     }
     screen := sourceDC ? sourceDC : DllCall("user32\GetDC", "Ptr", 0, "Ptr")
-    if !screen
+    if !screen {
+        store.captured := false
         return false
+    }
     t0 := QpcMs(), t1 := t0, t2 := t0
     try {
         if !DllCall("gdi32\BitBlt", "Ptr", store.sharp.dc, "Int", 0, "Int", 0, "Int", w, "Int", h,
@@ -4329,12 +4341,18 @@ BackdropCapture(store, rect, sourceDC := 0) {
             store.captured := false
             return false
         }
-        DllCall("gdi32\GdiFlush")
+        if !DllCall("gdi32\GdiFlush") {
+            store.captured := false
+            return false
+        }
         if !BackdropStretch(store.small, store.sharp.dc, 0, 0, w, h) {
             store.captured := false
             return false
         }
-        DllCall("gdi32\GdiFlush")
+        if !DllCall("gdi32\GdiFlush") {
+            store.captured := false
+            return false
+        }
         t1 := QpcMs()
         BlurGlassSample(store.small, store.big)
         t2 := QpcMs()
@@ -4733,7 +4751,8 @@ PaintPillMeter(g, vertical, start, cross, length, thickness, pct, color, timePct
     sc := SurfaceDepthMode(depth)
     tx := vertical ? cross : start, ty := vertical ? start : cross
     tw := vertical ? thickness : length, th := vertical ? length : thickness
-    PaintRecessedGroove(g, tx, ty, tw, th, Min(thickness, length) / 2, ScaleArgbAlpha(0x28FFFFFF, fade), Max(1.0, thickness / 4.0), sc)
+    PaintRecessedGroove(g, tx, ty, tw, th, Min(thickness, length) / 2, ScaleArgbAlpha(0x28FFFFFF, fade),
+        Max(1.0, thickness / 4.0), sc, fade)
     if pct > 0 {
         span := length * Min(100, pct) / 100
         Bar(0, span, color)
@@ -4795,50 +4814,118 @@ PaintMemoryIsland(frame, g) {
     }
 }
 
+MemoryAuthorColor(name) {
+    key := StrLower(Trim(TelemetryUiText(name, "")))
+    if key = "antigravity"
+        return 0xFFFBBF24
+    if key = "codex"
+        return 0xFF34D399
+    if key = "qoder cn" || key = "qoder"
+        return 0xFF38BDF8
+    return 0xFFA78BFA
+}
+
+MemoryAgentStatusColor(status) {
+    key := StrLower(Trim(status))
+    if key = "ok" || key = "synced" || key = "online"
+        return 0xFF34D399
+    if key = "attention" || key = "warn" || key = "warning" || key = "stale" || key = "studying"
+        return 0xFFFBBF24
+    if key = "failed" || key = "error"
+        return 0xFFF87171
+    return 0xFF94A3B8
+}
+
+; One count with a bar that shows its share of the largest count.
+PaintMemoryStatTile(g, x, y, w, value, label, color, frac, scale) {
+    S(px) => Max(1, Round(px * scale))
+    GlassText(g, value, x, y, w, S(24), S(18), 1, 0xFFF4F8FD, 1)
+    GlassText(g, label, x, y + S(25), w, S(13), S(8.5), 0, 0xFF94A3B8, 1)
+    GlassShape(g, x, y + S(43), w, S(3), S(1.5), 0x2EFFFFFF)
+    fill := Round(w * Min(1.0, Max(0.0, frac)))
+    if fill > S(2)
+        GlassShape(g, x, y + S(43), fill, S(3), S(1.5), color)
+}
+
 PaintMemoryPopover(frame, g) {
     S(px) => Round(px * frame.scale)
     mem := frame.memoryDetail, state := MemoryStatusState(mem), depth := SurfaceDepthMode(frame)
     muted := 0xFF94A3B8, light := 0xFFCBD5E1
-    GlassText(g, "Memory Hub", S(14), S(5), S(130), S(24), S(13), 1, 0xFFFFFFFF)
-    GlassText(g, state.label, S(144), S(5), S(144), S(24), S(11), 1, state.color, 2)
-    PaintSculptedDot(g, S(297), S(17), S(3), state.color, frame.scale, depth)
-    PaintEtchedDivider(g, S(14), S(33), S(288), frame.scale, depth)
-    for pair in [["pending", "Waiting"], ["running", "In progress"], ["handoffs", "Handoffs"], ["projects", "Projects"]] {
-        x := S(14 + (A_Index - 1) * 72)
-        GlassText(g, String(mem.%pair[1]%), x, S(36), S(72), S(22), S(16), 1, 0xFFF1F5F9, 1)
-        GlassText(g, pair[2], x, S(57), S(72), S(15), S(10), 0, muted, 1)
+    ; The state of the hub: one line and a dot at the top right.
+    GlassText(g, state.label, S(14), S(6), S(280), S(18), S(10.5), 1, state.color, 2)
+    PaintSculptedDot(g, S(303), S(15), S(3), state.color, frame.scale, depth)
+    stats := [["pending", "Waiting", 0xFFFBBF24], ["running", "In progress", 0xFF38BDF8],
+        ["handoffs", "Handoffs", 0xFF34D399], ["projects", "Projects", 0xFFA78BFA]]
+    largest := 1
+    for stat in stats
+        largest := Max(largest, mem.%stat[1]%)
+    for stat in stats {
+        x := S(14 + (A_Index - 1) * 73)
+        PaintMemoryStatTile(g, x, S(28), S(66), String(mem.%stat[1]%), stat[2], stat[3],
+            mem.%stat[1]% / largest, frame.scale)
     }
-    PaintEtchedDivider(g, S(14), S(77), S(288), frame.scale, depth)
-    GlassText(g, "Latest Handoff", S(14), S(81), S(140), S(18), S(10.5), 1, light)
-    GlassText(g, TelemetryUiText(mem.latestAuthor), S(154), S(81), S(148), S(18), S(10), 0, muted, 2)
-    GlassText(g, MemoryCacheText(mem.latestTitle, "No pending handoffs"), S(14), S(100), S(288), S(20), S(12), 1, 0xFFFFFFFF)
+    PaintEtchedDivider(g, S(14), S(79), S(288), frame.scale, depth)
+    ; The latest handoff: who wrote it, what it is, what comes next.
+    author := TelemetryUiText(mem.latestAuthor, "Unknown")
+    authorColor := MemoryAuthorColor(author)
+    authorW := Ceil(GlassTextWidth(g, author, S(9.5), 1)) + S(20)
+    GlassShape(g, S(14), S(86), authorW, S(17), S(8.5), (0x30 << 24) | (authorColor & 0xFFFFFF))
+    PaintSculptedDot(g, S(23), S(94.5), S(2.6), authorColor, frame.scale, depth)
+    GlassText(g, author, S(28), S(86), authorW - S(15), S(17), S(9.5), 1, authorColor)
+    GlassText(g, MemoryCacheText(mem.latestTitle, "No pending handoffs"), S(14), S(108), S(288), S(20), S(12), 1, 0xFFFFFFFF)
     if mem.latestNext != ""
-        GlassText(g, "Next: " mem.latestNext, S(14), S(121), S(288), S(18), S(12), 1, 0xFFFFFFFF)
+        GlassText(g, "›  " MemoryCacheText(mem.latestNext, "", 40), S(14), S(129), S(288), S(18), S(10.5), 0, light)
     if MemoryHasDispatch(mem) {
         dispatch := "Dispatch · " TelemetryUiText(mem.latestJobTarget, "--") " · " TelemetryUiText(mem.latestJobStatus, "--") " — " mem.latestJobTitle
-        GlassText(g, dispatch, S(14), S(142), S(288), S(18), S(10), 0, state.color)
+        PaintSculptedDot(g, S(17), S(151.5), S(2.4), state.color, frame.scale, depth)
+        GlassText(g, dispatch, S(23), S(143), S(279), S(17), S(9.5), 0, state.color)
     }
     footer := frame.HasOwnProp("full") ? frame.full.h : frame.rect.h
     if mem.HasOwnProp("coach") && mem.coach.ok {
         coach := mem.coach, cState := CoachStatusState(coach)
-        coachY := MemoryHasDispatch(mem) ? 166 : 144
-        PaintEtchedDivider(g, S(14), S(coachY), S(288), frame.scale, depth)
-        GlassText(g, "Playbook coach v" TelemetryUiText(coach.version, "--"), S(14), S(coachY + 4), S(124), S(20), S(11), 1, 0xFFFFFFFF)
-        GlassText(g, "Stage " coach.stage " of " coach.stageTotal " " Chr(183) " " cState.label, S(138), S(coachY + 4), S(150), S(20), S(10.5), 1, cState.color, 2)
-        PaintSculptedDot(g, S(297), S(coachY + 14), S(3), cState.color, frame.scale, depth)
-        QuotaMeter(g, S(14), S(coachY + 27), S(288), S(4.5), coach.maxChars > 0 ? Min(100, Round(100 * coach.chars / coach.maxChars)) : 0, 0x28FFFFFF, cState.color, -1, depth)
-        GlassText(g, "Playbook text " coach.chars "/" coach.maxChars, S(14), S(coachY + 36), S(122), S(16), S(10), 0, muted)
-        GlassText(g, "Agents " coach.synced "/" coach.totalAgents " " Chr(183) " L0 " coach.l0Rate "% " Chr(183) " Drafts " coach.staging, S(136), S(coachY + 36), S(166), S(16), S(10), 0, light, 2)
-        GlassText(g, TelemetryUiText(coach.agentsLine, "No agents"), S(14), S(coachY + 55), S(288), S(18), S(10.5), 1, 0xFFE2E8F0)
+        top := MemoryHasDispatch(mem) ? 166 : 144
+        PaintEtchedDivider(g, S(14), S(top), S(288), frame.scale, depth)
+        ; A ring shows how far through its stages the coach is; the bar shows the playbook length.
+        stageFrac := coach.stageTotal > 0 ? Min(1.0, coach.stage / coach.stageTotal) : 0
+        cx := S(33), cy := S(top + 32), r := S(17)
+        GlassEllipseArc(g, cx, cy, r, r, S(4), -90, 360, 0x30FFFFFF, 0)
+        GlassEllipseArc(g, cx, cy, r, r, S(4), -90, 360 * stageFrac, 0, cState.color)
+        GlassText(g, coach.stage "/" coach.stageTotal, cx - S(17), cy - S(8), S(34), S(16), S(9.5), 1, 0xFFFFFFFF, 1)
+        PaintSculptedDot(g, cx, cy + S(11), S(1.8), cState.color, frame.scale, depth)
+        GlassText(g, "Playbook v" TelemetryUiText(coach.version, "--"), S(60), S(top + 8), S(150), S(18), S(11), 1, 0xFFFFFFFF)
+        GlassText(g, cState.label, S(212), S(top + 8), S(90), S(18), S(10), 1, cState.color, 2)
+        textFrac := coach.maxChars > 0 ? Min(1.0, coach.chars / coach.maxChars) : 0
+        GlassShape(g, S(60), S(top + 30), S(242), S(3), S(1.5), 0x2EFFFFFF)
+        if textFrac > 0.01
+            GlassShape(g, S(60), S(top + 30), Max(S(3), Round(S(242) * textFrac)), S(3), S(1.5), cState.color)
+        GlassText(g, coach.chars " / " coach.maxChars " chars", S(60), S(top + 36), S(242), S(14), S(9), 0, muted)
+        ; One pill per agent, coloured by the state it reported.
+        x := S(14)
+        for part in StrSplit(TelemetryUiText(coach.agentsLine, ""), "|") {
+            entry := Trim(part)
+            if entry = ""
+                continue
+            colon := InStr(entry, ":")
+            name := colon ? Trim(SubStr(entry, 1, colon - 1)) : entry
+            status := colon ? Trim(SubStr(entry, colon + 1)) : ""
+            color := MemoryAgentStatusColor(status)
+            pillW := Ceil(GlassTextWidth(g, name, S(8.5), 1)) + S(16)
+            GlassShape(g, x, S(top + 58), pillW, S(15), S(7.5), (0x26 << 24) | (color & 0xFFFFFF))
+            PaintSculptedDot(g, x + S(6), S(top + 65.5), S(2.2), color, frame.scale, depth)
+            GlassText(g, name, x + S(10), S(top + 58), pillW - S(12), S(15), S(8.5), 1, color)
+            x += pillW + S(6)
+        }
+        if coach.staging > 0 {
+            GlassShape(g, S(262), S(top + 58), S(40), S(15), S(7.5), (0x30 << 24) | 0xFBBF24)
+            GlassText(g, coach.staging " draft" (coach.staging = 1 ? "" : "s"), S(262), S(top + 58), S(40), S(15), S(8.5), 1, 0xFFFBBF24, 1)
+        }
         noteColor := cState.key = "attention" || cState.key = "studying" ? cState.color : muted
-        GlassText(g, TelemetryUiText(coach.note, coach.exemplars " exemplars"), S(14), S(coachY + 74), S(288), S(18), S(10), 0, noteColor)
+        GlassText(g, TelemetryUiText(coach.note, coach.exemplars " exemplars"), S(14), S(top + 78), S(288), S(16), S(9.5), 0, noteColor)
     }
-    PaintEtchedDivider(g, S(14), footer - S(28), S(288), frame.scale, depth)
-    GlassText(g, "Updated " TelemetryUiText(mem.updatedAt, "--"), S(14), footer - S(24), S(173), S(18), S(10), 0, muted)
-    GlassText(g, "Click to open", S(187), footer - S(24), S(115), S(18), S(10), 1, light, 2)
+    PaintEtchedDivider(g, S(14), footer - S(26), S(288), frame.scale, depth)
+    GlassText(g, TelemetryUiText(mem.updatedAt, "--"), S(14), footer - S(21), S(200), S(16), S(9), 0, muted)
+    GlassText(g, "Open ›", S(226), footer - S(21), S(76), S(16), S(9.5), 1, light, 2)
 }
-
-
 
 RenderGlassPreviewCrops(outDir, png) {
     crops := [
@@ -4868,10 +4955,6 @@ PaintPreviewCrop(source, spec, g) {
     Gp("DrawImageRectRectI", "Ptr", g, "Ptr", source, "Int", 0, "Int", 0, "Int", 4 * spec[5], "Int", 4 * spec[6],
         "Int", spec[3], "Int", spec[4], "Int", spec[5], "Int", spec[6], "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
 }
-
-
-
-
 
 QpcMs() {
     static freq := 0
@@ -4904,8 +4987,6 @@ DockBreathTimeKey(settled, magnified, indActive, now, fade, settingsAnim, prev) 
 PopoverRouteGap(routeAnim, deckActive, mixMoving) {
     return routeAnim || deckActive || mixMoving ? 30 : 100
 }
-
-
 
 PaintContextIsland(frame, g) {
     S(px) => Round(px * frame.scale)
@@ -5141,18 +5222,19 @@ PaintEtchedDivider(g, x, y, w, scale, depth := 0) {
     GlassShape(g, x, y + h, w, h, 0, sc ? 0x2CFFFFFF : 0x18FFFFFF)
 }
 
-PaintRecessedGroove(g, x, y, w, h, radius, baseFill, scale, depth := 0) {
+PaintRecessedGroove(g, x, y, w, h, radius, baseFill, scale, depth := 0, fade := 1.0) {
     if w <= 0 || h <= 0
         return
     sc := SurfaceDepthMode(depth)
     r := Min(radius, w / 2, h / 2)
     if baseFill
         GlassShape(g, x, y, w, h, r, baseFill)
-    topColor := sc ? 0x42000000 : 0x24000000
-    botColor := sc ? 0x10000000 : 0x06000000
-    rimColor := sc ? 0x26FFFFFF : 0x16FFFFFF
+    topColor := ScaleArgbAlpha(sc ? 0x42000000 : 0x24000000, fade)
+    botColor := ScaleArgbAlpha(sc ? 0x10000000 : 0x06000000, fade)
+    rimColor := ScaleArgbAlpha(sc ? 0x26FFFFFF : 0x16FFFFFF, fade)
     if w >= 4 && h >= 4 {
-        GlassShape(g, x, y, w, h, r, topColor, sc ? 0x44000000 : 0x26000000, Max(0.8, 0.85 * scale), botColor)
+        GlassShape(g, x, y, w, h, r, topColor, ScaleArgbAlpha(sc ? 0x44000000 : 0x26000000, fade),
+            Max(0.8, 0.85 * scale), botColor)
         if w > 2 * scale
             GlassShape(g, x + Max(1.0, r * 0.4), y + h - Max(1.0, 0.8 * scale), Max(1.0, w - 2 * Max(1.0, r * 0.4)),
                 Max(1.0, 0.9 * scale), 0, rimColor)
@@ -6454,6 +6536,9 @@ class AIDock {
         if calloutKey = "" || !frame.deck.HasOwnProp("lifts") || !frame.deck.lifts.Has(calloutKey)
             return layout
         parts := StrSplit(calloutKey, "|")
+        lift := deck.lifts[calloutKey]
+        if lift < 0.5
+            return layout
         layout.calloutBox := QuotaCalloutBox(0, frame, layout, layout.items[Integer(parts[1])], Integer(parts[2]))
         return layout
     }
@@ -6628,6 +6713,17 @@ class AIDock {
         rawTarget := hit.index
         ; A pointer parked where the layer was committed keeps that layer even when the ring has
         ; moved out from under it, so an extracted layer does not drop back and re-catch.
+        ; The callout hangs off the petal, so a pointer moving onto it has left the band. It
+        ; counts as still hovering that petal, or the callout would retract before it could be read
+        ; or its route switch clicked.
+        if tracking && rawTarget = 0 && this.deckPetal && disp.deck.HasOwnProp("calloutKey")
+            && disp.deck.calloutKey = this.deckHoverLayer "|" this.deckPetal {
+            layout := ComputeQuotaDeckLayout({rect: r, full: r, scale: disp.scale, deck: disp.deck, quota: disp.quota})
+            box := QuotaCalloutBox(0, {rect: r, full: r, scale: disp.scale, deck: disp.deck, quota: disp.quota},
+                layout, layout.items[this.deckHoverLayer], this.deckPetal)
+            if IsObject(box) && x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
+                rawTarget := this.deckHoverLayer
+        }
         if tracking && this.deckHoverLayer > 0 && rawTarget != this.deckHoverLayer
             && Abs(x - this.deckCommitX) <= Round(5 * disp.scale)
             && Abs(y - this.deckCommitY) <= Round(5 * disp.scale) {
@@ -6837,8 +6933,9 @@ class AIDock {
         }
         app := this.apps[hover]
         q := this.quotas.Get(app.name, 0)
-        hasQuota := q && q.ok && q.lines.Length > 0
-        layers := hasQuota ? (q.HasOwnProp("layers") ? q.layers : this.EnsureQuotaLayers(app.name, q)) : []
+        layers := q && q.ok && q.lines.Length > 0
+            ? (q.HasOwnProp("layers") ? q.layers : this.EnsureQuotaLayers(app.name, q)) : []
+        hasQuota := layers.Length > 0
         if hasQuota
             q.layers := layers
         lineCount := hasQuota ? q.lines.Length : 0
@@ -7612,16 +7709,16 @@ class AIDock {
             ; The sample covers the pill at rest and at the top of its float, so the glass stays
             ; registered to the desktop through the whole breath. A failed sample drops to the
             ; flat plate and is tried again a second later.
-            base := this.HasOwnProp("baseCollapsedRect") && IsObject(this.baseCollapsedRect) ? this.baseCollapsedRect : r
+            rest := this.HasOwnProp("baseCollapsedRect") && IsObject(this.baseCollapsedRect) ? this.baseCollapsedRect : r
             peak := this.PillCacheRect(r)
-            sample := {x: Min(base.x, peak.x) - 4, y: Min(base.y, peak.y) - 4,
-                w: Max(base.x + base.w, peak.x + peak.w) - Min(base.x, peak.x) + 8,
-                h: Max(base.y + base.h, peak.y + peak.h) - Min(base.y, peak.y) + 8}
-            if this.HasOwnProp("pillStoreRect") && IsObject(this.pillStoreRect)
-                && !DockContains(this.pillStoreRect, sample.x, sample.y)
-                BackdropInvalidate(pillBackdrop)
+            sample := {x: Min(rest.x, peak.x) - 4, y: Min(rest.y, peak.y) - 4,
+                w: Max(rest.x + rest.w, peak.x + peak.w) - Min(rest.x, peak.x) + 8,
+                h: Max(rest.y + rest.h, peak.y + peak.h) - Min(rest.y, peak.y) + 8}
+            stored := this.HasOwnProp("pillStoreRect") && IsObject(this.pillStoreRect) ? this.pillStoreRect : 0
+            if stored && (sample.x < stored.x || sample.y < stored.y
+                || sample.x + sample.w > stored.x + stored.w || sample.y + sample.h > stored.y + stored.h)
+                pillBackdrop.captured := false
             if BackdropLive() && now - pillBackdrop.at >= 1000 {
-                pillBackdrop.at := now
                 try {
                     if BackdropCapture(pillBackdrop, sample)
                         this.pillStoreRect := sample
@@ -7629,6 +7726,8 @@ class AIDock {
                     pillBackdrop.captured := false
                     LogDockError(err, "PillBackdrop")
                 }
+                ; A resize inside the capture clears the stamp, so it is written once the attempt is over.
+                pillBackdrop.at := now
                 this.pillCacheKey := ""
             }
             if !this.HasOwnProp("pillStoreRect") || !IsObject(this.pillStoreRect)
@@ -7885,8 +7984,12 @@ class AIDock {
             if this.popVisible && this.popDisplay && this.popDisplay.HasOwnProp("routeUi") && this.popDisplay.routeUi
                 && this.popT >= 0.995 {
                 lx := lParam & 0xFFFF, ly := (lParam >> 16) & 0xFFFF
-                frame := this.RouteUiFrame(this.popDisplay)
-                hit := RouteButtonHitTest(frame, lx, ly, this.RouteUiLayout(frame))
+                disp := this.popDisplay
+                rect := ComputePopoverAnimatedRect(disp.edge, disp.fullRect, disp.scale, this.popT)
+                canvas := PopoverWindowRect(disp.edge, disp.fullRect, disp.scale)
+                frame := this.RouteUiFrame(disp)
+                hit := RouteButtonHitTest(frame, lx - (rect.x - canvas.x), ly - (rect.y - canvas.y),
+                    this.RouteUiLayout(frame))
                 if hit > 0
                     this.SetCodexRoute(hit = 2 ? "tangmao" : "openai")
             }
