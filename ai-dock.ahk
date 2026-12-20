@@ -30,8 +30,14 @@ VSYNC_HOLD_MS := 50
 PendingPresents := Map()
 PresentsFailed := false
 ; The compositor stops presenting while the display is off or the session is locked, and a
-; refresh wait made then does not return until it resumes. Both are tracked by the main window.
+; refresh wait made then does not return until it resumes. Both are tracked by the main window,
+; each on its own, because either can change while the other is still in effect.
 VSyncDisplayOn := true
+VSyncSessionActive := true
+VSyncWaitable() {
+    global VSyncAlign, VSyncDisplayOn, VSyncSessionActive
+    return VSyncAlign && VSyncDisplayOn && VSyncSessionActive
+}
 VSYNC_LEAD_MS := 2.5
 VSYNC_BLOCK_MS := 100
 ROUTE_ROW_PX := 50
@@ -2194,6 +2200,7 @@ FlushDeferredPresents() {
     for hwnd, entry in pending {
         surface := entry[5]
         if !surface.dc || surface.lastW != entry[3] || surface.lastH != entry[4]
+            || !DllCall("user32\IsWindowVisible", "Ptr", hwnd)
             continue
         ; One window that cannot be presented must not keep the others of the frame off the screen.
         try {
@@ -2216,6 +2223,16 @@ CancelPresent(hwnd) {
     global PendingPresents
     if PendingPresents.Has(hwnd)
         PendingPresents.Delete(hwnd)
+}
+
+; Presents the queued state of one window at once, leaving the rest of the frame held.
+PresentNow(hwnd) {
+    global PendingPresents
+    if !PendingPresents.Has(hwnd)
+        return
+    entry := PendingPresents.Delete(hwnd)
+    if entry[5].dc
+        PresentLayered(hwnd, entry[1], entry[2], entry[3], entry[4], entry[5].dc, entry[6])
 }
 
 GlassEdgeTab(graphics, x, y, w, h, edge, innerRadius, outerRadius, fill, rim := 0, width := 1.0, bottom := unset) {
@@ -5398,8 +5415,8 @@ class AIDock {
         NumPut("UInt", 0x6FE69556, "UShort", 0x704A, "UShort", 0x47A0, displayState)
         NumPut("UChar", 0x8F, "UChar", 0x24, "UChar", 0xC2, "UChar", 0x8D, "UChar", 0x93, "UChar", 0x6F,
             "UChar", 0xDA, "UChar", 0x47, displayState, 8)
-        DllCall("user32\RegisterPowerSettingNotification", "Ptr", this.gui.Hwnd, "Ptr", displayState, "UInt", 0, "Ptr")
-        DllCall("wtsapi32\WTSRegisterSessionNotification", "Ptr", this.gui.Hwnd, "UInt", 0, "Int")
+        try DllCall("user32\RegisterPowerSettingNotification", "Ptr", this.gui.Hwnd, "Ptr", displayState, "UInt", 0, "Ptr")
+        try DllCall("wtsapi32\WTSRegisterSessionNotification", "Ptr", this.gui.Hwnd, "UInt", 0, "Int")
         this.SetupTray()
         Hotkey("<^<!PgUp", ObjBindMethod(this, "Navigate", -1))
         Hotkey("<^<!PgDn", ObjBindMethod(this, "Navigate", 1))
@@ -5436,13 +5453,19 @@ class AIDock {
 
     ; WM_POWERBROADCAST for the display state and WM_WTSSESSION_CHANGE for lock and unlock.
     OnPowerMessage(wParam, lParam, msg, hwnd) {
-        global VSyncDisplayOn
+        global VSyncDisplayOn, VSyncSessionActive
+        if hwnd != this.gui.Hwnd
+            return
         if msg = 0x0218 {
+            ; GUID_CONSOLE_DISPLAY_STATE followed by the length of the data and the data itself.
             if wParam = 0x8013 && NumGet(lParam, 0, "UInt") = 0x6FE69556 && NumGet(lParam, 4, "UShort") = 0x704A
+                && NumGet(lParam, 16, "UInt") >= 1
                 VSyncDisplayOn := NumGet(lParam, 20, "UChar") != 0
-        } else
+        } else if wParam = 7 || wParam = 2 || wParam = 4
             ; Session lock, console disconnect and remote disconnect.
-            VSyncDisplayOn := wParam != 7 && wParam != 4 && wParam != 2
+            VSyncSessionActive := false
+        else if wParam = 8 || wParam = 1 || wParam = 3
+            VSyncSessionActive := true
     }
 
     OnDisplayMessage(wParam, lParam, msg, hwnd) {
@@ -6136,7 +6159,7 @@ class AIDock {
             if !this.%rectName% {
                 ; A window that is shown keeps the pixels of its last presentation, so the new
                 ; frame goes out before the window reappears.
-                FlushDeferredPresents()
+                PresentNow(gui.Hwnd)
                 gui.Show("NA x" r.x " y" r.y " w" r.w " h" r.h)
                 this.%rectName% := r
                 this.EnsureTopmost(true, now)
@@ -6869,7 +6892,7 @@ class AIDock {
             ProfEnd("popPresent", p0)
         }
         if !this.popVisible {
-            FlushDeferredPresents()
+            PresentNow(this.popGui.Hwnd)
             this.popGui.Show("NA x" animRect.x " y" animRect.y " w" animRect.w " h" animRect.h)
             this.popVisible := true
             this.EnsureTopmost(true, now)
@@ -7257,8 +7280,7 @@ class AIDock {
     ; Waits for the moment shortly before the refresh that will show the next frame, and returns
     ; false when the refresh is not being observed, in which case the clock paces the frame.
     WaitRefreshSlot() {
-        global VSyncAlign, VSyncDisplayOn
-        if !VSyncAlign || !VSyncDisplayOn || !this.HasOwnProp("vsyncAt") || !this.vsyncAt
+        if !VSyncWaitable() || !this.HasOwnProp("vsyncAt") || !this.vsyncAt
             return false
         now := QpcMs()
         target := this.vsyncAt + FRAME_TARGET_MS - VSYNC_LEAD_MS
@@ -7283,8 +7305,8 @@ class AIDock {
     ; A refresh that does not arrive means the display is asleep or the session is locked; the
     ; clock paces the frames for the rest of the session.
     ObserveRefresh() {
-        global VSyncAlign, VSyncDisplayOn
-        if !VSyncAlign || !VSyncDisplayOn
+        global VSyncAlign
+        if !VSyncWaitable()
             return
         t0 := QpcMs()
         hr := DllCall("dwmapi\DwmFlush", "UInt")
