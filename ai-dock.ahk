@@ -2135,20 +2135,27 @@ class LayeredSurface {
     }
 
     Dispose(*) {
-        if this.graphics {
-            DeckSurfaceDc(this.graphics, 0)
-            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", this.graphics)
-        }
-        if this.image
-            DllCall("gdiplus\GdipDisposeImage", "Ptr", this.image)
-        if this.oldBitmap
-            DllCall("gdi32\SelectObject", "Ptr", this.dc, "Ptr", this.oldBitmap, "Ptr")
-        if this.dib
-            DllCall("gdi32\DeleteObject", "Ptr", this.dib)
-        if this.dc
-            DllCall("gdi32\DeleteDC", "Ptr", this.dc)
-        this.graphics := this.image := this.oldBitmap := this.dib := this.dc := this.bits := this.w := this.h := 0
+        ; Every handle is taken off the surface before it is released, so a second pass, including
+        ; the one from __Delete, never releases a handle twice even if a call throws.
+        graphics := this.graphics, this.graphics := 0
+        image := this.image, this.image := 0
+        oldBitmap := this.oldBitmap, this.oldBitmap := 0
+        dib := this.dib, this.dib := 0
+        dc := this.dc, this.dc := 0
+        this.bits := this.w := this.h := 0
         this.lastW := this.lastH := this.lastBmp := 0
+        if graphics {
+            DeckSurfaceDc(graphics, 0)
+            DllCall("gdiplus\GdipDeleteGraphics", "Ptr", graphics)
+        }
+        if image
+            DllCall("gdiplus\GdipDisposeImage", "Ptr", image)
+        if oldBitmap
+            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", oldBitmap, "Ptr")
+        if dib
+            DllCall("gdi32\DeleteObject", "Ptr", dib)
+        if dc
+            DllCall("gdi32\DeleteDC", "Ptr", dc)
     }
 
     __Delete() {
@@ -4226,18 +4233,24 @@ NewBackdropDib(w, h, bpp := 24) {
     ; which would make the backdrop transparent, and a 24bpp DIB has no alpha to get wrong.
     NumPut("UInt", 40, "Int", w, "Int", -h, "UShort", 1, "UShort", bpp, info)
     bits := 0
-    dib := DllCall("gdi32\CreateDIBSection", "Ptr", hdc, "Ptr", info, "UInt", 0, "Ptr*", &bits,
+    try dib := DllCall("gdi32\CreateDIBSection", "Ptr", hdc, "Ptr", info, "UInt", 0, "Ptr*", &bits,
         "Ptr", 0, "UInt", 0, "Ptr")
+    catch as err {
+        DllCall("gdi32\DeleteDC", "Ptr", hdc, "Ptr")
+        throw err
+    }
     if !dib || !bits {
         DllCall("gdi32\DeleteDC", "Ptr", hdc, "Ptr")
         throw OSError()
     }
+    failure := 0
     try oldBitmap := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", dib, "Ptr")
-    catch {
-        oldBitmap := 0
+    catch as err {
+        failure := err, oldBitmap := 0
     }
     if oldBitmap = -1 || !oldBitmap {
-        failure := OSError()
+        if !IsObject(failure)
+            failure := OSError()
         try FreeBackdropDib({dc: hdc, dib: dib, bits: bits, w: w, h: h, oldBitmap: oldBitmap, stride: 0})
         throw failure
     }
@@ -4334,7 +4347,7 @@ FreeBackdrop(store) {
     for name in ["small", "big", "sharp", "grad"] {
         ; The gradient image reads the pixels of the gradient surface, so that surface stays
         ; alive until the image has been released.
-        if name = "grad" && store.HasOwnProp("gradImage") && IsObject(store.gradImage)
+        if name = "grad" && store.gradImage
             continue
         Release(name, (handle) => FreeBackdropDib(handle))
     }
