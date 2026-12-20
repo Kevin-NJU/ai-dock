@@ -265,6 +265,9 @@ TestDockGlass(checks, apps) {
 
     StartDockGdi()
     process := DllCall("GetCurrentProcess", "Ptr")
+    ; The first blend of a tube bitmap through GDI sets up GDI resources that stay for the life
+    ; of the process, so it runs before the handle baseline of the checks below is taken.
+    TestTubePlainDraw(checks)
     gdiBefore := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     iconFiles := 0
     for app in apps
@@ -457,8 +460,12 @@ TestDockGlass(checks, apps) {
     for bitmap in icons
         remaining += !!bitmap
     Check(checks, remaining = 0, "native icon bitmaps are disposed")
+    ; The tube cache keeps one DIB per bitmap size for the life of the process.
+    DeckTubeBitmaps.ReleaseAll()
     gdiAfter := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-    Check(checks, gdiAfter <= gdiBefore, "off-screen frames release all GDI handles before=" gdiBefore " after=" gdiAfter)
+    ; GDI keeps one object from the first blend of a tube bitmap into a presented surface; it is
+    ; set up once and does not grow with the number of frames.
+    Check(checks, gdiAfter <= gdiBefore + 1, "off-screen frames release all GDI handles before=" gdiBefore " after=" gdiAfter)
 }
 
 TestMemoryGlass(checks, count, wa, process) {
@@ -1155,8 +1162,13 @@ TestUnfoldingGlass(checks, process) {
                         0xFF000000, 0xFF000000, 0x36FFFFFF, 1, hidden.Hwnd)
                     center := TestPixelArgb(surface.image, cx, cy) & 255
                     expected := Round(255 * UnfoldContentAlpha(t))
+                    ; The shell follows the content. The frame grows at a different rate on each
+                    ; axis, so whatever the frame leaves beside the content has to stay clear.
+                    gapX := Round(xf.dx) - 2, gapY := Round(xf.dy) - 2
                     fastStable := fastStable && surface.dib = dib && cache.dib = sourceDib && cache.image = cached
                         && GdiCount() = baseline && Abs(center - expected) <= 1
+                        && (gapX < 2 || !TestPixelAlpha(surface.image, gapX, cy))
+                        && (gapY < 2 || !TestPixelAlpha(surface.image, cx, gapY))
                         && (t < 0.25 || ((TestPixelArgb(surface.image, cx + inside, cy) & 255) = center
                             && (TestPixelArgb(surface.image, cx, cy + inside) & 255) = center
                             && !(TestPixelArgb(surface.image, cx + outside, cy) & 255)))
@@ -1174,6 +1186,60 @@ TestUnfoldingGlass(checks, process) {
     }
     delta := GdiCount() - before
     Check(checks, !delta, "Unfolding glass GDI delta " delta)
+}
+
+TestTubePlainDraw(checks) {
+    StartDockGdi()
+    Row(label, pct, value, reset, timePct, source, group, window := "single") => {label: label, pct: pct,
+        value: value, reset: reset, timePct: timePct, source: source, group: group, window: window}
+    app := {name: "Antigravity", badge: "AG", icon: A_ScriptDir "\assets\icons\antigravity.png", lines: [
+        Row("Gemini 5h", 82, "82%", "Resets 14:35", 67, "antigravity", "gemini", "5h"),
+        Row("Claude/GPT 5h", 71, "71%", "Resets 13:20", 68, "antigravity", "claude-gpt", "5h")]}
+    icons := LoadDockIcons([app], 112)
+    try {
+        global DeckTubePlainDraw, DeckTubePlainDraws
+        pathsFollow := true
+        q := {ok: true, stale: false, header: "Antigravity · Quota", updatedAt: "10:30", lines: app.lines}
+        layers := OrderQuotaLayers(app.name, QuotaLayerDefinitions(app.name, q), {orders: Map(), maxSeq: 0}, A_Now)
+        rect := {x: 0, y: 0, w: 440, h: 322}, pixels := []
+        ; At rest the rings do not touch; with the first one extracted it reaches over the second,
+        ; which is the only state where the rear ring is drawn under a cut-out.
+        for state in [[0.0, 0.0], [1.0, 0.0]] {
+            for plain in [true, false] {
+                DeckTubePlainDraw := plain
+                drawsBefore := DeckTubePlainDraws
+                deck := {layers: layers, values: state, reveal: 1.0, elapsedMs: 1500,
+                    pointerX: -1, pointerY: -1, hover: 0, petal: 0}
+                frame := {rect: rect, full: rect, scale: 1, deck: deck, quota: q, icon: icons[1], badge: app.badge,
+                    showPaceTicks: true, surfaceDepth: 1, route: "openai", routeUi: false, nowMs: 500, extraBottom: 0,
+                    tangmao: 0, routeMix: 0.0, routeBtn: 0}
+                surface := LayeredSurface()
+                try {
+                    surface.Ensure(rect.w, rect.h)
+                    DeckSurfaceDc(surface.graphics, surface)
+                    surface.RenderToSelf(rect.w, rect.h, PaintGlassPopoverOverlay.Bind(frame))
+                } finally {
+                    pixels.Push(BenchSurfaceBytes(surface, rect.w, rect.h))
+                    surface.Dispose()
+                }
+                pathsFollow := pathsFollow && (DeckTubePlainDraws > drawsBefore) = plain
+            }
+        }
+        DeckTubePlainDraw := true
+        diff := 0, worst := 0
+        Loop rect.w * rect.h * 4 {
+            for pair in [[1, 2], [3, 4]] {
+                d := Abs(NumGet(pixels[pair[1]], A_Index - 1, "UChar") - NumGet(pixels[pair[2]], A_Index - 1, "UChar"))
+                if d
+                    diff += 1, worst := Max(worst, d)
+            }
+        }
+        Check(checks, !diff, "Tube bitmaps blend the same pixels through GDI and GDI+ (" diff " bytes differ, largest channel difference " worst ")")
+        Check(checks, pathsFollow, "Tube bitmaps blend through GDI only where the ring is not scaled")
+    } finally {
+        DeckTubeBitmaps.ReleaseAll()
+        DisposeDockIcons(icons)
+    }
 }
 
 TestLiquidRim(checks, edge, full, count, scale) {

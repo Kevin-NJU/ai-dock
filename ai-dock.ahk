@@ -17,6 +17,23 @@ MAG_SPREAD_PX := 52.0
 ; A measured magnified dock paint costs ~8.6 ms, so an 8 ms slot overran on every frame and the
 ; accumulated deadline turned motion into back-to-back paints. 60 Hz leaves headroom instead.
 FRAME_TARGET_MS := 16.667
+DeckTubePlainDraw := true
+DeckTubePlainDraws := 0
+; Frame submission is aligned to the display refresh: a frame is presented shortly before the
+; refresh that will show it, so a 60 fps animation holds the same number of refreshes on every
+; frame of a faster panel instead of alternating between two and three.
+VSyncAlign := true
+VSyncHold := false
+VSyncHoldAt := 0.0
+; A frame that failed midway cannot release its hold, so the hold expires by itself.
+VSYNC_HOLD_MS := 50
+PendingPresents := Map()
+PresentsFailed := false
+; The compositor stops presenting while the display is off or the session is locked, and a
+; refresh wait made then does not return until it resumes. Both are tracked by the main window.
+VSyncDisplayOn := true
+VSYNC_LEAD_MS := 2.5
+VSYNC_BLOCK_MS := 100
 ROUTE_ROW_PX := 50
 ROUTE_TRACK_PAD_PX := 4
 ROUTE_TRACK_GAP_PX := 6
@@ -94,6 +111,16 @@ if A_Args.Length >= 2 && A_Args[1] == "--bench-backdrop" {
         ExitApp(0)
     } catch as err {
         FileAppend("FAIL " err.Message " (line " err.Line " file " err.File ")`n" err.Stack "`n", A_Args[2])
+        ExitApp(1)
+    }
+}
+
+if A_Args.Length >= 2 && A_Args[1] == "--bench-unfold" {
+    try {
+        BenchUnfoldShots(A_Args[2])
+        ExitApp(0)
+    } catch as err {
+        FileAppend("FAIL " err.Message " (line " err.Line " file " err.File ")`n", "*")
         ExitApp(1)
     }
 }
@@ -1911,6 +1938,7 @@ class LayeredSurface {
                 Gp("TranslateWorldTransform", "Ptr", g, "Float", dx, "Float", dy, "Int", 0)
             if cs != 1.0
                 Gp("ScaleWorldTransform", "Ptr", g, "Float", cs, "Float", cs, "Int", 0)
+            DeckSurfaceDc(g, this)
             painter.Call(g)
         } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
     }
@@ -1997,31 +2025,34 @@ class LayeredSurface {
             Gp("SetSmoothingMode", "Ptr", g, "Int", 4)
             Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
             p := inset * scale
-            w := Max(1, curRect.w - 2 * p), h := Max(1, curRect.h - 2 * p)
-            r := Max(1, Min(radius * scale, w / 2, h / 2))
-            shellPath := CreateRoundedRectPath(p, p, w, h, r)
+            ; The shell follows the content, not the frame. The frame grows at a different rate on
+            ; each axis while the content keeps its proportions, so a shell the size of the frame
+            ; would show as a dark band on two sides of the card until the motion ends.
+            contentA := UnfoldContentAlpha(t)
+            xf := UnfoldContentTransform(curRect, fullRect, p)
+            w := Max(1, xf.w), h := Max(1, xf.h)
+            r := Max(1, Min(radius * scale * xf.cs, w / 2, h / 2))
+            shellPath := CreateRoundedRectPath(xf.dx, xf.dy, w, h, r)
             try {
-                PaintGlassPath(g, shellPath, p, p, w, h, fillTop, 0x5A000000, 1, fillBot, true)
+                PaintGlassPath(g, shellPath, xf.dx, xf.dy, w, h, fillTop, 0x5A000000, 1, fillBot, true)
                 Gp("Flush", "Ptr", g, "Int", 1)
                 ; The content follows the frame that is on screen and fades in from the first frame, so
                 ; the card is never blank and the shell never crops it. One transform drives both the
                 ; static layer and the overlay painter, so the two cannot drift apart.
-                contentA := UnfoldContentAlpha(t)
                 if contentA > 0.01 {
-                    xf := UnfoldContentTransform(curRect, fullRect, p)
                     Gp("SetClipPath", "Ptr", g, "Ptr", shellPath, "Int", 0)
                     try {
                         this.AlphaBlit(srcSurface, xf.dx, xf.dy, xf.w, xf.h, fullRect.w, fullRect.h, contentA, g, shellPath)
                         if overlayPainter {
                             p0 := FrameLogOn() ? QpcMs() : 0
-                            this.PaintOverlay(overlayPainter, p, p, w, h, Max(1, r - 1), xf.dx, xf.dy, xf.cs)
+                            this.PaintOverlay(overlayPainter, xf.dx, xf.dy, w, h, Max(1, r - 1), xf.dx, xf.dy, xf.cs)
                             ProfEnd("overlayPaint", p0)
                         }
                     } finally Gp("ResetClip", "Ptr", g)
                 }
-                GlassShape(g, p + 1, p + 1, w - 2, h - 2, Max(1, r - 1), 0, ScaleArgbAlpha(rimColor, 0.42))
+                GlassShape(g, xf.dx + 1, xf.dy + 1, w - 2, h - 2, Max(1, r - 1), 0, ScaleArgbAlpha(rimColor, 0.42))
                 if depth >= 0
-                    PaintUnfoldingBevel(g, shellPath, {x: p, y: p, w: w, h: h}, scale, depth, Min(1.0, Max(0.15, t * 1.15)))
+                    PaintUnfoldingBevel(g, shellPath, {x: xf.dx, y: xf.dy, w: w, h: h}, scale, depth, Min(1.0, Max(0.15, t * 1.15)))
                 Gp("Flush", "Ptr", g, "Int", 1)
             } finally Gp("DeletePath", "Ptr", shellPath)
             this.lastW := curRect.w, this.lastH := curRect.h
@@ -2090,11 +2121,18 @@ class LayeredSurface {
     }
 
     SetAlpha(rect, hwnd, windowAlpha) {
+        global VSyncHold, PendingPresents
         if !this.dc || rect.w != this.lastW || rect.h != this.lastH
             return false
+        alphaByte := Round(255 * Min(1, Max(0, windowAlpha)))
+        if VSyncHold && QpcMs() - VSyncHoldAt < VSYNC_HOLD_MS {
+            PendingPresents[hwnd] := [rect.x, rect.y, rect.w, rect.h, this, alphaByte]
+            return true
+        }
+        if PendingPresents.Has(hwnd)
+            PendingPresents.Delete(hwnd)
         NumPut("Int", rect.x, "Int", rect.y, this.point)
         NumPut("Int", rect.w, "Int", rect.h, this.size)
-        alphaByte := Round(255 * Min(1, Max(0, windowAlpha)))
         NumPut("UInt", 0x01000000 | (alphaByte << 16), this.blend)
         t0 := FrameLogOn() ? QpcMs() : 0
         if !DllCall("user32\UpdateLayeredWindow", "Ptr", hwnd, "Ptr", 0, "Ptr", this.point,
@@ -2106,8 +2144,10 @@ class LayeredSurface {
     }
 
     Dispose(*) {
-        if this.graphics
+        if this.graphics {
+            DeckSurfaceDc(this.graphics, 0)
             DllCall("gdiplus\GdipDeleteGraphics", "Ptr", this.graphics)
+        }
         if this.image
             DllCall("gdiplus\GdipDisposeImage", "Ptr", this.image)
         if this.oldBitmap
@@ -2123,6 +2163,59 @@ class LayeredSurface {
     __Delete() {
         this.Dispose()
     }
+}
+
+PresentLayered(hwnd, x, y, w, h, dc, alphaByte) {
+    point := Buffer(8), size := Buffer(8), source := Buffer(8), blend := Buffer(4)
+    NumPut("Int", x, "Int", y, point)
+    NumPut("Int", w, "Int", h, size)
+    NumPut("UInt", 0x01000000 | (alphaByte << 16), blend)
+    t0 := FrameLogOn() ? QpcMs() : 0
+    if !DllCall("user32\UpdateLayeredWindow", "Ptr", hwnd, "Ptr", 0, "Ptr", point,
+        "Ptr", size, "Ptr", dc, "Ptr", source, "UInt", 0, "Ptr", blend, "UInt", 2)
+        throw OSError()
+    if t0
+        FrameProfileAdd("Present", QpcMs() - t0)
+}
+
+; A frame holds its presentations until its slot in the display refresh arrives, so that every
+; window of the frame reaches the screen on the same refresh. Only the latest state of each
+; window is presented, and only while the surface still shows the state that was queued: a
+; surface can be repainted at another size, or released, while the frame waits. Returns how long
+; the presents took, or -1 when there was nothing to do.
+FlushDeferredPresents() {
+    global VSyncHold, PendingPresents, PresentsFailed
+    VSyncHold := false
+    if !PendingPresents.Count
+        return -1.0
+    t0 := QpcMs()
+    pending := PendingPresents, PendingPresents := Map()
+    failure := 0, shown := 0
+    for hwnd, entry in pending {
+        surface := entry[5]
+        if !surface.dc || surface.lastW != entry[3] || surface.lastH != entry[4]
+            continue
+        ; One window that cannot be presented must not keep the others of the frame off the screen.
+        try {
+            PresentLayered(hwnd, entry[1], entry[2], entry[3], entry[4], surface.dc, entry[6])
+            shown += 1
+        } catch as err {
+            failure := failure ? failure : err
+        }
+    }
+    ; The painters already recorded this frame as shown; a failed present has to be drawn again.
+    PresentsFailed := !!failure
+    if failure
+        throw failure
+    ; Nothing reached the screen, so there is no window update whose refresh could be observed.
+    return shown ? QpcMs() - t0 : -1.0
+}
+
+; Drops the queued presentation of a window that is being hidden or rebuilt.
+CancelPresent(hwnd) {
+    global PendingPresents
+    if PendingPresents.Has(hwnd)
+        PendingPresents.Delete(hwnd)
 }
 
 GlassEdgeTab(graphics, x, y, w, h, edge, innerRadius, outerRadius, fill, rim := 0, width := 1.0, bottom := unset) {
@@ -2659,18 +2752,41 @@ class GlassFadeAttributes {
 
 ; A tube bitmap only wraps a pixel buffer, so one per size is enough: copying the cached pixels into
 ; it is far cheaper than building and disposing a GDI+ bitmap for every tube of every frame.
+; The pixels live in a DIB section, so GDI+ draws the tube while the deck is scaled and GDI blends
+; it in place the rest of the time, from the same memory.
 class DeckTubeBitmaps {
     static bitmaps := Map(), order := []
 
     static Get(n) {
         if this.bitmaps.Has(n)
             return this.bitmaps[n]
-        buf := Buffer(n * n * 4)
-        bmp := 0
-        Gp("CreateBitmapFromScan0", "Int", n, "Int", n, "Int", n*4, "Int", 0xE200B, "Ptr", buf, "Ptr*", &bmp)
-        if !bmp
-            return 0
-        rec := {bmp: bmp, buf: buf}
+        dc := dib := bmp := bits := 0
+        info := Buffer(40, 0)
+        NumPut("UInt", 40, "Int", n, "Int", -n, "UShort", 1, "UShort", 32, info)
+        try {
+            dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
+            if !dc
+                throw OSError()
+            dib := DllCall("gdi32\CreateDIBSection", "Ptr", dc, "Ptr", info, "UInt", 0, "Ptr*", &bits, "Ptr", 0, "UInt", 0, "Ptr")
+            if !dib
+                throw OSError()
+            old := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", dib, "Ptr")
+            if !old || old = -1
+                throw OSError()
+            Gp("CreateBitmapFromScan0", "Int", n, "Int", n, "Int", n*4, "Int", 0xE200B, "Ptr", bits, "Ptr*", &bmp)
+            if !bmp
+                throw OSError()
+        } catch as err {
+            if bmp
+                Gp("DisposeImage", "Ptr", bmp)
+            ; A bitmap that is still selected into a DC cannot be deleted, so the DC goes first.
+            if dc
+                DllCall("gdi32\DeleteDC", "Ptr", dc)
+            if dib
+                DllCall("gdi32\DeleteObject", "Ptr", dib)
+            throw err
+        }
+        rec := {bmp: bmp, dib: dib, dc: dc, old: old, bits: bits}
         this.bitmaps[n] := rec, this.order.Push(n)
         if this.order.Length > 24 {
             Loop 8 {
@@ -2678,19 +2794,37 @@ class DeckTubeBitmaps {
                     break
                 stale := this.order[1]
                 this.order.RemoveAt(1)
-                if this.bitmaps.Has(stale) {
-                    Gp("DisposeImage", "Ptr", this.bitmaps[stale].bmp)
-                    this.bitmaps.Delete(stale)
-                }
+                if this.bitmaps.Has(stale)
+                    this.Release(stale)
             }
         }
         return rec
     }
 
-    static Release() {
-        for n, rec in this.bitmaps
-            Gp("DisposeImage", "Ptr", rec.bmp)
-        this.bitmaps.Clear(), this.order.Length := 0
+    static Release(n) {
+        rec := this.bitmaps.Delete(n)
+        try Gp("DisposeImage", "Ptr", rec.bmp)
+        finally {
+            DllCall("gdi32\SelectObject", "Ptr", rec.dc, "Ptr", rec.old, "Ptr")
+            DllCall("gdi32\DeleteObject", "Ptr", rec.dib)
+            DllCall("gdi32\DeleteDC", "Ptr", rec.dc)
+        }
+    }
+
+    static ReleaseAll() {
+        failure := 0
+        for n in this.bitmaps.Clone() {
+            ; One entry that cannot be released must not keep the others in the cache.
+            try this.Release(n)
+            catch as err {
+                failure := failure ? failure : err
+            }
+        }
+        ; A stale order entry that matches a size created later would have that new entry evicted.
+        this.order.Length := 0
+        DllCall("gdi32\GdiFlush")
+        if failure
+            throw failure
     }
 }
 
@@ -2743,7 +2877,7 @@ GlassImage(g, bitmap, x, y, w, h, alpha := 1.0, fastMode := false, cropW := 0, c
 
 ; Everything the renderer keeps for the whole process is freed here, before GDI+ is shut down.
 ReleaseGlassStatics() {
-    DeckTubeBitmaps.Release()
+    DeckTubeBitmaps.ReleaseAll()
     GlassTextFont(0, 0, true)
     GlassTextFormat(0, true)
     GlassTextFamily(true)
@@ -2972,6 +3106,7 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
 PaintGlassQuotaDeck(frame, g) {
     if !frame.HasOwnProp("deck") || !frame.deck || !frame.deck.layers.Length
         return
+    pL := FrameLogOn() ? QpcMs() : 0
     layout := ComputeQuotaDeckLayout(frame), area := layout.area, state := 0
     ordered := OrderDeckLayers(layout.items)
 
@@ -2989,21 +3124,33 @@ PaintGlassQuotaDeck(frame, g) {
                 item.overlap := Max(item.overlap, contact)
         }
     }
+    ProfEnd("deckLayout", pL)
     Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
     try {
         clipH := area.h - (layout.items.Length = 1 ? 0 : Round(24 * frame.scale))
         Gp("SetClipRect", "Ptr", g, "Float", area.x, "Float", area.y, "Float", area.w, "Float", clipH, "Int", 1)
         ; Rings first, then the soft centre veil, then the readout on top so it stays crisp.
+        pA := FrameLogOn() ? QpcMs() : 0
         for i, item in ordered
             PaintVisibleQuotaLayer(frame, g, item, layout, ordered, i, "arc")
+        ProfEnd("deckArcs", pA)
+        pW := FrameLogOn() ? QpcMs() : 0
         for item in layout.items
             PaintDeckFrostedWell(g, frame, item)
+        ProfEnd("deckWells", pW)
+        pR := FrameLogOn() ? QpcMs() : 0
         for i, item in ordered
             PaintVisibleQuotaLayer(frame, g, item, layout, ordered, i, "readout")
-        if icon
+        ProfEnd("deckReadout", pR)
+        if icon {
+            pI := FrameLogOn() ? QpcMs() : 0
             PaintFloatingQuotaIcon(frame, g, icon)
+            ProfEnd("deckIcon", pI)
+        }
     } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
+    pE := FrameLogOn() ? QpcMs() : 0
     PaintQuotaSideExtras(frame, g, layout)
+    ProfEnd("deckExtras", pE)
     ; The callout sits outside the stage clip, so it has to be painted after the clip is released.
     deck := frame.deck
     calloutKey := deck.HasOwnProp("calloutKey") ? deck.calloutKey : ""
@@ -3012,8 +3159,10 @@ PaintGlassQuotaDeck(frame, g) {
         PaintQuotaPetalCallout(frame, g, layout, layout.items[Integer(parts[1])],
             Integer(parts[2]), deck.lifts[calloutKey])
     }
+    pP := FrameLogOn() ? QpcMs() : 0
     for item in layout.items
         PaintQuotaDeckPill(frame, g, item, layout.activeIdx)
+    ProfEnd("deckPills", pP)
 }
 
 PaintVisibleQuotaLayer(frame, g, item, layout, ordered, index, mode := "full") {
@@ -3021,11 +3170,13 @@ PaintVisibleQuotaLayer(frame, g, item, layout, ordered, index, mode := "full") {
     state := 0
     Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
     try {
+        pX := FrameLogOn() ? QpcMs() : 0
         for j, face in ordered {
             if j <= index || face.appear <= 0.005
                 continue
             ExcludeDeckOccluders(g, frame, face)
         }
+        ProfEnd("deckExclude", pX)
         PaintGlassQuotaLayer(frame, g, item, layout, mode)
     } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
 }
@@ -3162,12 +3313,14 @@ PaintGlassQuotaLayer(frame, g, item, layout, mode := "full") {
     contexts := DeckGlassContext()
     if mode != "readout" {
         xf := item.xf, scale := frame.scale, r := item.r, state := matrix := 0
+        pS := FrameLogOn() ? QpcMs() : 0
         if layout.items.Length > 1
             PaintQuotaTubeShadow(g, item.cx + 2 * scale, item.cy + r * 0.56 + 5 * scale,
                 r * 1.16, 42 * scale, 0.43 * opacity)
         projectedY := r * Sqrt(xf.m12 * xf.m12 + xf.m22 * xf.m22)
         PaintQuotaTubeShadow(g, item.cx + 2 * scale, item.cy + projectedY + 5 * scale,
             r * 0.98, Min(14 * scale, layout.area.y + layout.area.h - item.cy - projectedY - 6 * scale), opacity)
+        ProfEnd("deckShadow", pS)
         Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
         try {
             Gp("CreateMatrix2", "Float", xf.m11, "Float", xf.m12, "Float", xf.m21, "Float", xf.m22,
@@ -3175,7 +3328,9 @@ PaintGlassQuotaLayer(frame, g, item, layout, mode := "full") {
             Gp("MultiplyWorldTransform", "Ptr", g, "Ptr", matrix, "Int", 0)
             contexts[g] := {scale: scale, opacity: opacity, overlap: item.overlap, behind: item.behind, xf: xf,
                 index: item.index, nowMs: frame.HasOwnProp("nowMs") ? frame.nowMs : 1800}
+            pQ := FrameLogOn() ? QpcMs() : 0
             PaintQuotaDeckArcs(frame, g, item, opacity)
+            ProfEnd("deckRing", pQ)
         } finally {
             if contexts.Has(g)
                 contexts.Delete(g)
@@ -3303,6 +3458,14 @@ QuotaIconDepth(icon, reset := false) {
         }
     }
     return cache[key] ? cache[key] : icon
+}
+
+; The depth bake of one icon costs about 20 ms. Doing it when the icons are loaded keeps that
+; cost off the first frame of the first popover that shows the icon.
+PrewarmQuotaIconDepths(icons) {
+    for _, icon in icons
+        if IsObject(icon)
+            QuotaIconDepth(icon)
 }
 
 PaintFloatingQuotaIcon(frame, g, icon) {
@@ -3515,6 +3678,78 @@ DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, opacit
     return pixels
 }
 
+; The layered surface a GDI+ graphics belongs to, recorded by PaintOverlay before the overlay
+; painters run. The surface is kept and checked, not just its DC: a new graphics can be created
+; at the address of one that was released.
+DeckSurfaceDc(g, surface := unset) {
+    static surfaces := Map()
+    if IsSet(surface) {
+        if surface
+            surfaces[g] := surface
+        else if surfaces.Has(g)
+            surfaces.Delete(g)
+        return 0
+    }
+    surface := surfaces.Get(g, 0)
+    return surface && surface.graphics = g && surface.dc ? surface.dc : 0
+}
+
+; GDI+ blends a tube-sized bitmap at about 1.5 ms a draw, and the deck asks for up to four of them
+; per frame. GDI AlphaBlend gives the same pixels for a fraction of that, but it only knows the
+; clip GDI+ is drawing under once that clip is handed over as a region. The bitmap lands on the
+; nearest whole pixel, where GDI+ would blend neighbouring pixels for a centre on a half pixel.
+; Where the ring is scaled, or there is no surface DC to blend into, the draw stays with GDI+.
+DrawTubeBitmap(g, rec, n) {
+    global DeckTubePlainDraws
+    dc := hrgn := m := 0
+    Gp("CreateMatrix", "Ptr*", &m)
+    try {
+        Gp("GetWorldTransform", "Ptr", g, "Ptr", m)
+        e := Buffer(24, 0)
+        Gp("GetMatrixElements", "Ptr", m, "Ptr", e)
+        dx := NumGet(e, 16, "Float"), dy := NumGet(e, 20, "Float")
+        plain := Abs(NumGet(e, 0, "Float") - 1) < 0.00001 && Abs(NumGet(e, 12, "Float") - 1) < 0.00001
+            && !NumGet(e, 4, "Float") && !NumGet(e, 8, "Float")
+        dc := plain && DeckTubePlainDraw ? DeckSurfaceDc(g) : 0
+        if dc {
+            ; GDI+ queues its own writes to these pixels, so they have to land before GDI reads them.
+            Gp("Flush", "Ptr", g, "Int", 1)
+            region := 0
+            pR := FrameLogOn() ? QpcMs() : 0
+            Gp("CreateRegion", "Ptr*", &region)
+            try {
+                Gp("GetClip", "Ptr", g, "Ptr", region)
+                Gp("GetRegionHRgn", "Ptr", region, "Ptr", g, "Ptr*", &hrgn)
+            } finally Gp("DeleteRegion", "Ptr", region)
+            ProfEnd("tubeClip", pR)
+            saved := DllCall("gdi32\SaveDC", "Ptr", dc)
+            ; Without the clip the blend would draw where GDI+ would have cut the tube off, so a
+            ; clip that cannot be set sends the draw back to GDI+.
+            clipped := saved && (!hrgn || DllCall("gdi32\SelectClipRgn", "Ptr", dc, "Ptr", hrgn, "Int") > 0)
+            try {
+                if clipped {
+                    pB := FrameLogOn() ? QpcMs() : 0
+                    AlphaBlitPixels(dc, rec.dc, Round(dx) - n//2, Round(dy) - n//2, n, n, 0, 0, n, n, 1.0)
+                    ProfEnd("tubeBlit", pB)
+                    DeckTubePlainDraws += 1
+                }
+            } finally {
+                ; The saved state carries the clip, and the region handle belongs to this call alone.
+                if saved
+                    DllCall("gdi32\RestoreDC", "Ptr", dc, "Int", saved)
+                if hrgn
+                    DllCall("gdi32\DeleteObject", "Ptr", hrgn)
+                if clipped
+                    DllCall("gdi32\GdiFlush")
+            }
+            if clipped
+                return
+        }
+    } finally Gp("DeleteMatrix", "Ptr", m)
+    Gp("DrawImageRectRectI", "Ptr", g, "Ptr", rec.bmp, "Int", -n//2, "Int", -n//2, "Int", n, "Int", n,
+        "Int", 0, "Int", 0, "Int", n, "Int", n, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
+}
+
 DeckTubeColorKey(color) {
     a := (color >> 24) & 255, r := (color >> 16) & 255, g := (color >> 8) & 255, b := color & 255
     return (a & 0xF0) "|" (r & 0xF0) "|" (g & 0xF0) "|" (b & 0xF0)
@@ -3540,18 +3775,21 @@ PaintDeckGlassTube(g, r, start, sweep, stroke, color, progress, context) {
         ; The buffer is drawn centred from its own size, so a cached tube stays valid for any frame
         ; that lands on the same quantised key.
         n := 2 * Ceil(r + width/2 + 4*scale + 2)
+        pT := FrameLogOn() ? QpcMs() : 0
         pixels := DeckTubePixels(render, n, r, width, scale, start, sweep, progress, color, context.opacity,
             lx, ly, context.nowMs, behind, gap, tick, strength, wall,
             context.HasOwnProp("index") ? context.index : 0)
+        ProfEnd("tubeShade", pT)
         n := Round(Sqrt(pixels.Size / 4))
         ; The pixels are copied into a bitmap that is kept per size, so a frame whose tubes all come
         ; from the cache no longer pays for a GDI+ bitmap per tube.
         rec := DeckTubeBitmaps.Get(n)
         if rec {
-            DllCall("kernel32\RtlMoveMemory", "Ptr", rec.buf, "Ptr", pixels, "Ptr", n * n * 4)
+            pC := FrameLogOn() ? QpcMs() : 0
+            DllCall("kernel32\RtlMoveMemory", "Ptr", rec.bits, "Ptr", pixels, "Ptr", n * n * 4)
             context.nativeTick := true
-            Gp("DrawImageRectRectI", "Ptr", g, "Ptr", rec.bmp, "Int", -n//2, "Int", -n//2, "Int", n, "Int", n,
-                "Int", 0, "Int", 0, "Int", n, "Int", n, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
+            DrawTubeBitmap(g, rec, n)
+            ProfEnd("tubeDraw", pC)
             return
         }
     }
@@ -5098,6 +5336,7 @@ class AIDock {
         OnExit(ObjBindMethod(this, "CleanupGraphics"), -1)
         for i, bitmap in LoadDockIcons(apps, this.S(96))
             this.allIcons[apps[i].name] := bitmap
+        PrewarmQuotaIconDepths(this.allIcons)
         this.gui := Gui("-Caption +ToolWindow +AlwaysOnTop -DPIScale +E0x80000 +E0x08000000", "AI Dock")
         this.popGui := Gui("-Caption +ToolWindow +AlwaysOnTop -DPIScale +E0x80000 +E0x08000000 +E0x20", "AI Dock Quota")
         this.islandGui := Gui("-Caption +ToolWindow +AlwaysOnTop -DPIScale +E0x80000 +E0x08000000", "AI Dock Context")
@@ -5151,6 +5390,16 @@ class AIDock {
         OnMessage(0x02E0, this.displayHandler)
         OnMessage(0x007E, this.displayHandler)
         OnMessage(0x001A, this.displayHandler)
+        this.powerHandler := ObjBindMethod(this, "OnPowerMessage")
+        OnMessage(0x0218, this.powerHandler)
+        OnMessage(0x02B1, this.powerHandler)
+        ; GUID_CONSOLE_DISPLAY_STATE
+        displayState := Buffer(16)
+        NumPut("UInt", 0x6FE69556, "UShort", 0x704A, "UShort", 0x47A0, displayState)
+        NumPut("UChar", 0x8F, "UChar", 0x24, "UChar", 0xC2, "UChar", 0x8D, "UChar", 0x93, "UChar", 0x6F,
+            "UChar", 0xDA, "UChar", 0x47, displayState, 8)
+        DllCall("user32\RegisterPowerSettingNotification", "Ptr", this.gui.Hwnd, "Ptr", displayState, "UInt", 0, "Ptr")
+        DllCall("wtsapi32\WTSRegisterSessionNotification", "Ptr", this.gui.Hwnd, "UInt", 0, "Int")
         this.SetupTray()
         Hotkey("<^<!PgUp", ObjBindMethod(this, "Navigate", -1))
         Hotkey("<^<!PgDn", ObjBindMethod(this, "Navigate", 1))
@@ -5183,6 +5432,17 @@ class AIDock {
             || this.islandSurface.painting || (this.HasOwnProp("memIslandSurface") && this.memIslandSurface.painting) || this.popCache.painting
             || (win && (win.inPaint || win.uiCache.painting || win.surface.painting))
             || (menu && (menu.inStep || menu.cache.painting || menu.surface.painting))
+    }
+
+    ; WM_POWERBROADCAST for the display state and WM_WTSSESSION_CHANGE for lock and unlock.
+    OnPowerMessage(wParam, lParam, msg, hwnd) {
+        global VSyncDisplayOn
+        if msg = 0x0218 {
+            if wParam = 0x8013 && NumGet(lParam, 0, "UInt") = 0x6FE69556 && NumGet(lParam, 4, "UShort") = 0x704A
+                VSyncDisplayOn := NumGet(lParam, 20, "UChar") != 0
+        } else
+            ; Session lock, console disconnect and remote disconnect.
+            VSyncDisplayOn := wParam != 7 && wParam != 4 && wParam != 2
     }
 
     OnDisplayMessage(wParam, lParam, msg, hwnd) {
@@ -5232,6 +5492,7 @@ class AIDock {
             this.DisposeAllIcons()
             for i, bitmap in LoadDockIcons(this.allApps, this.S(56))
                 this.allIcons[this.allApps[i].name] := bitmap
+            PrewarmQuotaIconDepths(this.allIcons)
             this.icons := []
             for app in this.apps
                 this.icons.Push(this.allIcons[app.name])
@@ -5478,6 +5739,8 @@ class AIDock {
             SetTimer(this.scanTimer, 0)
         for msg in [0x02E0, 0x007E, 0x001A]
             OnMessage(msg, this.displayHandler, 0)
+        for msg in [0x0218, 0x02B1]
+            OnMessage(msg, this.powerHandler, 0)
         if this.contextMenu
             this.contextMenu.Dispose()
         if this.settingsWin
@@ -5837,7 +6100,7 @@ class AIDock {
 
     HideMemoryIsland() {
         if this.HasOwnProp("memIslandRect") && this.memIslandRect
-            this.memIslandGui.Hide()
+            this.memIslandGui.Hide(), CancelPresent(this.memIslandGui.Hwnd)
         this.memIslandRect := 0
         this.memIslandDrawKey := this.memIslandPresentedKey := ""
         this.memIslandCacheKey := ""
@@ -5871,6 +6134,9 @@ class AIDock {
                 surface.PresentBitmap(this.%bmpName%, r, gui.Hwnd, alphaByte / 255, !!this.%prefix%Motion)
             this.%presentedName% := key
             if !this.%rectName% {
+                ; A window that is shown keeps the pixels of its last presentation, so the new
+                ; frame goes out before the window reappears.
+                FlushDeferredPresents()
                 gui.Show("NA x" r.x " y" r.y " w" r.w " h" r.h)
                 this.%rectName% := r
                 this.EnsureTopmost(true, now)
@@ -5917,7 +6183,7 @@ class AIDock {
 
     HideIsland() {
         if this.islandRect
-            this.islandGui.Hide()
+            this.islandGui.Hide(), CancelPresent(this.islandGui.Hwnd)
         this.islandRect := this.islandDisplay := 0
         this.islandDrawKey := ""
         this.islandCacheKey := ""
@@ -5958,7 +6224,7 @@ class AIDock {
         if this.islandT <= 0.01 || !this.islandDisplay {
             ; Keep a pending opening snapshot through its first frame.
             if this.islandRect
-                this.islandGui.Hide()
+                this.islandGui.Hide(), CancelPresent(this.islandGui.Hwnd)
             this.islandRect := 0
             this.islandDrawKey := ""
             if !target
@@ -6009,7 +6275,7 @@ class AIDock {
         this.ReleasePopCache()
         BackdropInvalidate(this.BackdropStore("pop"))
         if this.popVisible
-            this.popGui.Hide()
+            this.popGui.Hide(), CancelPresent(this.popGui.Hwnd)
         this.popVisible := false
         this.popKey := "", this.popShapeKey := ""
         this.popT := 0
@@ -6470,11 +6736,14 @@ class AIDock {
                 if hasQuota && effectiveHover != -3
                     this.MaybeRefreshQuotaOnDemand(now)
                 if this.popVisible {
-                    this.popGui.Hide()
+                    this.popGui.Hide(), CancelPresent(this.popGui.Hwnd)
                     this.popVisible := false
                     this.popCacheKey := ""
                     BackdropInvalidate(this.BackdropStore("pop"))
-                    DllCall("dwmapi\DwmFlush")
+                    ; The flush only waits for the hidden panel to leave the screen; it is skipped
+                    ; once waiting on the compositor has proved unsafe.
+                    if VSyncAlign
+                        DllCall("dwmapi\DwmFlush")
                 }
                 this.popDisplay := this.BuildPopoverSnapshot(effectiveHover)
                 this.popDisplay.snapshotKey := this.PopoverSnapshotKey(effectiveHover)
@@ -6600,6 +6869,7 @@ class AIDock {
             ProfEnd("popPresent", p0)
         }
         if !this.popVisible {
+            FlushDeferredPresents()
             this.popGui.Show("NA x" animRect.x " y" animRect.y " w" animRect.w " h" animRect.h)
             this.popVisible := true
             this.EnsureTopmost(true, now)
@@ -6710,6 +6980,7 @@ class AIDock {
     }
 
     RunFrame() {
+        global VSyncHold, VSyncHoldAt, PresentsFailed
         frameT0 := QpcMs()
         slowMs := 0.0, slowName := ""
         Critical()
@@ -6893,6 +7164,14 @@ class AIDock {
             }
         }
         this.frameLocked := true
+        if PresentsFailed {
+            ; The painters skipped a frame that was recorded as shown although its present failed.
+            PresentsFailed := false
+            this.popKey := "", this.popShapeKey := "", this.lastFrame := ""
+            this.islandPresentedKey := "", this.islandDrawKey := ""
+            this.memIslandPresentedKey := "", this.memIslandDrawKey := ""
+        }
+        VSyncHold := true, VSyncHoldAt := QpcMs()
         try {
             p0 := FrameLogOn() ? QpcMs() : 0
             islandHover := this.UpdateIsland(now, mx, my, settingsAnim)
@@ -6918,22 +7197,37 @@ class AIDock {
             p0 := FrameLogOn() ? QpcMs() : 0
             this.RenderFrame(hover, now, mx, my, settingsAnim)
             ProfEnd("dockPaint", p0)
-        } finally {
-            this.frameLocked := false
-            this.FlushDeferredDisposes()
-        }
-        framePaint := QpcMs() - frameT0 - frameState
-        moving := this.dragging || this.expandMotion || this.highlightMotion || this.snapMotion
+            framePaint := QpcMs() - frameT0 - frameState
+            moving := this.dragging || this.expandMotion || this.highlightMotion || this.snapMotion
             || (!this.dockState.expanded && this.expandT > 0)
             || this.popMotion || (this.HasOwnProp("deckActive") && this.deckActive) || this.islandMotion || this.memIslandMotion || this.pillMotion || indActive
             || (this.popVisible && this.popDisplay && this.popDisplay.HasOwnProp("routeUi") && this.popDisplay.routeUi)
             || (this.contextMenu && this.contextMenu.IsAnimating())
             || settingsAnim
-        fast := yieldActive || moving || this.magSpringStepped || (inside && pointerMoved) || settingsFx
+            fast := yieldActive || moving || this.magSpringStepped || (inside && pointerMoved) || settingsFx
             || (!this.dockState.expanded && (this.breath.energy > 0.06 || this.breath.nudgeActive))
-        this.requestedFast := fast
-        if fast
-            this.WaitFrameSlot()
+            this.requestedFast := fast
+            if fast {
+                if !this.WaitRefreshSlot()
+                    this.WaitFrameSlot()
+            }
+            presented := FlushDeferredPresents()
+            if presented >= 0 {
+                framePaint += presented
+                this.vsyncPresentMs := presented
+                if fast
+                    this.ObserveRefresh()
+            }
+        } finally {
+            ; The queued presents still read the surfaces, so they go out before the frame stops
+            ; protecting them and releases the objects whose disposal it deferred. The frame must
+            ; be released even when the last presents fail.
+            try FlushDeferredPresents()
+            finally {
+                this.frameLocked := false
+                this.FlushDeferredDisposes()
+            }
+        }
         this.LogFrame(frameState, framePaint, QpcMs() - frameT0,
             (moving ? "M" : "") (this.popVisible ? "P" : "") (this.HasOwnProp("mag") && this.mag.active ? "G" : "")
             (this.islandRect ? "I" : "") (this.memIslandRect ? "m" : ""),
@@ -6958,6 +7252,49 @@ class AIDock {
             }
         } finally Critical("Off")
         Sleep(-1)
+    }
+
+    ; Waits for the moment shortly before the refresh that will show the next frame, and returns
+    ; false when the refresh is not being observed, in which case the clock paces the frame.
+    WaitRefreshSlot() {
+        global VSyncAlign, VSyncDisplayOn
+        if !VSyncAlign || !VSyncDisplayOn || !this.HasOwnProp("vsyncAt") || !this.vsyncAt
+            return false
+        now := QpcMs()
+        target := this.vsyncAt + FRAME_TARGET_MS - VSYNC_LEAD_MS
+            - (this.HasOwnProp("vsyncPresentMs") ? this.vsyncPresentMs : 0.0)
+        if target < now
+            return false
+        this.SetHiResTimer(true)
+        Loop {
+            remaining := target - QpcMs()
+            if remaining <= 1.5
+                break
+            DllCall("Sleep", "UInt", Min(5, Max(1, Floor(remaining) - 1)))
+            Sleep(-1)
+        }
+        ; The clock cadence continues from here should the refresh stop being observed.
+        this.nextFrameAt := QpcMs()
+        return true
+    }
+
+    ; Waits for the refresh that follows the presents just made. The window update is what
+    ; makes the compositor present, so this is only called right after a frame was presented.
+    ; A refresh that does not arrive means the display is asleep or the session is locked; the
+    ; clock paces the frames for the rest of the session.
+    ObserveRefresh() {
+        global VSyncAlign, VSyncDisplayOn
+        if !VSyncAlign || !VSyncDisplayOn
+            return
+        t0 := QpcMs()
+        hr := DllCall("dwmapi\DwmFlush", "UInt")
+        waited := QpcMs() - t0
+        FrameProfileAdd("vsyncWait", waited)
+        if waited > VSYNC_BLOCK_MS || hr {
+            VSyncAlign := false
+            return
+        }
+        this.vsyncAt := QpcMs()
     }
 
     WaitFrameSlot() {

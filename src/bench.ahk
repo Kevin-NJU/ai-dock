@@ -118,6 +118,71 @@ BenchQuotaDeckOverlay(scale) {
         . Format("{:.2f}", total / 120) " max=" Format("{:.2f}", peak) "`n"
 }
 
+; Renders the quota popover at several points of its unfold over a fixture backdrop, so the shell
+; and the content can be compared without a screen recording.
+BenchUnfoldShots(outDir) {
+    StartDockGdi()
+    png := Buffer(16)
+    if DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", png)
+        throw Error("Invalid PNG encoder")
+    DirCreate(outDir)
+    Row(label, pct, value, reset, timePct, source, group, window := "single") => {label: label, pct: pct,
+        value: value, reset: reset, timePct: timePct, source: source, group: group, window: window}
+    app := {name: "Antigravity", badge: "AG", icon: A_ScriptDir "\assets\icons\antigravity.png", lines: [
+        Row("Gemini 5h", 82, "82%", "Resets 14:35", 67, "antigravity", "gemini", "5h"),
+        Row("Gemini Weekly", 47, "47%", "Resets 12/21 13:38", 62, "antigravity", "gemini", "weekly"),
+        Row("Claude/GPT 5h", 71, "71%", "Resets 13:20", 68, "antigravity", "claude-gpt", "5h"),
+        Row("Claude/GPT Weekly", 94, "94%", "Resets 12/22 09:30", 74, "antigravity", "claude-gpt", "weekly")]}
+    apps := [app]
+    icons := LoadDockIcons(apps, 112)
+    scale := 2.0, depth := 1
+    try {
+        s := LoadSettings(A_ScriptDir "\data\settings.ini", "top")
+        depth := s.HasOwnProp("surfaceDepth") ? s.surfaceDepth : 0
+        q := {ok: true, stale: false, header: app.name " · Google AI", updatedAt: "03:07", lines: app.lines}
+        layers := OrderQuotaLayers(app.name, QuotaLayerDefinitions(app.name, q), {orders: Map(), maxSeq: 0}, A_Now)
+        rect := {x: 0, y: 0, w: Round(QuotaDeckWidth(layers.Length) * scale),
+            h: Round((38 + 28 + QuotaDeckHeight(layers.Length)) * scale)}
+        backdrop := NewBackdrop(), scene := LayeredSurface(), cache := LayeredSurface(), surface := LayeredSurface()
+        hidden := Gui("-Caption +ToolWindow +E0x80000 +E0x08000000")
+        ; The frame starts above the card, towards the dock, so the shot keeps room for it.
+        top := Round(14 * scale) + 8
+        try {
+            scene.RenderToSelf(rect.w, rect.h, GlassTextFixture.Bind(false))
+            if !BackdropCapture(backdrop, rect, scene.dc)
+                throw Error("Missing fixture backdrop")
+            frame := {rect: rect, full: rect, scale: scale, backdrop: backdrop, quota: q, icon: icons[1],
+                badge: app.badge, name: app.name, activeStatus: "active", surfaceDepth: depth,
+                showPaceTicks: true, route: "openai", routeUi: false, extraBottom: 0}
+            cache.RenderToSelf(rect.w, rect.h, PaintQuotaPopoverStatic.Bind(frame))
+            for step in [[0.2, 0], [0.5, 0], [0.8, 0], [0.95, 70]] {
+                t := step[1]
+                cur := ComputePopoverAnimatedRect("top", rect, scale, t)
+                deck := {layers: layers, values: [0.0, 0.0], reveal: 0.0, elapsedMs: step[2],
+                    pointerX: -1, pointerY: -1, hover: 0, petal: 0, contentA: UnfoldContentAlpha(t)}
+                deckFrame := {rect: rect, full: rect, scale: scale, deck: deck, quota: q, icon: icons[1],
+                    badge: app.badge, showPaceTicks: true, surfaceDepth: depth, route: "openai", routeUi: false,
+                    nowMs: 500, extraBottom: 0, tangmao: 0, routeMix: 0.0, routeBtn: 0}
+                surface.PresentUnfolding(cache, cur, rect, scale, t, 13, 0xFA17191F, 0xFC101217, 0x36FFFFFF,
+                    1.5, hidden.Hwnd, Min(1, t * 1.4), depth, PaintGlassPopoverOverlay.Bind(deckFrame))
+                shot := RenderToCachedBitmap(rect.w, rect.h + top, PaintUnfoldShot.Bind(scene, surface, cur, rect, top))
+                try Gp("SaveImageToFile", "Ptr", shot, "WStr", outDir "\unfold-" Format("{:.2f}", t) ".png", "Ptr", png, "Ptr", 0)
+                finally DisposeCachedBitmap(&shot)
+            }
+            FileAppend("UNFOLD_SHOTS " outDir "`n", "*")
+        } finally {
+            hidden.Destroy()
+            cache.Dispose(), surface.Dispose(), scene.Dispose()
+            FreeBackdrop(backdrop)
+        }
+    } finally DisposeDockIcons(icons)
+}
+
+PaintUnfoldShot(scene, surface, cur, rect, top, g) {
+    Gp("DrawImageRectI", "Ptr", g, "Ptr", scene.image, "Int", 0, "Int", top, "Int", rect.w, "Int", rect.h)
+    Gp("DrawImageRectI", "Ptr", g, "Ptr", surface.image, "Int", cur.x, "Int", cur.y + top, "Int", cur.w, "Int", cur.h)
+}
+
 BenchTemp() {
     StartDockGdi()
     bmp := g := 0
@@ -185,7 +250,7 @@ BenchTemp() {
 ; off-screen. The dock writes its own frame log to `outFile`; the step timeline (and the
 ; cost of each settings click) goes to `outFile` + ".steps".
 BenchInteraction(outFile) {
-    global bench
+    global bench, VSyncAlign
     if FileExist(outFile)
         FileDelete(outFile)
     stepsPath := outFile ".steps"
@@ -195,6 +260,9 @@ BenchInteraction(outFile) {
     AIDock.Prototype.DefineProp("ApplySettings", {Call: BenchApplyOffscreen.Bind(orig)})
     try {
         EnvSet("AIDOCK_FRAME_LOG", outFile)
+        ; The windows sit off-screen, so the compositor never presents for them and the display
+        ; refresh cannot be observed here; the clock paces the frames.
+        VSyncAlign := false
         dock := AIDock(LoadApps(A_ScriptDir "\data\apps.ini"))
     } finally {
         AIDock.Prototype.DefineProp("ApplySettings", {Call: orig})
