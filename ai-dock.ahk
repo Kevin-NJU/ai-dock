@@ -2951,7 +2951,7 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
     routeUi := frame.HasOwnProp("routeUi") && frame.routeUi
     labelH := S(16), valueH := S(22), resetH := S(15)
     toggleH := routeUi ? S(20) + S(5) : 0
-    updatedH := S(14)
+    updatedH := routeUi ? S(14) : 0
     boxH := labelH + valueH + resetH + toggleH + updatedH
     gap := S(4)
     labelSize := S(11), valueSize := S(15), resetSize := S(10)
@@ -4228,13 +4228,17 @@ NewBackdropDib(w, h, bpp := 24) {
 FreeBackdropDib(dib) {
     if !IsObject(dib)
         return
-    ; The DC is released even when the bitmap fails to delete, and each handle is cleared
-    ; before its call so a second pass never touches a handle that is already gone.
-    failure := 0
+    ; Each handle is cleared before its call so a second pass never touches a handle that is
+    ; already gone, and every handle is released even when an earlier release fails.
+    failure := 0, held := 0
     if dib.oldBitmap {
         previous := dib.oldBitmap, dib.oldBitmap := 0
-        if DllCall("gdi32\SelectObject", "Ptr", dib.dc, "Ptr", previous, "Ptr") = -1
+        selected := DllCall("gdi32\SelectObject", "Ptr", dib.dc, "Ptr", previous, "Ptr")
+        if selected = -1 || !selected {
+            ; The bitmap is still selected, so it can only be deleted once the DC is gone.
+            held := dib.dib, dib.dib := 0
             failure := OSError()
+        }
     }
     if dib.dib {
         handle := dib.dib, dib.dib := 0
@@ -4246,6 +4250,8 @@ FreeBackdropDib(dib) {
         if !DllCall("gdi32\DeleteDC", "Ptr", handle) && !IsObject(failure)
             failure := OSError()
     }
+    if held && !DllCall("gdi32\DeleteObject", "Ptr", held) && !IsObject(failure)
+        failure := OSError()
     if IsObject(failure)
         throw failure
 }
@@ -4319,8 +4325,9 @@ BackdropCapture(store, rect, sourceDC := 0) {
         store.captured := false
         return false
     }
-    t0 := QpcMs(), t1 := t0, t2 := t0, released := true
+    t0 := t1 := t2 := 0, released := true, failure := 0
     try {
+        t0 := QpcMs(), t1 := t0, t2 := t0
         if !DllCall("gdi32\BitBlt", "Ptr", store.sharp.dc, "Int", 0, "Int", 0, "Int", w, "Int", h,
             "Ptr", screen, "Int", Round(rect.x), "Int", Round(rect.y), "UInt", BackdropRop()) {
             store.captured := false
@@ -4352,11 +4359,17 @@ BackdropCapture(store, rect, sourceDC := 0) {
     } catch as err {
         ; A blur or bitmap step that throws leaves the surfaces half written.
         store.captured := false
-        throw err
+        failure := err
     } finally {
-        if !sourceDC
-            released := DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
+        if !sourceDC {
+            try released := DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
+            catch {
+                released := false
+            }
+        }
     }
+    if IsObject(failure)
+        throw failure
     if !released {
         store.captured := false
         return false
@@ -6743,8 +6756,10 @@ class AIDock {
                 calloutFrame := {rect: r, full: r, scale: disp.scale, quota: disp.quota, deck: disp.deck,
                     routeUi: disp.HasOwnProp("routeUi") ? disp.routeUi : false}
                 layout := ComputeQuotaDeckLayout(calloutFrame)
-                box := QuotaCalloutBox(0, calloutFrame, layout, layout.items[calloutLayer], calloutPetal)
-                if IsObject(box) {
+                calloutItem := layout.items[calloutLayer]
+                box := QuotaCalloutBox(0, calloutFrame, layout, calloutItem, calloutPetal)
+                lift := disp.deck.lifts.Has(this.calloutKey) ? disp.deck.lifts[this.calloutKey] : 0
+                if IsObject(box) && QuotaCalloutAlpha(calloutFrame, layout, calloutItem, lift) > 0.01 {
                     inside := x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
                     pad := Round(8 * disp.scale)
                     near := x >= box.x - pad && x <= box.x + box.w + pad && y >= box.y - pad && y <= box.y + box.h + pad

@@ -674,6 +674,39 @@ TestRoutePanel(checks) {
     Check(checks, RouteButtonHitTest(uiFrame, uiButtons[1].x + 5, uiButtons[1].y + 5,
         uiProbe.RouteUiLayout(uiProbe.RouteUiFrame(uiDisp))) = 1, "Route switch hit-tests once the callout is readable")
 
+    ; Every standard card keeps a callout for each petal of its front layer, at rest and extracted.
+    cardOk := true, cardMiss := ""
+    for cardCount in [1, 2, 3] {
+        cardLayers := []
+        Loop cardCount
+            cardLayers.Push({kind: "pair", label: "Layer" A_Index, order: A_Index, rows: q.lines})
+        for cardRoute in (cardCount = 1 ? [false, true] : [false]) {
+            for cardScale in [1, 1.5] {
+                cardRect := {x: 0, y: 0, w: Round(QuotaDeckWidth(cardCount, cardRoute) * cardScale),
+                    h: Round((QuotaDeckHeight(cardCount) + 2 * QuotaDeckPadPx()) * cardScale)}
+                for cardExtract in [0.0, 1.0] {
+                    cardValues := []
+                    Loop cardCount
+                        cardValues.Push(A_Index = 1 ? cardExtract : 0.0)
+                    cardDeck := {layers: cardLayers, values: cardValues, reveal: 1.0, hover: 1, petal: 1,
+                        petalT: 1.0, lifts: Map("1|1", 1.0, "1|2", 1.0), calloutKey: "1|1"}
+                    cardFrame := {rect: cardRect, full: cardRect, scale: cardScale, quota: q, deck: cardDeck,
+                        route: "openai", routeUi: cardRoute}
+                    cardLayout := ComputeQuotaDeckLayout(cardFrame)
+                    for cardPetal in [1, 2] {
+                        cardBox := QuotaCalloutBox(0, cardFrame, cardLayout, cardLayout.items[1], cardPetal)
+                        cardTag := cardCount "L" (cardRoute ? "R" : "") "@" cardScale "x" (cardExtract ? "+" : "-") "p" cardPetal " "
+                        if !IsObject(cardBox)
+                            cardOk := false, cardMiss .= cardTag
+                        else if cardRoute && !cardBox.toggleH
+                            cardOk := false, cardMiss .= cardTag "(no switch) "
+                    }
+                }
+            }
+        }
+    }
+    Check(checks, cardOk, "Every standard card keeps a callout for each front petal " cardMiss)
+
     DiffCount(a, b, x0, y0, x1, y1, stepX, stepY) {
         count := 0
         x := x0
@@ -2502,7 +2535,7 @@ RunGlassRenderingChecks() {
         rad := deg * 0.0174532925199433
         return TestPixelArgb(bmp, Round(item.cx + rr * Cos(rad)), Round(item.cy + rr * Sin(rad)))
     }
-    bmp := ticks := 0
+    bmp := closed := 0
     try {
         bmp := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
         ; The meniscus is a one-pixel antialiased line on a circle around the liquid tip, so scan
@@ -2519,11 +2552,11 @@ RunGlassRenderingChecks() {
             && ((meniscus >> 16) & 255) > ((filled >> 16) & 255),
             "R6 quota fill, empty channel and bright meniscus")
         row.pct := 100
-        ticks := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
-        Check(checks, (Pixel(ticks, 25) >> 24) > (empty >> 24), "R6 full quota closes the liquid loop")
+        closed := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
+        Check(checks, (Pixel(closed, 25) >> 24) > (empty >> 24), "R6 full quota closes the liquid loop")
     } finally {
         DisposeCachedBitmap(&bmp)
-        DisposeCachedBitmap(&ticks)
+        DisposeCachedBitmap(&closed)
     }
     paired := {kind: "pair", label: "Pair", order: 1, rows: [row, row]}
     frame.deck.layers := [paired]
