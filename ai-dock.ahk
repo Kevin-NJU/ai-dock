@@ -4234,8 +4234,7 @@ NewBackdropDib(w, h, bpp := 24) {
     }
     oldBitmap := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", dib, "Ptr")
     if oldBitmap = -1 || !oldBitmap {
-        DllCall("gdi32\DeleteDC", "Ptr", hdc, "Ptr")
-        DllCall("gdi32\DeleteObject", "Ptr", dib, "Ptr")
+        try FreeBackdropDib({dc: hdc, dib: dib, bits: bits, w: w, h: h, oldBitmap: oldBitmap, stride: 0})
         throw OSError()
     }
     return {dc: hdc, dib: dib, bits: bits, w: w, h: h, oldBitmap: oldBitmap,
@@ -4261,12 +4260,13 @@ FreeBackdropDib(dib) {
         }
     }
     held := 0
-    if dib.oldBitmap {
+    if dib.oldBitmap && dib.dc {
         previous := dib.oldBitmap, dib.oldBitmap := 0
         selected := Call("gdi32\SelectObject", "Ptr", dib.dc, "Ptr", previous, "Ptr")
         if selected = -1 || !selected {
-            ; The bitmap is still selected, so it can only go once the DC is gone.
-            Fail(OSError()), held := dib.dib, dib.dib := 0
+            ; The bitmap is still selected, so it can only go once the DC is gone. It stays on the
+            ; record, so a pass that also fails to delete the DC tries the reselect again.
+            dib.oldBitmap := previous, Fail(OSError()), held := dib.dib, dib.dib := 0
         }
     }
     if dib.dib {
@@ -4302,6 +4302,7 @@ FreeBackdrop(store) {
             return
         try action.Call(handle)
         catch as err {
+            store.%name% := handle
             if !IsObject(failure)
                 failure := err
         }
@@ -4313,6 +4314,7 @@ FreeBackdrop(store) {
     for image in pending {
         try Gp("DisposeImage", "Ptr", image)
         catch as err {
+            store.undisposed.Push(image)
             if !IsObject(failure)
                 failure := err
         }
@@ -4321,6 +4323,7 @@ FreeBackdrop(store) {
     if IsObject(mask) {
         try mask.Dispose()
         catch as err {
+            store.mask := mask
             if !IsObject(failure)
                 failure := err
         }
@@ -6824,7 +6827,15 @@ class AIDock {
                 if IsObject(box) && QuotaCalloutAlpha(calloutFrame, layout, calloutItem, lift) > 0.01 {
                     inside := x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
                     pad := Round(8 * disp.scale)
-                    near := x >= box.x - pad && x <= box.x + box.w + pad && y >= box.y - pad && y <= box.y + box.h + pad
+                    ; The padding bridges the gap to the petal but stops short of the battery.
+                    extras := QuotaDeckExtrasRect(calloutFrame, layout), clear := true
+                    if IsObject(extras) {
+                        margin := Round(4 * disp.scale)
+                        clear := !(x >= extras.x - margin && x <= extras.x + extras.w + margin
+                            && y >= extras.y - margin && y <= extras.y + extras.h + margin)
+                    }
+                    near := clear && x >= box.x - pad && x <= box.x + box.w + pad
+                        && y >= box.y - pad && y <= box.y + box.h + pad
                     if inside || (near && this.deckHoverLayer = calloutLayer && this.deckPetal = calloutPetal) {
                         rawTarget := calloutLayer, hit.petal := calloutPetal
                         ; Only a pointer that is really on the callout picks a dropped petal up again.
