@@ -4,7 +4,7 @@ Memory Hub在本机汇总Antigravity、Codex和Qoder的会话、项目进展与�
 
 ## 启动
 
-需要Node.js 22.5+及内置的`node:sqlite`。双击本目录的`open-memory-hub.vbs`打开侧边栏，或在AI Dock根目录运行以下命令，再访问<http://127.0.0.1:47891>。
+需要Node.js 24.2+及内置的`node:sqlite`（与根目录要求一致）。双击本目录的`open-memory-hub.vbs`打开侧边栏，或在AI Dock根目录运行以下命令，再访问<http://127.0.0.1:47891>。
 
 ```powershell
 node memory-hub\server.mjs
@@ -22,9 +22,9 @@ node memory-hub\server.mjs
 
 以下路径均相对于本目录。
 
-- `..\apps.ini`提供桌面应用启动命令。
-- `..\quota-cache.ini`提供额度数据，可用`AMH_QUOTA_FILE`指定路径。
-- `..\memory-cache.ini`保存供副岛显示的记忆和派发状态，可用`AMH_CACHE_FILE`指定路径。
+- `..\data\apps.ini`提供桌面应用启动命令。
+- `..\data\quota-cache.ini`提供额度数据，可用`AMH_QUOTA_FILE`指定路径。
+- `..\data\memory-cache.ini`保存供副岛显示的记忆和派发状态，可用`AMH_CACHE_FILE`指定路径。
 
 ## 自测
 

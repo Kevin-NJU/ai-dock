@@ -73,7 +73,9 @@ AutoHotkey64.exe .\ai-dock.ahk --selftest
 npm test
 ```
 
-`npm test`依次运行Memory Hub、`agent-bridge`、Codex路由和两个采集器的自测。`--selftest`不依赖本机`data\apps.ini`，缺少时自动读取`config\apps.example.ini`。
+`npm test`依次运行Memory Hub、`agent-bridge`、Codex路由和两个采集器的自测。`--selftest`优先读取本机`data\apps.ini`，缺少时回退到`config\apps.example.ini`；套件按示例的7个应用及其顺序断言，本机增删或重排应用会让它失败，此时把`data\apps.ini`临时改名再跑。
+
+无头基准：`--selftest --bench`输出临时探针，`--bench-dock <报告文件>`写入帧耗时报告后退出，两者都不碰桌面。`native\quota-glass.dll`由`native\build.cmd`从`quota-glass.cpp`重建，需要Visual Studio 2022 BuildTools。
 
 ## 隐私
 
