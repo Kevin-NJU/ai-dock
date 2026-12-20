@@ -5619,6 +5619,40 @@ class AIDock {
 
     IsMainDockReadyForIslands() => !this.HasOwnProp("expandT") || this.expandT >= 0.62
 
+    ; Both islands share this tail; only the property names and the painter differ. One copy means a
+    ; fix here cannot land in one island and miss the other.
+    PresentIslandFrame(prefix, key, frame, full, r, painter, t, now) {
+        surface := this.%prefix%Surface, gui := this.%prefix%Gui
+        bmpName := prefix "CacheBmp", keyName := prefix "CacheKey"
+        drawName := prefix "DrawKey", presentedName := prefix "PresentedKey", rectName := prefix "Rect"
+        rebuilt := key != this.%keyName% || !this.%bmpName%
+        if rebuilt {
+            bmp := this.%bmpName%
+            this.%bmpName% := 0
+            DisposeCachedBitmap(&bmp)
+            this.%bmpName% := RenderToCachedBitmap(full.w, full.h, painter.Bind(frame))
+            this.%keyName% := key
+        }
+        alphaByte := Round(255 * Min(1, t))
+        drawKey := key "|" r.x "|" r.y "|" r.w "|" r.h "|" alphaByte
+        repaint := !surface.lastBmp
+        if rebuilt || repaint || drawKey != this.%drawName% {
+            ; A rebuild must reach the screen even when the key is unchanged: SetAlpha only re-presents
+            ; the pixels the surface already holds, which after a backdrop retry are the old ones.
+            if rebuilt || !surface.lastBmp || key != this.%presentedName%
+                || !surface.SetAlpha(r, gui.Hwnd, alphaByte / 255)
+                surface.PresentBitmap(this.%bmpName%, r, gui.Hwnd, alphaByte / 255, !!this.%prefix%Motion)
+            this.%presentedName% := key
+            if !this.%rectName% {
+                gui.Show("NA x" r.x " y" r.y " w" r.w " h" r.h)
+                this.%rectName% := r
+                this.EnsureTopmost(true, now)
+            }
+            this.%drawName% := drawKey
+        }
+        this.%rectName% := r
+    }
+
     UpdateMemoryIsland(now, mx, my, settingsAnim := false) {
         target := this.dockState.expanded && !this.dragging && this.IsMainDockReadyForIslands() ? 1 : 0
         if (this.memIslandMotion && this.memIslandMotion.to != target) || (!this.memIslandMotion && this.memIslandT != target)
@@ -5650,32 +5684,7 @@ class AIDock {
         frame := {rect: full, scale: this.scale, hover: hover, surfaceDepth: depth, icon: this.memIcon,
             memory: this.memoryCache, backdrop: memBackdrop}
         key := this.memCacheMtime "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
-        rebuilt := key != this.memIslandCacheKey || !this.memIslandCacheBmp
-        if rebuilt {
-            bmp := this.memIslandCacheBmp
-            this.memIslandCacheBmp := 0
-            DisposeCachedBitmap(&bmp)
-            this.memIslandCacheBmp := RenderToCachedBitmap(full.w, full.h, PaintMemoryIsland.Bind(frame))
-            this.memIslandCacheKey := key
-        }
-        alphaByte := Round(255 * Min(1, this.memIslandT))
-        drawKey := key "|" r.x "|" r.y "|" r.w "|" r.h "|" alphaByte
-        repaint := !this.memIslandSurface.lastBmp
-        if rebuilt || repaint || drawKey != this.memIslandDrawKey {
-            ; A rebuild must reach the screen even when the key is unchanged: SetAlpha only re-presents
-            ; the pixels the surface already holds, which after a backdrop retry are the old ones.
-            if rebuilt || !this.memIslandSurface.lastBmp || key != this.memIslandPresentedKey
-                || !this.memIslandSurface.SetAlpha(r, this.memIslandGui.Hwnd, alphaByte / 255)
-                this.memIslandSurface.PresentBitmap(this.memIslandCacheBmp, r, this.memIslandGui.Hwnd, alphaByte / 255, !!this.memIslandMotion)
-            this.memIslandPresentedKey := key
-            if !this.memIslandRect {
-                this.memIslandGui.Show("NA x" r.x " y" r.y " w" r.w " h" r.h)
-                this.memIslandRect := r
-                this.EnsureTopmost(true, now)
-            }
-            this.memIslandDrawKey := drawKey
-        }
-        this.memIslandRect := r
+        this.PresentIslandFrame("memIsland", key, frame, full, r, PaintMemoryIsland, this.memIslandT, now)
         return hover
     }
 
@@ -5743,30 +5752,7 @@ class AIDock {
             this.islandCacheKey := ""
         frame.backdrop := islandBackdrop
         key := frame.key "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
-        rebuilt := key != this.islandCacheKey || !this.islandCacheBmp
-        if rebuilt {
-            bmp := this.islandCacheBmp
-            this.islandCacheBmp := 0
-            DisposeCachedBitmap(&bmp)
-            this.islandCacheBmp := RenderToCachedBitmap(full.w, full.h, PaintContextIsland.Bind(frame))
-            this.islandCacheKey := key
-        }
-        alphaByte := Round(255 * Min(1, this.islandT))
-        drawKey := key "|" r.x "|" r.y "|" r.w "|" r.h "|" alphaByte
-        repaint := !this.islandSurface.lastBmp
-        if rebuilt || repaint || drawKey != this.islandDrawKey {
-            if rebuilt || !this.islandSurface.lastBmp || key != this.islandPresentedKey
-                || !this.islandSurface.SetAlpha(r, this.islandGui.Hwnd, alphaByte / 255)
-                this.islandSurface.PresentBitmap(this.islandCacheBmp, r, this.islandGui.Hwnd, alphaByte / 255, !!this.islandMotion)
-            this.islandPresentedKey := key
-            if !this.islandRect {
-                this.islandGui.Show("NA x" r.x " y" r.y " w" r.w " h" r.h)
-                this.islandRect := r
-                this.EnsureTopmost(true, now)
-            }
-            this.islandDrawKey := drawKey
-        }
-        this.islandRect := r
+        this.PresentIslandFrame("island", key, frame, full, r, PaintContextIsland, this.islandT, now)
         return hover
     }
 
