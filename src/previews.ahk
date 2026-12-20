@@ -1,0 +1,374 @@
+; Headless preview renderers: no desktop, no dock, one PNG per state.
+RenderMemoryPreviews(outDir) {
+    DirCreate(outDir)
+    StartDockGdi()
+    png := Buffer(16)
+    if DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", png)
+        throw Error("Invalid PNG encoder")
+    synced := EmptyMemoryCache()
+    synced.ok := true, synced.updatedAt := "20:30", synced.pending := 2, synced.handoffs := 17, synced.projects := 3
+    synced.latestTitle := "Coach monitoring integrated", synced.latestAuthor := "Antigravity"
+    synced.latestNext := "Review the next learning stage"
+    synced.coach := EmptyCoachCache()
+    synced.coach.ok := true, synced.coach.status := "ok", synced.coach.version := "1.0.0"
+    synced.coach.stage := 3, synced.coach.stageTotal := 4, synced.coach.chars := 3180, synced.coach.maxChars := 4500
+    synced.coach.exemplars := 8, synced.coach.sessionsStudied := 8, synced.coach.newSessions := 2
+    synced.coach.synced := 4, synced.coach.totalAgents := 4, synced.coach.l0Rate := 100, synced.coach.l0Runs := 12
+    synced.coach.agentsLine := "AGY:ok | CDX:ok | QDR:ok | CLD:ok"
+    synced.coach.note := "8 exemplars | 8 sessions studied"
+    attention := synced.Clone(), attention.coach := synced.coach.Clone()
+    attention.coach.status := "attention", attention.coach.chars := 3890, attention.coach.staging := 1
+    attention.coach.l0Rate := 92, attention.coach.note := "1 draft pending review"
+    attention.latestJobTitle := "Review learning draft", attention.latestJobTarget := "Qoder CN"
+    attention.latestJobStatus := "pending"
+    icon := 0
+    iconPath := A_ScriptDir "\assets\icons\memory-hub.png"
+    if FileExist(iconPath)
+        DllCall("gdiplus\GdipLoadImageFromFile", "WStr", iconPath, "Ptr*", &icon)
+    SavePreview(name, rect, painter) {
+        bmp := RenderToCachedBitmap(rect.w, rect.h, painter)
+        try {
+            path := outDir "\" name ".png"
+            if FileExist(path)
+                try FileDelete(path)
+            Gp("SaveImageToFile", "Ptr", bmp, "WStr", path, "Ptr", png, "Ptr", 0)
+            FileAppend("MEMORY_PREVIEW " name "`n", "*")
+        } finally DisposeCachedBitmap(&bmp)
+    }
+    try {
+        islandRect := {x: 0, y: 0, w: 96, h: 84}
+        islandFrame := {rect: islandRect, scale: 1, hover: true, surfaceDepth: 1, icon: icon, memory: synced}
+        SavePreview("01-memory-island-ok", islandRect, PaintMemoryIsland.Bind(islandFrame))
+        popRect := {x: 0, y: 0, w: 316, h: 290}
+        popFrame := {rect: popRect, full: popRect, scale: 1, quota: 0, memoryDetail: synced, surfaceDepth: 1}
+        SavePreview("02-memory-popover-ok", popRect, PaintQuotaPopover.Bind(popFrame))
+        attentionRect := {x: 0, y: 0, w: 316, h: 312}
+        attentionFrame := {rect: attentionRect, full: attentionRect, scale: 1, quota: 0, memoryDetail: attention, surfaceDepth: 1}
+        SavePreview("03-memory-popover-attention", attentionRect, PaintQuotaPopover.Bind(attentionFrame))
+    } finally DisposeCachedBitmap(&icon)
+}
+
+RenderDockPreviews(outDir) {
+    DirCreate(outDir)
+    StartDockGdi()
+    png := Buffer(16)
+    if DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", png)
+        throw Error("Invalid PNG encoder")
+    s := LoadSettings(A_ScriptDir "\data\settings.ini", "top")
+    apps := LoadApps(A_ScriptDir "\data\apps.ini")
+    metrics := QueryDisplayMetrics(0, 0)
+    scale := metrics.scale
+    full := ComputeDockedRect(s.edge, true, metrics.wa, scale, apps.Length)
+    canvas := ComputeDockCanvasMetrics(s.edge, full, scale, s.magMaxScale, s.magLift)
+    icons := LoadDockIcons(apps, Round(56 * scale))
+    PreviewScene(light, g) {
+        GlassShape(g, 0, 0, canvas.w, canvas.h, 0, light ? 0xFFF3F6FA : 0xFF0A0D13)
+        GlassDisc(g, canvas.w * 0.18, canvas.h * 0.5, canvas.h * 0.7, 0x402563EB)
+        GlassDisc(g, canvas.w * 0.62, canvas.h * 0.4, canvas.h * 0.55, 0x38DB2777)
+        GlassDisc(g, canvas.w * 0.86, canvas.h * 0.6, canvas.h * 0.6, 0x3016A34A)
+    }
+    PaintPreview(frame, g) {
+        PreviewScene(frame.lightScene, g)
+        PaintDockGlass(frame, g)
+    }
+    SavePreview(name, hoverIdx, ms := -1, glowMs := unset) {
+        layout := ComputeMagLayout(s.edge, full, apps.Length, scale, 0, s.magMaxScale, s.magLift)
+        light := 0
+        if hoverIdx > 0 {
+            targets := []
+            axis := full.vertical ? layout.items[hoverIdx].base.y : layout.items[hoverIdx].base.x
+            for item in layout.items
+                targets.Push(ComputeMagTargetScale(axis, full.vertical ? item.base.y : item.base.x,
+                    s.magRadius * 74 * scale, s.magMaxScale))
+            UpdateMagLayout(layout, full, scale, targets, s.magMaxScale, s.magLift)
+            hovered := layout.items[hoverIdx]
+            light := {x: hovered.cx - canvas.capX + hovered.rOuter * 0.35,
+                y: hovered.cy - canvas.capY - hovered.rOuter * 0.3}
+        }
+        frame := {edge: s.edge, rect: full, full: full, canvas: canvas, magLayout: layout, apps: apps,
+            icons: icons, iconsBaked: true, windows: [1, 1, 0, 1, 1, 1, 0], scale: scale, quotas: Map(),
+            expandT: 1, sticky: false, active: 4, selection: 0, highlight: 0, hover: hoverIdx,
+            snapHint: "", dragging: false, breathMs: ms, breathStrength: ms < 0 ? 0 : 1, breathLevel: s.breathLevel, breathScale: s.breathScale, glowMs: IsSet(glowMs) ? glowMs : Max(0, ms), glowStrength: 1,
+            pointerLocal: light, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
+            indicators: 0}
+        frame.lightScene := InStr(name, "light")
+        scene := LayeredSurface(), frame.backdrop := NewBackdrop()
+        try {
+            scene.RenderToSelf(canvas.w, canvas.h, PreviewScene.Bind(frame.lightScene))
+            BackdropCapture(frame.backdrop, {x:canvas.capX, y:canvas.capY, w:full.w, h:full.h}, scene.dc)
+            bmp := RenderToCachedBitmap(canvas.w, canvas.h, PaintPreview.Bind(frame))
+        } finally {
+            FreeBackdrop(frame.backdrop)
+            scene.Dispose()
+        }
+        try {
+            path := outDir "\" name ".png"
+            if FileExist(path)
+                try FileDelete(path)
+            Gp("SaveImageToFile", "Ptr", bmp, "WStr", path, "Ptr", png, "Ptr", 0)
+            FileAppend("DOCK_PREVIEW " name "`n", "*")
+        } finally DisposeCachedBitmap(&bmp)
+    }
+    try {
+        SavePreview("dock-rest", 0)
+        SavePreview("dock-light", 0)
+        SavePreview("dock-light-hover", 4)
+        SavePreview("dock-hover-4", 4)
+        SavePreview("dock-hover-1", 1)
+        SavePreview("dock-hover-last", apps.Length)
+        SavePreview("dock-breath-0", 0, 0)
+        SavePreview("dock-breath-2600", 0, 2600)
+        SavePreview("dock-sweep-2600", 0, -1, 2600)
+        SavePreview("dock-sweep-7800", 0, -1, 7800)
+        RenderDeckPreviews(outDir)
+        RenderBorderComparison(outDir, png)
+        panel := {rect: {w: 440, h: 240}, scale: 2, glowMs: 2600, glowStrength: 1,
+            surfaceDepth: 1, activeStatus: "active", name: "Antigravity", pointerLocal: {x: 58, y: 4}}
+        bmp := RenderToCachedBitmap(panel.rect.w, panel.rect.h, PaintQuotaPopover.Bind(panel))
+        try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\popover-glow-200.png", "Ptr", png, "Ptr", 0)
+        finally DisposeCachedBitmap(&bmp)
+        RenderGlassPreviewCrops(outDir, png)
+    } finally DisposeDockIcons(icons)
+}
+
+RenderBorderComparison(outDir, png) {
+    Draw(mode, g) {
+        bounds := {x: 5.75, y: 5.75, w: 188.5, h: 108.5}, state := 0, scale := 2
+        path := CreateRoundedRectPath(bounds.x, bounds.y, bounds.w, bounds.h, 28)
+        try {
+            GlassShape(g, 0, 0, 202, 122, 0, 0xFF252D3A)
+            PaintGlassPath(g, path, bounds.x, bounds.y, bounds.w, bounds.h, 0xFF171A22, 0, 0)
+            blended := LerpArgb(0x00D4DFEB, 0x38BDF8, 0.13 * 0.65)
+            if mode = "r5-thin" || mode = "r5-both"
+                StrokeGlassPath(g, path, 1.0, 0x15000000 | blended)
+            if mode = "r5-clip" || mode = "r5-both" {
+                Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
+                try {
+                    Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 1)
+                    StrokeGlassPath(g, path, 12 * scale, 0x09000000 | blended)
+                    StrokeGlassPath(g, path, 6 * scale, 0x10000000 | blended)
+                } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
+            }
+        } finally Gp("DeletePath", "Ptr", path)
+    }
+    for mode in ["r5-thin", "r5-clip", "r5-both"] {
+        bmp := RenderToCachedBitmap(202, 122, Draw.Bind(mode))
+        try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\border-" mode ".png", "Ptr", png, "Ptr", 0)
+        finally DisposeCachedBitmap(&bmp)
+    }
+}
+RenderSettingsPreviews(outDir) {
+    DirCreate(outDir)
+    StartDockGdi()
+    png := Buffer(16)
+    if DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", png)
+        throw Error("Invalid PNG encoder")
+    scale := 1.5, apps := LoadApps(A_ScriptDir "\data\apps.ini")
+    icons := 0, badgeIcons := 0, iconMap := Map()
+    EmptyFx() => {seg: Map(), knob: Map(), thumb: Map(), morph: Map(), hover: Map(), pulse: Map(), grab: Map(), pressKey: "", press: 0.0}
+    PaintPreview(frame, g) {
+        Gp("GraphicsClear", "Ptr", g, "UInt", 0xFF090E16)
+        PaintSettingsGlass(frame, g)
+    }
+    SavePreview(name, frame) {
+        bmp := RenderToCachedBitmap(Round(620 * scale), Round(476 * scale), PaintPreview.Bind(frame))
+        try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\" name ".png", "Ptr", png, "Ptr", 0)
+        finally DisposeCachedBitmap(&bmp)
+        FileAppend("SETTINGS_PREVIEW " name "`n", "*")
+    }
+    try {
+        icons := LoadDockIcons(apps)
+        badgeIcons := LoadDockIcons([{icon: A_ScriptDir "\assets\icons\ai-dock.png"}])
+        for i, app in apps
+            iconMap[app.name] := icons[i]
+        MakeFrame(tab, settings, appData, fx) => {layout: BuildSettingsLayout(tab, settings, appData, scale),
+            badge: badgeIcons[1], icons: iconMap, hoverKey: "", status: "Saved", surfaceDepth: settings.surfaceDepth,
+            glassOpacity: settings.glassOpacity, fx: fx}
+
+        liquid := DefaultSettings(), liquid.surfaceDepth := 0, liquid.glassOpacity := 55
+        appData := ResolveEffectiveApps(apps, liquid)
+        SavePreview("01-appearance-liquid-rest", MakeFrame("Appearance", liquid, appData, EmptyFx()))
+
+        interact := CloneSettings(liquid), interact.magRadius := 1.82
+        fx2 := EmptyFx()
+        fx2.hover["tab.Behavior"] := 0.90, fx2.hover["edge.3"] := 0.88
+        fx2.hover["magRadius"] := 1.0, fx2.grab["magRadius"] := 1.0, fx2.morph["magRadius"] := 1.62
+        fx2.knob["magEnabled"] := 0.56, fx2.morph["magEnabled"] := 0.72
+        fx2.pulse["edge.1"] := 0.85
+        frame2 := MakeFrame("Appearance", interact, ResolveEffectiveApps(apps, interact), fx2)
+        frame2.hoverKey := "magRadius", frame2.captureKey := "magRadius"
+        SavePreview("02-appearance-liquid-interact", frame2)
+
+        sculpted := CloneSettings(liquid), sculpted.surfaceDepth := 1, sculpted.glassOpacity := 88
+        fx3 := EmptyFx()
+        fx3.hover["reset"] := 1.0, fx3.hover["glassOpacity"] := 1.0
+        fx3.pressKey := "magEnabled", fx3.press := 1.0
+        frame3 := MakeFrame("Appearance", sculpted, ResolveEffectiveApps(apps, sculpted), fx3)
+        frame3.hoverKey := "reset"
+        SavePreview("03-appearance-sculpted-interact", frame3)
+
+        behavior := CloneSettings(liquid)
+        fx4 := EmptyFx()
+        fx4.hover["close"] := 1.0, fx4.pulse["controlMotion.3"] := 0.90
+        fx4.pressKey := "reset", fx4.press := 1.0
+        frame4 := MakeFrame("Behavior", behavior, ResolveEffectiveApps(apps, behavior), fx4)
+        frame4.hoverKey := "close", frame4.editKey := "expandMs", frame4.editText := "550"
+        frame4.editSelectAll := false, frame4.caretOn := true
+        SavePreview("04-behavior-edit-press", frame4)
+
+        appSettings := CloneSettings(liquid)
+        for i, app in apps
+            if i > 1
+                appSettings.disabledApps[app.name] := true
+        appData5 := ResolveEffectiveApps(apps, appSettings)
+        fx5 := EmptyFx()
+        fx5.hover["up.2"] := 1.0, fx5.pressKey := "down.3", fx5.press := 1.0
+        fx5.pulse["app.2"] := 0.75
+        frame5 := MakeFrame("Apps", appSettings, appData5, fx5)
+        frame5.hoverKey := "up.2"
+        SavePreview("05-apps-buttons-toggles", frame5)
+
+        routed := CloneSettings(liquid), routed.codexCliRoute := "tangmao"
+        fx6 := EmptyFx()
+        fx6.hover["codexCliRoute.2"] := 0.90
+        frame6 := MakeFrame("Behavior", routed, ResolveEffectiveApps(apps, routed), fx6)
+        frame6.hoverKey := "codexCliRoute.2"
+        SavePreview("06-behavior-route", frame6)
+
+        menuLayout := BuildContextMenuLayout(true, 1)
+        menuFrame := {layout: menuLayout, hoverKey: "refresh", surfaceDepth: 1, glassOpacity: 88}
+        menuBmp := RenderToCachedBitmap(menuLayout.w, menuLayout.h, PaintContextMenuGlass.Bind(menuFrame))
+        try Gp("SaveImageToFile", "Ptr", menuBmp, "WStr", outDir "\07-context-menu.png", "Ptr", png, "Ptr", 0)
+        finally DisposeCachedBitmap(&menuBmp)
+        FileAppend("SETTINGS_PREVIEW 07-context-menu`n", "*")
+    } finally {
+        if IsObject(icons)
+            DisposeDockIcons(icons)
+        if IsObject(badgeIcons)
+            DisposeDockIcons(badgeIcons)
+    }
+}
+
+GlassTextFixture(light, g) {
+    GlassShape(g, 0, 0, 880, 644, 0, light ? 0xFFF7F8FB : 0xFF111215)
+    GlassShape(g, 390, 38, 514, 86, 12, light ? 0xFF519CFF : 0xFF2D538C)
+    GlassShape(g, 435, 76, 362, 12, 3, 0xC8FFFFFF)
+    for i, width in [154, 444, 878, 867, 466] {
+        Loop Floor(width / 24)
+            GlassShape(g, (A_Index - 1)*24, 231+(i-1)*57, 18, 19, 2, light ? 0xDC14181C : 0xA0F4F6FA)
+    }
+}
+PreviewGlassText(frame, outDir, png) {
+    for theme in ["dark", "light"] {
+        scene := LayeredSurface(), hd := frame.Clone(), hd.scale := 2, hd.surfaceDepth := 0
+        hd.rect := hd.full := {x:0, y:0, w:880, h:644}
+        hd.backdrop := NewBackdrop()
+        try {
+            scene.RenderToSelf(880, 644, GlassTextFixture.Bind(theme = "light"))
+            if !BackdropCapture(hd.backdrop, hd.rect, scene.dc)
+                throw Error("Missing fixture backdrop")
+            bmp := RenderToCachedBitmap(880, 644, PaintQuotaPopover.Bind(hd))
+            try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\glass-" theme ".png", "Ptr", png, "Ptr", 0)
+            finally DisposeCachedBitmap(&bmp)
+        } finally {
+            FreeBackdrop(hd.backdrop)
+            scene.Dispose()
+        }
+    }
+}
+RenderDeckPreviews(outDir) {
+    Row(label, pct, value, reset, timePct, source, group, window := "single") => {label: label, pct: pct,
+        value: value, reset: reset, timePct: timePct, source: source, group: group, window: window}
+    DirCreate(outDir)
+    StartDockGdi()
+    png := Buffer(16)
+    if DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", png)
+        throw Error("Invalid PNG encoder")
+    apps := [
+        {name: "Antigravity", badge: "AG", icon: A_ScriptDir "\assets\icons\antigravity.png", lines: [
+            Row("Gemini 5h", 82, "82%", "Resets 14:35", 67, "antigravity", "gemini", "5h"),
+            Row("Gemini Weekly", 47, "47%", "Resets 12/21 13:38", 62, "antigravity", "gemini", "weekly"),
+            Row("Claude/GPT 5h", 71, "71%", "Resets 13:20", 68, "antigravity", "claude-gpt", "5h"),
+            Row("Claude/GPT Weekly", 94, "94%", "Resets 12/22 09:30", 74, "antigravity", "claude-gpt", "weekly")],
+            views: [["ag-rest", [0, 0], 0], ["ag-entrance", [0, 0], 0, 360],
+                ["ag-extract-1", [1, 0], 1], ["ag-extract-2", [0, 1], 2]]},
+        {name: "Qoder CN", badge: "QD", icon: A_ScriptDir "\assets\icons\qoder.png", lines: [
+            Row("Primary", 68, "1448/2130", "Resets 01/01", 51, "qoder.primary", "primary"),
+            Row("Org Shared", 92, "9204/10000", "Resets 01/01", 51, "qoder.org", "org"),
+            Row("Qoder Bot", 100, "998/1000", "Exp 12/17", -1, "qoder.dedicated.bot", "dedicated.bot")],
+            views: [["qoder-rest", [0, 0, 0], 0], ["qoder-extract-1", [1, 0, 0], 1]]},
+        {name: "Codex", badge: "CX", icon: A_ScriptDir "\assets\icons\codex.png", lines: [
+            Row("5h Window", 28, "28%", "Resets 00:07", 9, "codex", "core", "5h"),
+            Row("7d Window", 85, "85%", "Resets 12/23 23:10", 85, "codex", "core", "weekly")],
+            views: [["codex-rest", [0], 0], ["codex-extract-1", [1], 1]]},
+        ; The live Qoder rows, whose long usage fractions are what the callout has to fit.
+        {name: "Qoder CN", badge: "QL", icon: A_ScriptDir "\assets\icons\qoder.png", lines: [
+            Row("Primary", 0, "0/2130", "Resets 12/31", 40, "qoder.primary", "primary"),
+            Row("Org Shared", 45, "13602/30000", "Resets 12/31", 40, "qoder.org", "org")],
+            views: [["qoder-live-rest", [0, 0], 0]]}]
+    icons := LoadDockIcons(apps, 96)
+    try {
+        for i, app in apps {
+            header := app.name = "Codex" ? app.name " · ChatGPT Plus" : app.name " · Quota"
+            q := {ok: true, stale: false, header: header, updatedAt: "10:30", lines: app.lines}
+            layers := OrderQuotaLayers(app.name, QuotaLayerDefinitions(app.name, q), {orders: Map(), maxSeq: 0}, A_Now)
+            routeUi := app.name = "Codex"
+            extraBottom := routeUi ? ROUTE_ROW_PX : 0
+            rect := {x: 0, y: 0, w: QuotaDeckWidth(layers.Length), h: 38 + 28 + QuotaDeckHeight(layers.Length)
+                + extraBottom}
+            frame := {rect: rect, full: rect, scale: 1, quota: q, icon: icons[i], badge: app.badge, name: app.name,
+                activeStatus: "active", surfaceDepth: 1, showPaceTicks: true, route: "openai", routeUi: routeUi,
+                extraBottom: extraBottom, nowMs: 1800, routeMix: 0.0,
+                tangmao: routeUi ? {ok: true, stale: false, balance: 281.99982021, unit: "USD", updatedAt: "10:30"} : 0,
+                routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
+            for view in app.views {
+                frame.deck := {layers: layers, values: view[2], reveal: 1.0, hover: view[3]}
+                if view[1] = "ag-rest"
+                    PreviewGlassText(frame, outDir, png)
+                if view.Length > 3
+                    frame.deck.elapsedMs := view[4]
+                bmp := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(frame))
+                try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\" view[1] ".png", "Ptr", png, "Ptr", 0)
+                finally DisposeCachedBitmap(&bmp)
+            }
+            ; A lifted petal has to be rendered too, otherwise the callout placement never gets eyes on it.
+            for hoverIndex in (layers.Length = 1 ? [1] : [1, 2]) {
+                for petal in [1, 2] {
+                    values := []
+                    Loop layers.Length
+                        values.Push(A_Index = hoverIndex ? 1.0 : 0.0)
+                    frame.deck := {layers: layers, values: values, reveal: 1.0, hover: hoverIndex,
+                        lifts: Map(hoverIndex "|" petal, 1.0), calloutKey: hoverIndex "|" petal}
+                    bmp := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(frame))
+                    try Gp("SaveImageToFile", "Ptr", bmp, "WStr",
+                        outDir "\" app.badge "-callout-" hoverIndex "-" petal ".png", "Ptr", png, "Ptr", 0)
+                    finally DisposeCachedBitmap(&bmp)
+                }
+            }
+            if routeUi {
+                frame.deck := {layers: layers, values: [0], reveal: 1.0, hover: 0}
+                hd := frame.Clone()
+                hd.scale := 2
+                hd.deck := frame.deck.Clone()
+                hd.rect := hd.full := {x: 0, y: 0, w: rect.w*2, h: rect.h*2}
+                bmp := RenderToCachedBitmap(hd.rect.w, hd.rect.h, PaintQuotaPopover.Bind(hd))
+                try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\codex-rest-200.png", "Ptr", png, "Ptr", 0)
+                finally DisposeCachedBitmap(&bmp)
+                for step in [0.35, 0.65, 1.0] {
+                    hd.deck.values := [step]
+                    bmp := RenderToCachedBitmap(hd.rect.w, hd.rect.h, PaintQuotaPopover.Bind(hd))
+                    try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\codex-expand-" Round(step*100) ".png", "Ptr", png, "Ptr", 0)
+                    finally DisposeCachedBitmap(&bmp)
+                }
+                for route in ["openai", "tangmao"] {
+                    frame.route := route
+                    frame.routeMix := route = "tangmao" ? 1.0 : 0.0
+                    frame.routeBtn := {sel: route = "tangmao" ? [0.0, 1.0] : [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}
+                    bmp := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(frame))
+                    try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\codex-route-" route ".png", "Ptr", png, "Ptr", 0)
+                    finally DisposeCachedBitmap(&bmp)
+                }
+            }
+        }
+    } finally DisposeDockIcons(icons)
+}

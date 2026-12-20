@@ -2265,3 +2265,1404 @@ Check(checks, passed, label) {
     if !passed
         checks.failures += 1
 }
+
+
+; Rendering checks moved out of the production script.
+RunGlassRenderingChecks() {
+    checks := {failures: 0}, wa := {l: 0, t: 0, r: 1920, b: 1080}
+    module := DllCall("LoadLibraryW", "Str", DeckGlassModulePath(), "Ptr")
+    Check(checks, module && DllCall("GetProcAddress", "Ptr", module, "AStr", "RenderTube", "Ptr"),
+        "native glass module loads and exports RenderTube")
+    for edge in ["left", "right", "top", "bottom"] {
+        full := ComputeDockedRect(edge, true, wa, 2, 7)
+        for index in [1, 7] {
+            targets := NewMagState(7).scales
+            targets[index] := 1.5
+            layout := ComputeMagLayout(edge, full, 7, 2, targets, 1.5, 22)
+            item := layout.items[index], bounds := layout.items.rimBounds
+            peak := Min(30, item.bulge * 0.46 + item.factor * 8.4)
+            tangent := index = 1 ? bounds.lo : bounds.hi
+            vertical := full.vertical
+            corner := EvalLiquidBulgeAt(tangent, layout.items, vertical, 2, 30)
+            Check(checks, Abs(item.rimPeak - 0.66 * peak) < 0.001 && Abs(item.rimBulge - item.rimPeak) < 0.001
+                && corner > 0.25 * peak && corner < item.rimBulge, "R6 end wave and warped corner " edge " item=" index)
+        }
+    }
+
+    rect := {x: 0, y: 0, w: 440, h: 308}
+    row := {label: "Primary", pct: 25, value: "25%", reset: "Daily", timePct: 15}
+    layer := {kind: "single", label: "Source", order: 1, rows: [row]}
+    frame := {rect: rect, full: rect, scale: 1, quota: {lines: [row]}, showPaceTicks: false,
+        deck: {layers: [layer], values: [0.0], reveal: 1.0, hover: 0}}
+    item := ComputeQuotaDeckLayout(frame).items[1], radius := item.coreR - Round(8.5)
+    Pixel(bmp, deg) {
+        rad := deg * 0.0174532925199433
+        return TestPixelArgb(bmp, Round(item.cx + radius * Cos(rad)), Round(item.cy + radius * Sin(rad)))
+    }
+    PixelAt(bmp, deg, rr) {
+        rad := deg * 0.0174532925199433
+        return TestPixelArgb(bmp, Round(item.cx + rr * Cos(rad)), Round(item.cy + rr * Sin(rad)))
+    }
+    bmp := ticks := 0
+    try {
+        bmp := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
+        ; The meniscus is a one-pixel antialiased line on a circle around the liquid tip, so scan
+        ; the radial band below the tip for the brightest red rather than trusting one pixel.
+        filled := Pixel(bmp, -135), empty := Pixel(bmp, 25), meniscus := 0
+        Loop 9 {
+            probe := TestPixelArgb(bmp, item.cx - radius, item.cy + A_Index - 1)
+            if ((probe >> 16) & 255) > ((meniscus >> 16) & 255)
+                meniscus := probe
+        }
+        Check(checks, TestPixelAlpha(bmp, item.cx, item.cy) > 0 && TestPixelAlpha(bmp, item.cx, item.cy + item.r + 7),
+            "R6 frosted well covers the centre and floor shadow is visible")
+        Check(checks, (filled >> 24) > (empty >> 24) && (filled & 255) > (empty & 255)
+            && ((meniscus >> 16) & 255) > ((filled >> 16) & 255),
+            "R6 quota fill, empty channel and bright meniscus")
+        frame.showPaceTicks := true
+        ticks := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
+        Check(checks, Pixel(ticks, -144) != Pixel(bmp, -144) && Pixel(ticks, 25) = empty, "R6 pace ticks follow source time")
+        DisposeCachedBitmap(&ticks)
+        row.pct := 100
+        ticks := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
+        Check(checks, (Pixel(ticks, 25) >> 24) > (empty >> 24), "R6 full quota closes the liquid loop")
+    } finally {
+        DisposeCachedBitmap(&bmp)
+        DisposeCachedBitmap(&ticks)
+    }
+    paired := {kind: "pair", label: "Pair", order: 1, rows: [row, row]}
+    frame.deck.layers := [paired], frame.showPaceTicks := false
+    bmp := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
+    try {
+        gap := DeckBandGapDeg(radius, DeckTubeWidth(DeckStroke(0, 1), 1), 1)
+        seam := true
+        for deg in [270.0 - gap / 2, 330.0 + gap / 2] {
+            Loop 7 {
+                if PixelAt(bmp, deg, radius - 3 + A_Index - 1) >> 24
+                    seam := false
+            }
+        }
+        Check(checks, (Pixel(bmp, 0) >> 24) && (Pixel(bmp, 90) >> 24) && (Pixel(bmp, 180) >> 24)
+            && (PixelAt(bmp, 300, radius) >> 24) && (PixelAt(bmp, 240, radius) >> 24) && seam,
+            "R13 weekly band and the 5h band share one ring with clear seams")
+    } finally DisposeCachedBitmap(&bmp)
+    stack := [{index: 1, t: 0.0}, {index: 2, t: 0.5}, {index: 3, t: 1.0}]
+    ordered := OrderDeckLayers(stack)
+    Check(checks, ordered[1].index = 3 && ordered[2].index = 2 && ordered[3].index = 1,
+        "Layers keep their resting stack order whatever their extraction state")
+    frame.deck.layers := [layer]
+    frame.badge := "AI"
+    icon := QuotaDeckIconGeometry(frame, item)
+    inner := 76 - Round(8.5) - DeckTubeWidth(Round(3.8), 1) / 2 - 0.45
+    Check(checks, icon && icon.cx = item.cx && icon.cy = item.cy && Abs(icon.size / Sqrt(2.0) - 0.59 * inner) < 0.001,
+        "R7 quota icon is centered and clears the glass wall")
+    clear := true, previousRadius := 0
+    Loop 101 {
+        frame.deck.values[1] := (A_Index-1)/100
+        sample := ComputeQuotaDeckLayout(frame).items[1]
+        mark := QuotaDeckIconGeometry(frame, sample)
+        clear := clear && sample.r > previousRadius && !(mark && QuotaLayerReadoutMix(sample))
+            && (!mark || Abs(mark.size - icon.size) < 0.001)
+        previousRadius := sample.r
+    }
+    Check(checks, clear && DeckStroke(0,1) = 4 && DeckStroke(1,1) > 6, "R14 continuous expansion keeps the icon fixed and separates the readout")
+    frame.deck.values[1] := 0.0
+    bmp := RenderToCachedBitmap(56, 56, (g) => GlassShape(g, 0, 0, 56, 56, 0, 0xFF4488CC))
+    try {
+        FeatherQuotaIconClearance(bmp, {x: 0, y: 0, w: 56}, 56, {cx: 28, cy: 28, size: 16, opacity: 1.0}, 1)
+        mid := TestPixelAlpha(bmp, 40, 28), edge := TestPixelAlpha(bmp, 44, 28)
+        Check(checks, TestPixelAlpha(bmp, 28, 28) = 0 && mid > 0 && edge > mid
+            && TestPixelAlpha(bmp, 48, 28) = 255, "R7 rear quota strokes feather away from the icon")
+    } finally DisposeCachedBitmap(&bmp)
+    frame.deck.layers := [layer, layer], frame.deck.values := [0.0, 0.0]
+    frame.showPaceTicks := false
+    layout := ComputeQuotaDeckLayout(frame), face := layout.items[1], back := layout.items[2]
+    back.behind := 1, back.overlap := 0
+    bmp := RenderToCachedBitmap(rect.w, rect.h, PaintVisibleQuotaLayer.Bind(frame, , back, layout, [back, face], 1))
+    try {
+        rr := back.coreR - Round(8.5)
+        Check(checks, TestPixelAlpha(bmp, Round(back.cx - rr), Round(back.cy)) > 0
+            && TestPixelAlpha(bmp, Round(back.cx + 48), Round(back.cy)) > 0,
+            "R10 rear arc reads through the front centre island")
+    } finally DisposeCachedBitmap(&bmp)
+    RunDeckLiquidChecks(checks)
+    RunDeckInvalidationChecks(checks)
+    return checks.failures
+}
+
+RunDeckInvalidationChecks(checks) {
+    ; A pointer resting inside the dock used to replace the breathing clock with pointer coordinates,
+    ; which froze the icon breath until the mouse moved again.
+    Check(checks, InStr(DockLiveFrameKey("base", 5000, "42|1", true, 10, 20), "|42|1")
+        && !InStr(DockLiveFrameKey("base", 5000, "", true, 10, 20), "|time|")
+        && InStr(DockLiveFrameKey("base", 5000, "", false, 0, 0), "|time|100"),
+        "R15 resting pointer keeps the breathing clock in the dock key")
+    rect := {x: 0, y: 0, w: QuotaDeckWidth(1) * 2, h: (38 + 28 + QuotaDeckHeight(1) + ROUTE_ROW_PX) * 2}
+    rows := [{label: "5h Window", pct: 28, value: "28%", reset: "Resets 12/20 00:38", timePct: 9, window: "5h"},
+        {label: "Weekly", pct: 64, value: "64%", reset: "Resets 12/24 19:10", timePct: 40, window: "weekly"}]
+    layer := {kind: "pair", label: "OpenAI", order: 1, rows: rows}
+    frame := {rect: rect, full: rect, scale: 2, quota: {lines: rows}, showPaceTicks: false,
+        tangmao: {ok: true, stale: false, balance: 177.03, unit: "USD", updatedAt: "21:01"},
+        deck: {layers: [layer], values: [1.0], reveal: 1.0, hover: 1, petal: 1, petalT: 1.0,
+            lifts: Map("1|1", 1.0), calloutKey: "1|1"}}
+    layout := ComputeQuotaDeckLayout(frame), item := layout.items[1], area := layout.area
+    bmp := RenderToCachedBitmap(rect.w, rect.h, PaintGlassQuotaDeck.Bind(frame))
+    try {
+        scale := frame.scale
+        tubeWidth := DeckTubeWidth(DeckStroke(1.0, scale), scale)
+        arcOuter := item.coreR - Round(8.5 * scale) + 12 * scale + tubeWidth * 1.35 / 2
+        x0 := Round(item.restCx + arcOuter + 4 * scale), ink := 0
+        Loop area.h {
+            y := area.y + A_Index - 1, x := x0
+            while x < area.x + area.w - 2 {
+                if TestPixelAlpha(bmp, x, y) > 40
+                    ink += 1
+                x += 2
+            }
+        }
+        ; The wallet pill takes the left slot, so a reset string that crosses midnight must shrink to
+        ; fit the right one instead of rejecting every candidate and painting nothing.
+        Check(checks, ink > 200, "R15 long reset date still paints the petal callout ink=" ink)
+    } finally DisposeCachedBitmap(&bmp)
+    ; Magnification used to suppress the breath clock, so a pointer resting on a magnified dock
+    ; froze the icons until it moved again.
+    breathStub := {base: AIDock.Prototype, iconBreathFade: 1.0}
+    magContent := "mag|base|1"
+    k0 := DockLiveFrameKey(magContent, 5000, breathStub.BreathTimeKey(true, true, false, 5000, false), true, 10, 20)
+    k1 := DockLiveFrameKey(magContent, 5200, breathStub.BreathTimeKey(true, true, false, 5200, false), true, 10, 20)
+    Check(checks, k0 != k1 && InStr(k0, "|pointer|10|20|")
+        && breathStub.BreathTimeKey(true, false, false, 5040, false)
+            = breathStub.BreathTimeKey(true, false, false, 5000, false)
+        && breathStub.BreathTimeKey(true, true, true, 5000, false) = "",
+        "R15 magnified dock with a resting pointer still breathes")
+    module := DllCall("LoadLibraryW", "Str", DeckGlassModulePath(), "Ptr")
+    render := module ? DllCall("GetProcAddress", "Ptr", module, "AStr", "RenderTube", "Ptr") : 0
+    if render {
+        TubeAt(ms) => DeckTubePixels(render, 64, 20, 8, 1, -90, 180, 0.7, 0xFF38BDF8, 1.0,
+            0.8, 0.6, ms, 0, 0, 0, 1.0, 0, 7)
+        p0 := TubeAt(0), p100 := TubeAt(100), p133 := TubeAt(133)
+        ; A settled popover paints every 100 ms; reusing the previous pixels there halves the glint
+        ; to 5 fps. Consecutive animation frames still alternate.
+        Check(checks, p100 != p0 && p133 == p100,
+            "R15 throttled glint paints shade fresh pixels instead of 100ms old ones")
+    }
+    Check(checks, PopoverRouteGap(false, true, false) = 30 && PopoverRouteGap(true, false, false) = 30
+        && PopoverRouteGap(false, false, true) = 30 && PopoverRouteGap(false, false, false) = 100,
+        "R15 deck motion keeps the Codex popover off the settled glint throttle")
+    ; A fast sweep must neither open a panel nor rebuild an open one once per icon; dwelling opens it.
+    dwellStub := {base: AIDock.Prototype, settings: {popoverDelayMs: 300}, popVisible: false}
+    openDwell := dwellStub.PopoverDwellMs(true)
+    dwellStub.popVisible := true
+    Check(checks, openDwell = 300 && dwellStub.PopoverDwellMs(true) = 120 && dwellStub.PopoverDwellMs(false) = 300,
+        "R15 popover dwell gates opening and switching separately")
+    ; A failed capture keeps its backoff stamp even though BackdropCapture frees the store when the
+    ; size changed, and it must not retry on the next frame slot.
+    store := NewBackdrop()
+    screen := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
+    try {
+        BackdropRefresh(store, {x: 0, y: 0, w: 4, h: 4}, 5000, screen)
+        BackdropRefresh(store, {x: 0, y: 0, w: 4, h: 4}, 5016, screen)
+        Check(checks, store.at = 5000 && !store.captured, "R15 failed backdrop capture backs off for a second")
+        BackdropRefresh(store, {x: 0, y: 0, w: 4, h: 4}, 6100, screen)
+        Check(checks, store.at = 6100, "R15 failed backdrop capture retries once the backoff expires")
+    } finally {
+        DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
+        FreeBackdrop(store)
+    }
+}
+
+RunDeckLiquidChecks(checks) {
+    scale := 4, r := 122, origin := 160
+    stroke := Round(3.8 * scale), width := DeckTubeWidth(stroke, scale), channel := width - 4.15 * scale
+    context := {scale: scale, opacity: 1.0, overlap: 0.0, xf: {m11: 1, m12: 0, m21: 0, m22: 1}, nowMs: 0}
+    Draw(progress, g) {
+        Gp("TranslateWorldTransform", "Ptr", g, "Float", origin, "Float", origin, "Int", 0)
+        PaintDeckGlassTube(g, r, -90, 180, stroke, 0xFF38BDF8, progress, context)
+    }
+    AlphaAt(bmp, deg, offset := 0) {
+        rad := deg * 0.0174532925199433
+        return TestPixelAlpha(bmp, Round(origin + (r + offset) * Cos(rad)), Round(origin + (r + offset) * Sin(rad)))
+    }
+    first := second := 0
+    try {
+        first := RenderToCachedBitmap(320, 320, Draw.Bind(0.7))
+        x := origin + Round(1.35 * scale), y := origin - r
+        dx := Round(channel * 0.39), dy := Round(channel * 0.34)
+        Check(checks, TestPixelAlpha(first, x - dy, y) > TestPixelAlpha(first, x - dy, y + dx) + 32,
+            "R8 liquid start has a circular cap")
+        w := Round(width * 0.41)
+        Check(checks, TestPixelAlpha(first, origin - w, y) > 0 && TestPixelAlpha(first, origin - w, y + w) = 0,
+            "R8 glass wall has a circular cap")
+        Check(checks, AlphaAt(first, -11) > AlphaAt(first, -11, -0.42 * channel) + 35
+            && AlphaAt(first, -11) > AlphaAt(first, -11, 0.42 * channel) + 35,
+            "R8 liquid cross section is brightest at the center")
+        context.nowMs := 3100
+        second := RenderToCachedBitmap(320, 320, Draw.Bind(0.7))
+        Check(checks, AlphaAt(first, -63) > AlphaAt(second, -63) + 5
+            && AlphaAt(second, 9) > AlphaAt(first, 9) + 5 && AlphaAt(first, 60) = AlphaAt(second, 60),
+            "R8 liquid glint travels within the filled arc")
+    } finally {
+        DisposeCachedBitmap(&first)
+        DisposeCachedBitmap(&second)
+    }
+}
+
+PaintUnfoldingGlass(bmp, curRect, fullRect, scale, t,
+    radius, fillTop, fillBot, rimColor, inset, g) {
+    if t >= 0.995 && curRect.w = fullRect.w && curRect.h = fullRect.h
+        return PaintCachedGlass(bmp, curRect, g)
+
+    p := inset * scale
+    w := Max(1, curRect.w - 2 * p), h := Max(1, curRect.h - 2 * p)
+    r := Max(1, Min(radius * scale, w / 2, h / 2))
+    shellPath := CreateRoundedRectPath(p, p, w, h, r)
+    try {
+        PaintGlassPath(g, shellPath, p, p, w, h, fillTop, 0x5A000000, 1, fillBot)
+        GlassShape(g, p + 1, p + 1, w - 2, h - 2, Max(1, r - 1), 0, ScaleArgbAlpha(rimColor, 0.42))
+        contentA := UnfoldContentAlpha(t)
+        if contentA > 0.01 {
+            xf := UnfoldContentTransform(curRect, fullRect, p)
+            Gp("SetClipPath", "Ptr", g, "Ptr", shellPath, "Int", 0)
+            try GlassImage(g, bmp, xf.dx, xf.dy, xf.w, xf.h, contentA, true)
+            finally Gp("ResetClip", "Ptr", g)
+        }
+    } finally Gp("DeletePath", "Ptr", shellPath)
+}
+
+PaintCachedGlass(bmp, rect, g) {
+    Gp("DrawImageRectI", "Ptr", g, "Ptr", bmp, "Int", 0, "Int", 0, "Int", rect.w, "Int", rect.h)
+}
+TestSettingsAndUi(checks, apps, wa, process) {
+    global GlassTintPct
+    GdiCount() => DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
+    ; Reading status interrupts PaintSettingsGlass after scaling and before the tab controls.
+    ReenterOnStatus(target, probe, self) {
+        probe.attempted := target.painting
+        result := target.RenderToSelf(1240, 952, (g) => probe.ran := true)
+        probe.blocked := target.painting && result = target.image
+        matrix := 0, elements := Buffer(24)
+        Gp("CreateMatrix", "Ptr*", &matrix)
+        try {
+            Gp("GetWorldTransform", "Ptr", target.graphics, "Ptr", matrix)
+            Gp("GetMatrixElements", "Ptr", matrix, "Ptr", elements)
+            probe.scaled := NumGet(elements, 0, "Float") = 2.0 && NumGet(elements, 12, "Float") = 2.0
+        } finally Gp("DeleteMatrix", "Ptr", matrix)
+        return "Saved"
+    }
+
+    FxSampleFrame(layout, badge, icons, fx) {
+        return {layout: layout, badge: badge, icons: icons, hoverKey: "tab.Behavior",
+            status: "Saved", surfaceDepth: 0, fx: fx}
+    }
+
+    RichFxSampleFrame(layout, badge, icons) {
+        fx := {seg: Map(), knob: Map(), thumb: Map(), morph: Map(), hover: Map(), pulse: Map(), grab: Map(), pressKey: "", press: 0.0}
+        return {layout: layout, badge: badge, icons: icons, hoverKey: "", status: "Saved", surfaceDepth: 0, fx: fx}
+    }
+
+    for item in [["expandMs", " 550 MS ", 550], ["magRadius", "1.57x", 1.57], ["magLift", "12 px", 12],
+        ["contextRefreshSec", "10 s", 10], ["warnTokensK", "80K", 80], ["glassOpacity", "92%", 92],
+        ["glassTint", "120%", 120], ["glassTint", "200", 140], ["glassTint", "10", 60],
+        ["jellyBounce", "150", 100], ["jellyBounce", "-10", 0], ["jellyBounce", "65%", 65],
+        ["breathScale", "40%", 40], ["breathScale", "-5", 0], ["breathScale", "150", 100],
+        ["expandMs", "-4", 150], ["expandMs", "9999", 800], ["magMaxScale", "1.456", 1.46]] {
+        parsed := ParseAndClampSettingInput(item[1], item[2])
+        Check(checks, parsed.ok && parsed.value = item[3], "Numeric input " item[2])
+    }
+    for invalid in ["", " ms ", "hello", "1.2.3", "55msx"]
+        Check(checks, !ParseAndClampSettingInput("expandMs", invalid).ok, "Reject numeric input " invalid)
+    Check(checks, SettingStepSize("magRadius") = 0.05 && SettingStepSize("quotaRefreshSec") = 5 && SettingStepSize("jellyBounce") = 5 && SettingStepSize("breathScale") = 5
+        && SettingStepSize("expandMs") = 10 && SettingStepSize("warnPct") = 1, "Numeric step sizes")
+    for ext in ["ico", "png"]
+        Check(checks, !!FileExist(A_ScriptDir "\assets\icons\ai-dock." ext), "Settings asset " ext)
+    path := A_Temp "\ai-dock-settings-" DllCall("GetCurrentProcessId") ".tmp"
+    s := DefaultSettings("right")
+    Check(checks, s.edge = "right" && s.magEnabled && s.magMaxScale = 1.44 && s.magLift = 13
+        && s.magRadius = 1.65 && s.glassOpacity = 88 && s.glassTint = 100 && !s.surfaceDepth && s.breathLevel = 1 && s.breathScale = 40 && s.hideDelayMs = 400
+        && s.expandMs = 420 && s.collapseMs = 280 && s.jellyBounce = 40 && s.controlMotion = 2 && s.controlMorph
+        && s.popoverDelayMs = 300 && s.showTelemetryPill && s.showSecondIsland && s.quotaRefreshSec = 60
+        && s.contextRefreshSec = 5 && s.showPaceTicks && s.warnTokensK = 150 && s.critTokensK = 250
+        && s.warnPct = 50 && s.critPct = 75 && !s.appOrder.Length && !s.disabledApps.Count, "Settings defaults")
+    Check(checks, s.codexCliRoute = "openai" && NormalizeCodexRoute("TANGMAO") = "tangmao"
+        && NormalizeCodexRoute(" tangmao ") = "tangmao" && NormalizeCodexRoute("weird") = "openai"
+        && NormalizeCodexRoute("") = "openai" && CodexRouteLabel("tangmao") = "TANGMAO"
+        && CodexRouteLabel("openai") = "OpenAI" && SettingsCodexRoute({}) = "openai", "Codex route helpers")
+    durs := ComputeAnimDurations({expandMs: 320, collapseMs: 190})
+    Check(checks, durs.islandOpenMs = 240 && durs.islandCloseMs = 150 && durs.popOpenMs = 220
+        && durs.popCloseMs = 140, "Legacy animation durations")
+    durs := ComputeAnimDurations(s)
+    Check(checks, durs.islandOpenMs > 240 && durs.islandCloseMs > 150 && durs.popOpenMs > 220
+        && durs.popCloseMs > 140, "Default animation durations scale up")
+    Check(checks, durs.settingsOpenMs = 386 && durs.settingsCloseMs = 266, "Default settings unfold durations")
+    durs := ComputeAnimDurations({expandMs: 800, collapseMs: 500})
+    Check(checks, durs.settingsOpenMs = 736 && durs.settingsCloseMs = 475, "Slow settings unfold durations")
+    durs := ComputeAnimDurations({expandMs: 150, collapseMs: 800})
+    Check(checks, durs.settingsOpenMs = 360 && durs.settingsCloseMs = 620, "Settings unfold duration limits")
+    Check(checks, durs.islandOpenMs = 113 && durs.islandCloseMs = 620 && durs.popOpenMs = 103
+        && durs.popCloseMs = 560, "Animation durations at slider limits")
+    for missing in [0, {}] {
+        durs := ComputeAnimDurations(missing)
+        Check(checks, durs.expandMs = 420 && durs.collapseMs = 280, "Animation defaults for missing settings " A_Index)
+    }
+    try {
+        s.appOrder := ["codex", "unknown", "CODEX", "Gemini"]
+        s.disabledApps["gEmInI"] := true
+        s.magEnabled := false
+        s.expandMs := 510, s.collapseMs := 235, s.breathScale := 65, s.surfaceDepth := 1
+        s.controlMotion := 1, s.controlMorph := false
+        routed := CloneSettings(s), routed.codexCliRoute := "tangmao"
+        SaveSettings(path, routed)
+        copy := LoadSettings(path)
+        Check(checks, copy.edge = "right" && !copy.magEnabled && copy.magMaxScale = 1.44
+            && copy.expandMs = 510 && copy.collapseMs = 235 && copy.breathScale = 65 && copy.surfaceDepth = 1
+            && copy.controlMotion = 1 && !copy.controlMorph && copy.codexCliRoute = "tangmao"
+            && copy.appOrder[4] = "Gemini" && copy.disabledApps.Has("GEMINI"), "Settings round trip")
+        ini := FileRead(path)
+        Check(checks, RegExMatch(ini, "m)^\[Settings\]$") && RegExMatch(ini, "m)^codexCliRoute=tangmao$"),
+            "Route stored in the Settings section")
+        copy.critTokensK := 1, copy.warnTokensK := 999, copy.warnPct := 90, copy.critPct := 30
+        copy.magMaxScale := 2, copy.magLift := -5, copy.hideDelayMs := 0, copy.contextRefreshSec := 90
+        copy.expandMs := 50, copy.collapseMs := 1200, copy.breathScale := 150, copy.surfaceDepth := 9, copy.controlMotion := 99
+        copy.codexCliRoute := "weird"
+        SaveSettings(path, copy)
+        copy := LoadSettings(path)
+        Check(checks, copy.warnTokensK = 300 && copy.critTokensK = 325 && copy.warnPct = 80 && copy.critPct = 85
+            && copy.expandMs = 150 && copy.collapseMs = 800 && copy.breathScale = 100 && copy.surfaceDepth = 1
+            && copy.magMaxScale = 1.65 && !copy.magLift && copy.hideDelayMs = 100 && copy.contextRefreshSec = 30
+            && copy.controlMotion = 2 && copy.codexCliRoute = "openai",
+            "Settings clamp and replace")
+        copy.surfaceDepth := -2
+        SaveSettings(path, copy)
+        Check(checks, LoadSettings(path).surfaceDepth = 0, "Surface depth lower clamp")
+    } finally {
+        if FileExist(path)
+            FileDelete(path)
+    }
+    data := ResolveEffectiveApps(apps, s)
+    Check(checks, data.orderedAll.Length = apps.Length && data.orderedAll[1].name = "Codex"
+        && data.orderedAll[2].name = "Gemini" && data.enabled[2].name = "ChatGPT"
+        && data.enabled.Length = apps.Length - 1, "Settings app order and filtering")
+    for app in apps
+        s.disabledApps[app.name] := true
+    data := ResolveEffectiveApps(apps, s)
+    Check(checks, data.enabled.Length = 1 && data.enabled[1].name = "Codex" && !data.disabled.Has("codex"),
+        "Settings keep first enabled")
+    ctx := {ok: true, hasTokens: true, tokens: 300000, pct: 78}
+    Check(checks, ComputeContextTier(ctx, copy) = 1 && ComputeContextTier(0, copy) = 0, "Custom token warning")
+    ctx.tokens := 325000
+    Check(checks, ComputeContextTier(ctx, copy) = 2, "Custom token critical")
+    ctx.hasTokens := false, ctx.pct := 85
+    Check(checks, ComputeContextTier(ctx, copy) = 2, "Custom ratio critical")
+    off := StepBreathState(NewBreathState(), 1, 1, 10, 8, 0, 1, true, 2, 0)
+    Check(checks, off.wave = 0.5 && !off.energy && off.alpha = 0.78 && off.floatPx = 0, "Breathing off")
+    subtleState := NewBreathState(), vividState := NewBreathState()
+    far := StepBreathState(NewBreathState(), 1, 1, 16, 16, 400, 1, true)
+    subtlePeak := vividPeak := -1, smooth := true
+    Loop 400 {
+        subtle := StepBreathState(subtleState, 1, 1, A_Index * 16, 16, 0, 1, true)
+        vivid := StepBreathState(vividState, 1, 1, A_Index * 16, 16, 0, 1, true, 0, 2)
+        if A_Index = 1
+            Check(checks, subtle.energy > far.energy && subtle.floatPx > far.floatPx, "Proximity lifts pill")
+        ; Measure continuous breathing separately from the transient double nudge.
+        smooth := smooth && subtle.baseFloatPx >= -0.5 && subtle.baseFloatPx <= 6
+            && (A_Index = 1 || Abs(subtle.baseFloatPx - previousFloat) < 0.3)
+        previousFloat := subtle.baseFloatPx
+        subtlePeak := Max(subtlePeak, subtle.baseFloatPx)
+        vividPeak := Max(vividPeak, vivid.baseFloatPx)
+    }
+    Check(checks, smooth && subtlePeak > 4 && vividPeak > subtlePeak, "Smooth subtle float and higher vivid peak")
+    for edge in ["left", "right", "top", "bottom"] {
+        fits := hits := clears := true
+        pill := ComputeDockedRect(edge, false, wa, 1.5, apps.Length)
+        shifted := ApplyBreathFloat(pill, edge, 2, 1.5)
+        Check(checks, shifted.x - pill.x = (edge = "left" ? 3 : edge = "right" ? -3 : 0)
+            && shifted.y - pill.y = (edge = "top" ? 3 : edge = "bottom" ? -3 : 0)
+            && shifted.w = pill.w && shifted.h = pill.h && shifted.vertical = pill.vertical, "Inward float " edge)
+        baseLength := pill.vertical ? pill.h : pill.w
+        for bs in [40, 100] {
+            previous := baseLength
+            for floatPx in [2, 8, 22] {
+                r := ApplyBreathFloat(pill, edge, floatPx, 1.5, bs)
+                lower := ApplyBreathFloat(pill, edge, floatPx, 1.5, bs = 100 ? 40 : 0)
+                length := pill.vertical ? r.h : r.w
+                offset := pill.vertical ? r.y - pill.y : r.x - pill.x
+                Check(checks, (pill.vertical ? r.w = pill.w : r.h = pill.h)
+                    && length > previous && length > (pill.vertical ? lower.h : lower.w)
+                    && Abs(offset + (length - baseLength) / 2) <= 0.5,
+                    "Centered breath stretch " edge " scale=" bs " float=" floatPx)
+                previous := length
+            }
+            r := ApplyBreathFloat(pill, edge, 0, 1.5, bs)
+            Check(checks, r.x = pill.x && r.y = pill.y && r.w = pill.w && r.h = pill.h,
+                "Breath returns to rest " edge " scale=" bs)
+        }
+        for scale in [1, 1.25, 1.5, 2] {
+            full := ComputeDockedRect(edge, true, wa, scale, apps.Length)
+            canvas := ComputeDockCanvasMetrics(edge, full, scale, 1.65, 22)
+            layout := ComputeMagLayout(edge, full, apps.Length, scale, 0, 1.65, 22)
+            targets := NewMagState(apps.Length).scales
+            Loop 74 * (apps.Length - 1) + 1 {
+                first := layout.items[1].base
+                axis := (full.vertical ? first.y : first.x) + (A_Index - 1) * scale
+                for i, item in layout.items
+                    targets[i] := ComputeMagTargetScale(axis, full.vertical ? item.base.y : item.base.x, 2.2 * 74 * scale, 1.65)
+                UpdateMagLayout(layout, full, scale, targets, 1.65, 22)
+                grip := layout.grip, cap := layout.capsule
+                hits := hits && HitTestMagLayout(layout, grip.x + grip.w / 2, grip.y + grip.h / 2) = -1
+                    && HitTestMagLayout(layout, grip.x + grip.w - 9 * scale, grip.y + grip.h - 9 * scale) = -1
+                    && HitTestMagLayout(layout, layout.items[1].cx, layout.items[1].cy) = 1
+                fits := fits && cap.x > -canvas.padL && cap.y > -canvas.padT
+                    && cap.x + cap.w < full.w + canvas.padR && cap.y + cap.h < full.h + canvas.padB
+                for item in layout.items {
+                    radius := item.rOuter + Round(4 * scale) * (1 + 0.35 * (item.scale - 1)) / 2
+                    distance := Abs(item.dotX - item.cx) + Abs(item.dotY - item.cy)
+                    near := edge = "left" || edge = "top"
+                    innerRim := near ? (full.vertical ? full.w : full.h) + item.rimBulge : -item.rimBulge
+                    clears := clears && Abs(Abs(item.barAxis - innerRim) - 5.8 * scale) < 0.0001
+                        && (item.factor > 0 || distance > radius + Round(3 * scale) / 2)
+                    fits := fits && item.cx - radius > -canvas.padL && item.cy - radius > -canvas.padT
+                        && item.cx + radius < full.w + canvas.padR && item.cy + radius < full.h + canvas.padB
+                }
+            }
+        }
+        Check(checks, hits, "Grip and first app " edge)
+        Check(checks, clears, "Indicator follows shelf and clears resting ring " edge)
+        Check(checks, fits, "Maximum zoom and lift inside canvas " edge)
+    }
+    before := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
+    ; Exercise the real apply callback with inert timers and no desktop window scan.
+    owner := {base: AIDock.Prototype, scale: 1.5, rawScale: 1.5, allApps: apps, allIcons: Map(), settings: DefaultSettings(),
+        settingsPath: path, statePath: path ".state", appStateStore: Map(), wantedExes: Map(), magFrame: {},
+        edge: "left", wa: wa, contexts: Map(), contextRevision: 0, lastContextRefresh: 0, expandT: 1, expandMotion: 0,
+        pillMorphT: 0, islandRect: 0, popVisible: false, dockCacheBmp: 0, pillCacheBmp: 0, islandCacheBmp: 0,
+        dockSurface: LayeredSurface(), popDisplay: 0, popMotion: 0, popCacheBmp: 0, framePeriod: 8, quotaTimer: (*) => 0, startupLink: path ".lnk", dragging: false,
+        dockState: {expanded: true, stickyOpen: true}, snapMotion: 0, contextMenuOpen: false, contextMenu: 0}
+    owner.DefineProp("RefreshWindows", {Call: (*) => 0})
+    for i, icon in LoadDockIcons(apps, 69) {
+        owner.allIcons[apps[i].name] := icon
+        owner.appStateStore[apps[i].name] := {hwnd: i, appId: "app" i}
+    }
+    win := SettingsWindow(owner, ObjBindMethod(owner, "OnSettingsChanged"))
+    try {
+        area := {l: -1200, t: -100, r: 0, b: 800}
+        peak := EvalAppleSpring(0.26, 100)
+        for scale in [1, 1.25, 1.5, 2] {
+            for edge in ["top", "bottom", "left", "right"] {
+                anchor := ComputeDockedRect(edge, true, wa, scale, apps.Length)
+                target := ComputeSettingsTargetRect(edge, anchor, wa, scale, Round(620 * scale), Round(476 * scale))
+                start := ComputeSettingsAnimatedRect(target, scale, 0, anchor)
+                over := ComputeSettingsAnimatedRect(target, scale, peak, anchor, edge)
+                rest := ComputeSettingsAnimatedRect(target, scale, 1, anchor)
+                centered := target.x = wa.l + (wa.r - wa.l - target.w) // 2
+                    && target.y = wa.t + (wa.b - wa.t - target.h) // 2
+                switch edge {
+                    case "top":
+                        aligned := start.y + start.h = anchor.y + anchor.h && centered
+                            && over.x = target.x && over.y = target.y && over.w = target.w && over.h = target.h
+                    case "bottom":
+                        aligned := start.y = anchor.y && centered
+                            && over.x = target.x && over.y = target.y && over.w = target.w && over.h = target.h
+                    case "left":
+                        aligned := start.x + start.w = anchor.x + anchor.w && centered
+                            && over.x = target.x && over.y = target.y && over.w = target.w && over.h = target.h
+                    case "right":
+                        aligned := start.x = anchor.x && centered
+                            && over.x = target.x && over.y = target.y && over.w = target.w && over.h = target.h
+                }
+                side := edge = "left" || edge = "right"
+                Check(checks, side ? start.h = Round(target.h * 0.24) && start.w = Max(Round(42 * scale), Round(anchor.w * 0.6))
+                    : start.w = Round(target.w * 0.24) && start.h = Max(Round(42 * scale), Round(anchor.h * 0.6)),
+                    "Settings narrow origin " edge " scale=" scale)
+                Check(checks, aligned && rest.x = target.x && rest.y = target.y && rest.w = target.w && rest.h = target.h,
+                    "Settings unfold clamps the spring and settles " edge " scale=" scale)
+            }
+            layout := BuildContextMenuLayout(true, scale)
+            valid := layout.items.Length = 4 && layout.items[2].checked && !BuildContextMenuLayout(false, scale).items[2].checked
+                && layout.items[4].label = "Hide Dock" && layout.h = 162
+            for i, key in ["settings", "pin", "refresh", "hide"] {
+                cy := [25, 69, 103, 137][i]
+                valid := valid && ContextMenuHitTest(layout, 103 * scale, cy * scale) = key
+                    && ContextMenuHitTest(layout, 200 * scale, cy * scale) = ""
+            }
+            Check(checks, valid && ContextMenuHitTest(layout, 50 * scale, 47 * scale) = ""
+                && ContextMenuHitTest(layout, 6 * scale, 8 * scale) = "settings", "Menu hit zones scale=" scale)
+            margin := Round(10 * scale)
+            tl := ComputeContextMenuRect(-1200, -100, "bottom", area, scale)
+            br := ComputeContextMenuRect(0, 800, "right", area, scale)
+            Check(checks, tl.x = area.l + margin && tl.y = area.t + margin && !tl.originX && !tl.originY
+                && br.x + br.w = area.r - margin && br.y + br.h = area.b - margin && br.originX = 1 && br.originY = 1,
+                "Menu clamps to work area scale=" scale)
+            full := ComputeContextMenuRect(-600, 300, "left", area, scale)
+            above := ComputeContextMenuRect(-60, 400, "bottom", area, scale)
+            start := ComputeContextMenuAnimatedRect(full, scale, 0)
+            bottomStart := ComputeContextMenuAnimatedRect(above, scale, 0)
+            over := ComputeContextMenuAnimatedRect(full, scale, peak)
+            rest := ComputeContextMenuAnimatedRect(full, scale, 1)
+            Check(checks, full.x = -600 - Round(16 * scale) && full.y = 300 + Round(6 * scale)
+                && above.x + above.w = -60 + Round(16 * scale) && above.y + above.h = 400 - Round(6 * scale)
+                && start.w < full.w && start.y < full.y && bottomStart.y + bottomStart.h > above.y + above.h
+                && over.w > full.w && over.h > full.h && rest.x = full.x && rest.y = full.y && rest.w = full.w && rest.h = full.h,
+                "Menu flips, springs and settles scale=" scale)
+        }
+        clamped := ComputeSettingsTargetRect("right", {x: -1200, y: -100, w: 92, h: 92}, area, 1, 620, 476)
+        Check(checks, clamped.x = -910 && clamped.y = 112, "Settings centers on negative monitor coordinates")
+        source := {x: -1000, y: 2000}
+        pulled := ComputeSettingsAnimatedRect(win.rect, win.scale, 0, source)
+        plain := ComputeSettingsAnimatedRect(win.rect, win.scale, 0)
+        over := ComputeSettingsAnimatedRect(win.rect, win.scale, peak, source)
+        rest := ComputeSettingsAnimatedRect(win.rect, win.scale, 1, source)
+        Check(checks, pulled.w < rest.w && pulled.x = plain.x - Round(70 * win.scale)
+            && pulled.y = plain.y + Round(52 * win.scale) && over.w = rest.w && over.h = rest.h
+            && over.x = rest.x && over.y = rest.y
+            && rest.x = win.rect.x && rest.y = win.rect.y && rest.w = win.rect.w && rest.h = win.rect.h,
+            "Settings directional pull, default offset and clamped spring")
+        baseline := GdiCount()
+        full := ComputeContextMenuRect(-600, 300, "left", area, owner.scale)
+        frame := {layout: BuildContextMenuLayout(true, owner.scale), hoverKey: "pin"}
+        painted := DrawDockDib(full, PaintContextMenuGlass.Bind(frame))
+        frame.pressKey := "pin", frame.glassOpacity := 55
+        frame.glowMs := 1300, frame.pointerLocal := {x: 45, y: 4}
+        painted := painted && DrawDockDib(full, PaintContextMenuGlass.Bind(frame))
+        delta := GdiCount() - baseline
+        Check(checks, painted && delta = 0, "Menu off-screen hover and press GDI delta " delta)
+
+        ; Build the real menu without displaying it or activating Settings.
+        foreground := DllCall("GetForegroundWindow", "Ptr")
+        baseline := GdiCount()
+        popup := owner.contextMenu := DockContextMenu(owner)
+        try {
+            popup.fullRect := full, popup.opened := true
+            popup.motion := {from: 0, to: 1, start: 100}
+            popup.EnsureCache()
+            cached := popup.cacheBmp
+            popup.Step(100)
+            Check(checks, cached && popup.cacheBmp = cached && popup.IsAnimating() && popup.IsOpen()
+                && popup.curRect.w < full.w && !DllCall("IsWindowVisible", "Ptr", popup.gui.Hwnd), "Hidden menu opening cache")
+            popup.motion.from := 0.25
+            popup.Step(100)
+            Check(checks, popup.t = 0.25 && popup.surface.lastBmp = cached && popup.cacheBmp = cached,
+                "Menu unfolding reuses the cached interior")
+            popup.Step(1000)
+            Check(checks, popup.IsVisible() && !popup.IsAnimating() && popup.curRect.w = full.w
+                && popup.surface.lastBmp = cached, "Menu settles using cached bitmap")
+            popup.Step(1024)
+            popup.Step(1032)
+            popup.Step(1052)
+            Check(checks, popup.cacheBmp = cached && popup.surface.lastBmp = cached,
+                "Menu stays on the static interior with no idle repaint")
+            ; Route the real action into a recorder so Show and WinActivate stay outside the test.
+            owner.settingsWin := {Show: (self, pt) => self.origin := pt}
+            owner.OpenSettings("Settings...", 2, 0)
+            Check(checks, owner.settingsWin.origin = 0, "Tray Settings uses default animation origin")
+            rowX := Round(103 * owner.scale), rowY := Round(25 * owner.scale)
+            point := rowX | (rowY << 16)
+            popup.Mouse(0, rowX | (Round(69 * owner.scale) << 16), 0x201, popup.gui.Hwnd)
+            popup.Mouse(0, point, 0x202, popup.gui.Hwnd)
+            Check(checks, popup.IsOpen() && !owner.settingsWin.origin, "Menu ignores release on a different row")
+            popup.Mouse(0, point, 0x201, popup.gui.Hwnd)
+            popup.Mouse(0, point, 0x202, popup.gui.Hwnd)
+            origin := owner.settingsWin.origin
+            Check(checks, origin && origin.x = full.x + rowX && origin.y = full.y + rowY && !popup.IsOpen(),
+                "Menu Settings transition starts at row center")
+            popup.Step(popup.motion.start + 30)
+            Check(checks, !popup.IsOpen() && popup.IsAnimating() && popup.t > 0 && popup.t < 1, "Menu spring close")
+            popup.Step(popup.motion.start + 1000)
+            Check(checks, !popup.IsVisible() && !popup.cacheBmp && !DllCall("IsWindowVisible", "Ptr", popup.gui.Hwnd),
+                "Menu releases cache after close")
+            popup.scale := 2
+            popup.opened := true, popup.t := 1
+            popup.Step(2000)
+            popup.OnDisplayChange(1.5)
+            Check(checks, popup.scale = 1.5 && !popup.cache.image && !popup.surface.dc && !popup.IsOpen(),
+                "Display change clears menu surfaces and closes menu")
+            Check(checks, !popup.cacheBmp && !popup.IsVisible() && !DllCall("IsWindowVisible", "Ptr", popup.gui.Hwnd),
+                "Immediate menu close stays hidden")
+        } finally {
+            popup.Dispose()
+            owner.contextMenu := owner.settingsWin := 0
+        }
+        delta := GdiCount() - baseline
+        Check(checks, delta = 0 && foreground = DllCall("GetForegroundWindow", "Ptr"), "Menu lifecycle preserves focus, GDI delta " delta)
+        Check(checks, win.badge && win.handles.Length = 2, "Settings PNG and both window icons loaded")
+    for tab in SettingsTabs() {
+            layout := BuildSettingsLayout(tab, s, data, owner.scale)
+            frame := {layout: layout, badge: win.badge, icons: owner.allIcons, hoverKey: "close", status: "Saved"}
+            frame.glowMs := 1800, frame.pointerLocal := {x: 150, y: 6}
+            valid := true
+            if tab = "Appearance" {
+                Check(checks, layout.rows.Length = 9 && layout.rowStep = 43 && layout.rowBaseY = 63
+                    && layout.rows[7].label = "Surface Depth" && layout.rows[9].label = "Breath Stretch"
+                    && !layout.controls.Has("borderGlow") && !layout.controls.Has("glowNeon"),
+                    "Nine appearance rows retain breathing without border lights")
+            } else if tab = "Behavior" {
+                Check(checks, layout.rows.Length = 11 && layout.rowStep = 36
+                    && layout.controls["controlMotion.1"].label = "Off" && layout.controls["controlMotion.2"].label = "Smooth"
+                    && layout.controls["controlMotion.3"].label = "Spring" && layout.controls["controlMorph"].kind = "toggle"
+                    && layout.controls["codexCliRoute.1"].label = "OpenAI" && layout.controls["codexCliRoute.2"].label = "TANGMAO"
+                    && layout.controls["codexCliRoute.1"].value = "openai" && layout.controls["codexCliRoute.1"].selected
+                    && !layout.controls["codexCliRoute.2"].selected,
+                    "Control motion and CLI route settings fit Behavior")
+            }
+            for key, c in layout.controls {
+                hit := SettingsHitTest(layout, (c.x + c.w / 2) * layout.scale, (c.y + c.h / 2) * layout.scale)
+                valid := valid && hit = (c.locked ? "" : key)
+            }
+            Check(checks, valid, "Settings control geometry " tab)
+            Check(checks, DrawDockDib(win.rect, PaintSettingsGlass.Bind(frame)), "Settings off-screen " tab)
+            win.surface.PresentPainted(win.rect, PaintSettingsGlass.Bind(frame), win.gui.Hwnd)
+        }
+        paintBase := GdiCount()
+        clean := LayeredSurface(), interrupted := LayeredSurface()
+        try {
+            scale := 2.0
+            sample := {layout: BuildSettingsLayout("Appearance", s, data, scale), badge: win.badge,
+                icons: owner.allIcons, hoverKey: "close", status: "Saved"}
+            reference := clean.RenderToSelf(1240, 952, PaintSettingsGlass.Bind(sample))
+            probe := {attempted: false, ran: false, blocked: false, scaled: false}
+            sample.DefineProp("status", {Get: ReenterOnStatus.Bind(interrupted, probe)})
+            actual := interrupted.RenderToSelf(1240, 952, PaintSettingsGlass.Bind(sample))
+            Check(checks, probe.attempted && probe.blocked && !probe.ran && probe.scaled && !interrupted.painting,
+                "Nested Settings render blocked with 2x transform intact")
+            for pt in [[84, 103], [168, 207], [336, 414], [1180, 58]]
+                Check(checks, TestPixelArgb(actual, pt[1], pt[2]) = TestPixelArgb(reference, pt[1], pt[2]),
+                    "Settings matches clean 2x render at " pt[1] "," pt[2])
+        } finally {
+            interrupted.Dispose()
+            clean.Dispose()
+        }
+        Check(checks, GdiCount() = paintBase && !DllCall("IsWindowVisible", "Ptr", win.gui.Hwnd),
+            "Nested render stays hidden with zero GDI delta")
+        depthBase := GdiCount()
+        sLayout := BuildSettingsLayout("Appearance", s, data, 1)
+        sf0 := {layout: sLayout, badge: win.badge, icons: owner.allIcons, hoverKey: "tab.Behavior", status: "Saved", surfaceDepth: 0}
+        sf1 := sf0.Clone(), sf1.surfaceDepth := 1
+        sb0 := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf0))
+        sb1 := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf1))
+        try Check(checks, TestPixelArgb(sb0, 310, 3) != TestPixelArgb(sb1, 310, 3),
+            "Settings Liquid vs Sculpted depth rendering differs")
+        finally {
+            DisposeCachedBitmap(&sb0)
+            DisposeCachedBitmap(&sb1)
+        }
+        ; The panel is covered by the backdrop plus a translucent tint, not by an opaque plate.
+        sf2 := sf0.Clone(), sf2.glassOpacity := 55
+        plateBmp := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf2))
+        try Check(checks, TestPixelAlpha(plateBmp, 310, 240) = 255 && TestPixelAlpha(plateBmp, 100, 300) = 255
+            && TestPixelAlpha(plateBmp, 0, 0) = 0, "Settings panel stays covered with a transparent corner")
+        finally DisposeCachedBitmap(&plateBmp)
+        ; With a backdrop behind it the panel is no longer a flat plate: the blurred pixels reach
+        ; the surface through the tint.
+        probeStore := NewBackdrop()
+        try {
+            probeStore.captured := true
+            probeStore.image := RenderToCachedBitmap(620, 476, (g) => GlassShape(g, 0, 0, 620, 476, 0, 0xFFFF00FF))
+            sf3 := sf2.Clone(), sf3.backdrop := probeStore
+            tinted := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf3))
+            plain := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf2))
+            try Check(checks, TestPixelArgb(tinted, 60, 250) != TestPixelArgb(plain, 60, 250)
+                && ((TestPixelArgb(tinted, 60, 250) >> 16) & 255) > ((TestPixelArgb(plain, 60, 250) >> 16) & 255),
+                "Settings panel shows the backdrop through a translucent tint")
+            finally {
+                DisposeCachedBitmap(&tinted)
+                DisposeCachedBitmap(&plain)
+            }
+        } finally FreeBackdrop(probeStore)
+        fxA := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1000)
+        fxMid := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1090)
+        fxB := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1400)
+        Check(checks, !fxA.done && fxA.v = 0 && !fxMid.done && fxMid.v > 1 && fxB.done && fxB.v = 3,
+            "Fx motion endpoints and mid-spring")
+        fxPeak := 0.0
+        Loop 40
+            fxPeak := Max(fxPeak, FxStepMotion({from: 0, to: 1, start: 0, dur: 240, bounce: 100}, A_Index * 6).v)
+        Check(checks, fxPeak > 1.02 && fxPeak < 1.7, "Fx spring overshoot " Round(fxPeak, 2))
+        thumbMin := 1.0, thumbPeak := 0.0, thumbArc := 0.0
+        Loop 40 {
+            step := FxStepMotion({from: 0, to: 1, start: 0, dur: 240, bounce: 0}, A_Index * 6)
+            thumbMin := Min(thumbMin, step.v), thumbPeak := Max(thumbPeak, step.v), thumbArc := Max(thumbArc, step.arc)
+        }
+        Check(checks, thumbMin >= 0 && thumbPeak <= 1.0 && thumbArc > 0.99,
+            "Slider transition has no position overshoot and separate morph arc")
+        fxBase := fxBmp := fxCalm := fxSlide := fxKnob := fxSquash := fxMorph := fxTab := 0
+        fxKnobOpp := sLayout.controls["magEnabled"].value ? 0.0 : 1.0
+        try {
+            fxBase := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf0))
+            fxBmp := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map(), knob: Map(), thumb: Map(), pressKey: "", press: 0.0})))
+            fxCalm := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map("edge", 1.0), knob: Map(), thumb: Map(), pressKey: "", press: 0.0})))
+            fxSlide := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map("edge", 1.5), knob: Map(), thumb: Map(), pressKey: "", press: 0.0})))
+            fxKnob := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map(), knob: Map("magEnabled", fxKnobOpp), thumb: Map(), pressKey: "", press: 0.0})))
+            fxSquash := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map(), knob: Map(), thumb: Map(), pressKey: "magEnabled", press: 1.0})))
+            fxMorph := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map("edge", 1.0), knob: Map(), thumb: Map(), morph: Map("edge", 1.0), pressKey: "", press: 0.0})))
+            fxTab := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
+                FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map("tabs", 1.0), knob: Map(), thumb: Map(), morph: Map("tabs", 1.0), pressKey: "", press: 0.0})))
+            Check(checks, TestPixelArgb(fxBmp, 420, 74) = TestPixelArgb(fxBase, 420, 74)
+                && TestPixelArgb(fxBmp, 575, 128) = TestPixelArgb(fxBase, 575, 128)
+                && TestPixelArgb(fxCalm, 420, 74) = TestPixelArgb(fxBase, 420, 74)
+                && TestPixelArgb(fxCalm, 441, 74) = TestPixelArgb(fxBase, 441, 74),
+                "Idle settings render matches settled fx")
+            Check(checks, TestPixelArgb(fxSlide, 420, 74) != TestPixelArgb(fxBase, 420, 74)
+                && TestPixelArgb(fxSlide, 470, 74) != TestPixelArgb(fxBase, 470, 74),
+                "Segment pill slides off its settled cell")
+            Check(checks, TestPixelArgb(fxKnob, 575, 128) != TestPixelArgb(fxBase, 575, 128)
+                && TestPixelArgb(fxKnob, 557, 128) != TestPixelArgb(fxBase, 557, 128),
+                "Toggle knob animates independently of the stored value")
+            Check(checks, TestPixelArgb(fxSquash, 547, 128) != TestPixelArgb(fxBase, 547, 128),
+                "Press feedback compresses the toggle")
+            morphDiff := false
+            for px in [411, 412, 413, 469, 470, 471]
+                for py in [64, 70, 74, 80, 84]
+                    if TestPixelArgb(fxMorph, px, py) != TestPixelArgb(fxCalm, px, py)
+                        morphDiff := true
+            Check(checks, morphDiff, "Segment thumb morphs without changing its travel")
+            Check(checks, TestPixelArgb(fxTab, 80, 100) != TestPixelArgb(fxBase, 80, 100)
+                && TestPixelArgb(fxTab, 80, 145) != TestPixelArgb(fxBase, 80, 145),
+                "Settings tabs use one animated vertical thumb")
+        } finally {
+            if fxBase
+                DisposeCachedBitmap(&fxBase)
+            if fxBmp
+                DisposeCachedBitmap(&fxBmp)
+            if fxCalm
+                DisposeCachedBitmap(&fxCalm)
+            if fxSlide
+                DisposeCachedBitmap(&fxSlide)
+            if fxKnob
+                DisposeCachedBitmap(&fxKnob)
+            if fxSquash
+                DisposeCachedBitmap(&fxSquash)
+            if fxMorph
+                DisposeCachedBitmap(&fxMorph)
+            if fxTab
+                DisposeCachedBitmap(&fxTab)
+        }
+        hoverRest := hoverTab := hoverSeg := linkedHover := linkedGrab := 0
+        try {
+            restRich := RichFxSampleFrame(sLayout, win.badge, owner.allIcons)
+            tabRich := RichFxSampleFrame(sLayout, win.badge, owner.allIcons)
+            tabRich.hoverKey := "tab.Behavior", tabRich.fx.hover["tab.Behavior"] := 1.0
+            segRich := RichFxSampleFrame(sLayout, win.badge, owner.allIcons)
+            segRich.hoverKey := "edge.4", segRich.fx.hover["edge.4"] := 1.0
+            linkRich := RichFxSampleFrame(sLayout, win.badge, owner.allIcons)
+            linkRich.hoverKey := "magRadius", linkRich.fx.hover["magRadius"] := 1.0
+            grabRich := RichFxSampleFrame(sLayout, win.badge, owner.allIcons)
+            grabRich.captureKey := "magRadius", grabRich.fx.grab["magRadius"] := 1.0
+            hoverRest := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(restRich))
+            hoverTab := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(tabRich))
+            hoverSeg := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(segRich))
+            linkedHover := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(linkRich))
+            linkedGrab := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(grabRich))
+            Check(checks, TestPixelArgb(hoverTab, 80, 145) != TestPixelArgb(hoverRest, 80, 145),
+                "Unselected tab hover paints an independent glass capsule")
+            Check(checks, TestPixelArgb(hoverSeg, 557, 74) != TestPixelArgb(hoverRest, 557, 74),
+                "Unselected segment hover paints its own glass capsule")
+            Check(checks, TestPixelArgb(linkedHover, 519, 257) != TestPixelArgb(hoverRest, 519, 257)
+                && TestPixelArgb(linkedGrab, 519, 257) != TestPixelArgb(hoverRest, 519, 257),
+                "Slider hover and grab illuminate the linked numeric well")
+        } finally {
+            for _, bmp in [hoverRest, hoverTab, hoverSeg, linkedHover, linkedGrab]
+                if bmp {
+                    temp := bmp
+                    DisposeCachedBitmap(&temp)
+                }
+        }
+        mRect := {x: 0, y: 0, w: 206, h: 162}
+        mf0 := {layout: BuildContextMenuLayout(true, 1), hoverKey: "settings", surfaceDepth: 0}
+        mf1 := mf0.Clone(), mf1.surfaceDepth := 1
+        mb0 := RenderToCachedBitmap(mRect.w, mRect.h, PaintContextMenuGlass.Bind(mf0))
+        mb1 := RenderToCachedBitmap(mRect.w, mRect.h, PaintContextMenuGlass.Bind(mf1))
+        try Check(checks, TestPixelArgb(mb0, 103, 3) != TestPixelArgb(mb1, 103, 3),
+            "Context menu Liquid vs Sculpted depth rendering differs")
+        finally {
+            DisposeCachedBitmap(&mb0)
+            DisposeCachedBitmap(&mb1)
+        }
+        Check(checks, GdiCount() = depthBase, "Settings and menu depth comparison GDI delta " (GdiCount() - depthBase))
+        owner.ApplySettings(false, true)
+        win.Sync()
+        baseline := GdiCount()
+        shrink := ComputeSettingsFitScale({l: 0, t: 0, r: 1920, b: 980}, 2.5)
+        Check(checks, ComputeSettingsFitScale(wa, 2) = 2 && shrink < 2.5 && Round(476 * shrink) <= 930,
+            "Settings fit large and short displays")
+        testOwner := owner.Clone()
+        testOwner.scale := 2
+        testOwner.frameTimer := (*) => 0
+        testOwner.DefineProp("SetFrameRate", {Call: (self, period) => self.requestedPeriod := period})
+        panel := SettingsWindow(testOwner, (*) => 0)
+        try {
+            panel.WarmUp()
+            testOwner.wa := {l: 0, t: 0, r: 1920, b: 1032}
+            testOwner.scale := 1.25
+            panel.OnDisplayChange(testOwner.scale)
+            Check(checks, !panel.visible && !DllCall("IsWindowVisible", "Ptr", panel.gui.Hwnd)
+                && panel.scale = 1.25 && panel.rect.w = 775 && panel.rect.h = 595 && !panel.uiCacheBmp,
+                "Hidden settings resize without showing")
+            ; Exercise the visible paint path with the native window still hidden.
+            panel.visible := true
+            panel.userDragged := true
+            panel.rect.x := 2400, panel.rect.y := 1500
+            panel.OnDisplayChange(testOwner.scale)
+            Check(checks, panel.rect.x > 0 && panel.rect.y > 0 && panel.rect.x + panel.rect.w < 1920
+                && panel.rect.y + panel.rect.h < 1032, "Dragged settings clamp inside reduced work area")
+            panel.userDragged := false
+            testOwner.wa := wa
+            testOwner.scale := 2
+            panel.OnDisplayChange(testOwner.scale)
+            Check(checks, panel.scale = 2 && panel.rect.w = 1240 && panel.rect.h = 952
+                && panel.uiCacheBmp && panel.uiCacheSig = panel.ComputeUiCacheSig()
+                && panel.uiCache.w = 1240 && panel.uiCache.h = 952 && !panel.inPaint
+                && !DllCall("IsWindowVisible", "Ptr", panel.gui.Hwnd), "Settings rebuild visible snapshot at 200%")
+            panel.HideImmediate()
+            panel.WarmUp()
+            panel.SetDockAnchor(true)
+            panel.visible := true
+            panel.animMotion := {from: 0, to: 1, start: 1000}
+            panel.StartAnimTimer()
+            Check(checks, testOwner.requestedPeriod = 8, "Settings requests the shared 8 ms frame timer")
+            total := worst := overBudget := 0
+            frames := Ceil(ComputeAnimDurations(testOwner.settings).settingsOpenMs / 8)
+            Loop frames {
+                stamp := NowMs()
+                panel.StepAnim(1000 + (A_Index - 1) * 8)
+                elapsed := NowMs() - stamp
+                total += elapsed, worst := Max(worst, elapsed)
+                overBudget += elapsed >= 8
+            }
+            panel.StepAnim(1000 + frames * 8)
+            Check(checks, !panel.animMotion && panel.animT = 1 && panel.rect.w = 1240 && panel.rect.h = 952
+                && !DllCall("IsWindowVisible", "Ptr", panel.gui.Hwnd), "Settings 200% hidden animation settles")
+            FileAppend(Format("BENCH Settings {}x{} frames={} mean={:.3f}ms max={:.3f}ms >=8ms={}",
+                panel.rect.w, panel.rect.h, frames, total / frames, worst, overBudget) Chr(10), "*")
+        } finally panel.Dispose()
+        Check(checks, GdiCount() = baseline, "Settings 200% warm-up and unfold GDI delta " (GdiCount() - baseline))
+        win.WarmUp()
+        warmed := win.uiCacheBmp, layoutBefore := win.layout, warmCount := GdiCount()
+        win.WarmUp()
+        Check(checks, warmed && win.layout = layoutBefore && win.uiCacheSig == win.ComputeUiCacheSig()
+            && !DllCall("IsWindowVisible", "Ptr", win.gui.Hwnd) && foreground = DllCall("GetForegroundWindow", "Ptr"),
+            "Settings hidden warm-up preserves focus and reuses layout")
+        win.InvalidateCache()
+        invalidated := win.uiCacheSig = ""
+        win.WarmUp()
+        Check(checks, invalidated && win.layout != layoutBefore && win.uiCacheSig != "" && GdiCount() = warmCount,
+            "Settings warm cache invalidation redraws in place")
+        layoutBefore := win.layout
+        win.PrepareSnapshot()
+        win.visible := true
+        win.SetDockAnchor(true)
+        win.baseRect := win.rect.Clone()
+        win.animMotion := {from: 0, to: 1, start: NowMs()}
+        win.StepAnim(win.animMotion.start)
+        Check(checks, win.layout = layoutBefore && win.uiCacheBmp = warmed && GdiCount() = warmCount,
+            "Settings opening reuses pre-warmed DIB without repaint")
+        cached := win.uiCacheBmp
+        win.animT := 0.25
+        win.PresentAnimFrame()
+        x := win.curRect.w / 2 + 16, y := win.curRect.h / 2 - 12
+        win.MapUnfoldPoint(&x, &y)
+        Check(checks, x = win.rect.w / 2 + 16 && y = win.rect.h / 2 - 12, "Settings centered crop hit testing")
+        Check(checks, cached && !win.surface.lastBmp && win.curRect.w < win.rect.w
+            && !DllCall("IsWindowVisible", "Ptr", win.gui.Hwnd), "Settings hidden opening snapshot")
+        px := win.curRect.w // 2
+        lit := TestPixelArgb(win.surface.image, px, 1)
+        win.PresentAnimFrame()
+        Check(checks, lit = TestPixelArgb(win.surface.image, px, 1) && win.uiCacheBmp = cached,
+            "Settings rim stays put at quarter expansion without glow")
+        win.animMotion.start -= 1000
+        win.StepAnim()
+        Check(checks, win.uiCacheBmp = cached && !win.animMotion && win.animT = 1 && win.surface.lastBmp = cached
+            && win.surface.lastW = win.rect.w, "Settings settles with original full resolution snapshot")
+        layoutBefore := win.layout, sigBefore := win.uiCacheSig
+        guardBase := GdiCount()
+        try {
+            win.inPaint := true, win.paintPending := false
+            win.Paint()
+            Check(checks, win.paintPending && win.inPaint && win.layout = layoutBefore
+                && win.uiCacheBmp = cached && win.uiCache.image = cached && win.uiCacheSig == sigBefore,
+                "Nested Settings paint requests a retry without rebuilding the snapshot")
+        } finally {
+            win.inPaint := false, win.paintPending := false
+        }
+        Check(checks, GdiCount() = guardBase && !DllCall("IsWindowVisible", "Ptr", win.gui.Hwnd),
+            "Settings paint guards stay hidden with zero GDI delta")
+        cached := win.uiCacheBmp, repaintBefore := GdiCount()
+        Loop 6
+            win.Paint()
+        Check(checks, cached && win.uiCacheBmp = cached && GdiCount() = repaintBefore,
+            "Steady panel reuses the UI cache and GDI handles")
+        ; A steady panel must not repaint: an unchanged signature keeps the cached snapshot.
+        layoutRef := win.layout, sigRef := win.uiCacheSig
+        win.Paint()
+        Check(checks, win.layout = layoutRef && win.uiCacheSig == sigRef && win.uiCacheBmp = cached,
+            "Unchanged signature skips the snapshot repaint")
+        ; A frame dropped while a surface is busy has to be replayed on the next tick.
+        win.animMotion := {from: 0, to: 1, start: NowMs()}
+        win.surface.painting := true
+        win.PresentAnimFrame()
+        dropped := win.animFramePending
+        win.surface.painting := false
+        win.StepAnim(win.animMotion.start)
+        Check(checks, dropped && !win.animFramePending && win.animT = 0 && win.curRect.w < win.rect.w,
+            "Dropped animation frame is replayed")
+        win.animMotion := 0, win.animT := 1, win.curRect := win.rect
+        ; Hit tests read curRect, so a title bar drag has to move it as well.
+        dragRect := win.rect.Clone()
+        win.curRect := dragRect.Clone()
+        win.captureKey := "drag", win.grabX := 0, win.grabY := 0
+        win.Mouse(0, 40 | (20 << 16), 0x200, win.gui.Hwnd)
+        Check(checks, win.rect.x = dragRect.x + 40 && win.rect.y = dragRect.y + 20
+            && win.curRect.x = win.rect.x && win.curRect.y = win.rect.y,
+            "Title bar drag keeps curRect in sync")
+        win.captureKey := "", win.userDragged := false
+        win.rect := dragRect, win.curRect := dragRect.Clone(), win.baseRect := dragRect.Clone()
+        win.InvalidateStartup()
+        Check(checks, win.StartupEnabled() = owner.IsStartupEnabled() && win.startupCached,
+            "Startup state is read once per cache window")
+        Check(checks, CodexRouteKeyAvailable() = CodexRouteKeyAvailable(true), "TANGMAO key probe is cached")
+        initialRect := win.rect.Clone(), initialEdge := win.animEdge, initialOwnerEdge := owner.edge
+        win.animEdge := "top", owner.edge := "top"
+        win.baseRect := {x: 100, y: 100, w: win.rect.w, h: win.rect.h}
+        win.rect := win.baseRect.Clone(), win.curRect := win.rect
+        owner.popDisplay := {fullRect: {x: 140, y: 60, w: 80, h: 100}}
+        owner.popMotion := {to: 1}
+        Loop 120
+            win.UpdateYield(A_Index * 16)
+        Check(checks, win.rect.x = 100 && win.rect.y = 100 && win.baseRect.y = 100
+            && win.curRect = win.rect && win.uiCacheBmp = cached && !win.HasOwnProp("yieldState"),
+            "Opening popover leaves Settings exactly where it is")
+        owner.popMotion := owner.popDisplay := 0
+        owner.mag.active := true, owner.magLayout.maxBulge := 20
+        Loop 120
+            win.UpdateYield(1920 + A_Index * 16)
+        Check(checks, win.rect.x = 100 && win.rect.y = 100, "Magnification no longer moves Settings")
+        owner.mag.active := false, owner.magLayout.maxBulge := 0
+        win.captureKey := "drag"
+        Check(checks, !win.UpdateYield(3856) && win.rect.x = 100 && win.rect.y = 100, "Settings stays put during drag")
+        win.captureKey := "", win.userDragged := true
+        Check(checks, !win.UpdateYield(3872) && win.rect.x = 100 && win.rect.y = 100, "Manual placement persists")
+        win.userDragged := false
+        Loop 120
+            win.UpdateYield(3872 + A_Index * 16)
+        Check(checks, win.rect.x = 100 && win.rect.y = 100 && win.uiCacheBmp = cached,
+            "Settings never leaves its baseline")
+        yieldWa := owner.wa, yieldScale := win.scale
+        yieldRect := win.rect.Clone(), yieldBase := win.baseRect.Clone()
+        win.scale := 1, owner.wa := {l: 0, t: 0, r: 1366, b: 768}
+        win.baseRect := {x: 373, y: 146, w: 620, h: 476}
+        win.rect := win.baseRect.Clone(), win.curRect := win.rect
+        tallPop := {x: 643, y: 126, w: 440, h: 500}
+        owner.popDisplay := {fullRect: tallPop}, owner.popMotion := {to: 1}
+        owner.mag.active := true, owner.magLayout.maxBulge := 20
+        Loop 120
+            win.UpdateYield(8000 + A_Index * 16)
+        Check(checks, win.rect.x = 373 && win.rect.y = 146 && win.curRect = win.rect && win.uiCacheBmp = cached,
+            "A tall popover no longer glides Settings on either axis")
+        owner.popMotion := owner.popDisplay := 0
+        owner.mag.active := false, owner.magLayout.maxBulge := 0
+        Loop 120
+            win.UpdateYield(10000 + A_Index * 16)
+        Check(checks, win.rect.x = 373 && win.rect.y = 146 && win.uiCacheBmp = cached,
+            "Closing the popover leaves Settings untouched")
+        owner.popDisplay := {fullRect: tallPop}, owner.popMotion := {to: 1}
+        owner.mag.active := true, owner.magLayout.maxBulge := 20
+        Loop 120
+            win.UpdateYield(12000 + A_Index * 16)
+        win.userDragged := true
+        owner.popMotion := owner.popDisplay := 0
+        owner.mag.active := false, owner.magLayout.maxBulge := 0
+        heldRect := win.rect.Clone()
+        Check(checks, !win.UpdateYield(14000) && win.rect.x = heldRect.x && win.rect.y = heldRect.y
+            && win.rect.x = 373 && win.rect.y = 146 && win.curRect = win.rect,
+            "Manual placement and popover state both leave Settings in place")
+        win.userDragged := false, win.scale := yieldScale, owner.wa := yieldWa
+        win.rect := yieldRect, win.baseRect := yieldBase, win.curRect := win.rect
+        manualRect := win.rect.Clone()
+        win.userDragged := true, owner.edge := "right"
+        win.SyncDockEdge()
+        Check(checks, win.animEdge = "right" && win.rect.x = manualRect.x && win.rect.y = manualRect.y
+            && win.baseRect.x = manualRect.x && win.baseRect.y = manualRect.y,
+            "Dock edge change preserves manual Settings placement")
+        win.userDragged := false, owner.edge := "bottom"
+        win.SyncDockEdge()
+        expectedRect := ComputeSettingsTargetRect("bottom", win.animDockRect, owner.wa, win.scale, win.rect.w, win.rect.h)
+        Check(checks, win.animEdge = "bottom" && win.rect.x = owner.wa.l + (owner.wa.r - owner.wa.l - win.rect.w) // 2
+            && win.rect.y = owner.wa.t + (owner.wa.b - owner.wa.t - win.rect.h) // 2
+            && win.rect.x = expectedRect.x && win.rect.y = expectedRect.y
+            && win.baseRect.x = expectedRect.x && win.baseRect.y = expectedRect.y,
+            "Dock edge change keeps automatic Settings centered")
+        owner.edge := "right"
+        win.SyncDockEdge()
+        win.baseRect := {x: 500, y: 200, w: win.rect.w, h: win.rect.h}
+        win.rect := win.baseRect.Clone(), win.curRect := win.rect
+        owner.popDisplay := {fullRect: {x: 440, y: 220, w: 90, h: 100}}, owner.popMotion := {to: 1}
+        Loop 120
+            win.UpdateYield(6000 + A_Index * 16)
+        Check(checks, win.animEdge = "right" && win.rect.x = 500 && win.rect.y = 200 && win.curRect = win.rect,
+            "Popover avoidance on the new dock edge leaves Settings in place")
+        owner.popMotion := owner.popDisplay := 0
+        win.curRect := win.rect := initialRect, win.baseRect := initialRect.Clone(), win.animEdge := initialEdge
+        owner.edge := initialOwnerEdge
+        win.Sync()
+        Check(checks, win.uiCacheBmp && win.surface.lastBmp = win.uiCacheBmp, "Settings panel stays on its snapshot")
+        win.Sync()
+        win.visible := false, win.closing := true
+        win.RenderSnapshot()
+        win.animMotion := {from: 1, to: 0, start: NowMs() - 1000}
+        win.StepAnim()
+        Check(checks, !win.closing && !win.animMotion && !win.uiCacheBmp && !win.animT, "Settings close releases snapshot")
+        win.visible := true
+        win.RenderSnapshot()
+        win.animMotion := {from: 0, to: 1, start: NowMs()}
+        win.HideImmediate()
+        delta := GdiCount() - baseline
+        Check(checks, !win.visible && !win.closing && !win.animMotion && !win.uiCacheBmp && delta = 0
+            && !DllCall("IsWindowVisible", "Ptr", win.gui.Hwnd) && foreground = DllCall("GetForegroundWindow", "Ptr"),
+            "Settings animations hidden, focus preserved, GDI delta " delta)
+        win.layout := BuildSettingsLayout("Appearance", win.settings, ResolveEffectiveApps(apps, win.settings), win.scale)
+        win.captureKey := "magMaxScale"
+        win.Slide(507 * win.scale)
+        Check(checks, owner.settings.magMaxScale = 1.65 && win.dirty && !FileExist(path)
+            && !win.fxThumb.Has("magMaxScale"), "Live slider before save tracks directly")
+        win.EndCapture()
+        Check(checks, win.dirty && !FileExist(path), "Slider release defers the INI write")
+        win.Flush()
+        Check(checks, !win.dirty && LoadSettings(path).magMaxScale = 1.65, "Deferred slider flush writes the INI")
+        ; Releasing a slider must commit once through the full apply: the glass tint global is synced
+        ; only there, so a release that merely writes the INI leaves the dock on the old tint.
+        fullCalls := 0, origApply := win.onApply
+        win.onApply := (copy, rebuild, defer) => (fullCalls += 1, origApply.Call(copy, rebuild, defer))
+        tintCtl := win.layout.controls["glassTint"]
+        win.captureKey := "glassTint"
+        win.Slide((tintCtl.x + 10 + 0.9 * (tintCtl.w - 20)) * win.scale)
+        win.EndCapture()
+        win.onApply := origApply
+        committedTint := GlassTintPct
+        GlassTintPct := 100
+        Check(checks, fullCalls = 1 && committedTint = 132 && win.settings.glassTint = 132 && !win.slidePending,
+            "Slider release commits once through the full apply")
+        ; A live slider preview prefers the owner's light path when it offers one.
+        lightCalls := 0
+        owner.DefineProp("ApplySettingsLive", {Call: (self, copy) => (self.settings := copy, lightCalls += 1, 0)})
+        win.captureKey := "magLift"
+        win.Slide(383 * win.scale)
+        owner.DeleteProp("ApplySettingsLive")
+        win.Flush()
+        Check(checks, lightCalls = 1 && owner.settings.magLift = 0 && win.settings.magLift = 0,
+            "Live slider uses the owner light path")
+        ; A wheel notch or a click on the rail never produces a drag release, so it has to reach the
+        ; full apply on its own or the tint global stays behind the preview.
+        owner.DefineProp("ApplySettingsLive", {Call: (self, copy) => (self.settings := copy, 0)})
+        win.captureKey := ""
+        win.settings.glassTint := 100
+        GlassTintPct := 100
+        win.StepSetting("glassTint", 1)
+        steppedTint := win.settings.glassTint
+        Check(checks, win.slidePending && GlassTintPct = 100 && steppedTint > 100,
+            "Wheel step previews live without committing yet")
+        win.CommitPending()
+        Check(checks, !win.slidePending && GlassTintPct = steppedTint,
+            "Wheel step commits through the full apply once stepping stops")
+        owner.DeleteProp("ApplySettingsLive")
+        win.settings.glassTint := 100
+        GlassTintPct := 100
+        ; A commit that lands while a frame is painting must wait instead of resizing the canvas the
+        ; frame is still drawing into, and a second commit must not lose the first one's intent.
+        owner.frameLocked := true
+        owner.settings.glassTint := 120
+        owner.ApplySettings(true, true)
+        owner.ApplySettings(false)
+        Check(checks, GlassTintPct = 100 && owner.applyPending.save && owner.applyPending.rebuild,
+            "A settings commit landing mid-frame waits and merges its intent")
+        ; A preview queued during the same paint is older than the commit, and the frame end runs it
+        ; first, so the commit has to drop it or it overwrites the newer settings.
+        owner.livePending := CloneSettings(owner.settings)
+        owner.livePending.glassTint := 101
+        owner.ApplySettings(false)
+        Check(checks, !owner.livePending, "A deferred commit drops the stale queued preview")
+        owner.frameLocked := false
+        owner.ApplySettings(false)
+        Check(checks, !owner.applyPending && GlassTintPct = 120,
+            "A direct apply supersedes the queued commit")
+        owner.settings.glassTint := 100
+        GlassTintPct := 100
+        ; A commit that waits for the frame end keeps the settings it saw, so a preview that slips in
+        ; before the drain cannot become the value that gets saved.
+        owner.frameLocked := true
+        owner.settings.glassTint := 120
+        owner.ApplySettings(false)
+        owner.settings.glassTint := 999
+        Check(checks, owner.applyPending.settings.glassTint = 120,
+            "A deferred commit keeps its own settings snapshot")
+        owner.frameLocked := false
+        owner.applyPending := 0
+        owner.settings.glassTint := 100
+        ; The light preview path can grow the canvas too, so it waits for the frame end as well.
+        owner.frameLocked := true
+        liveCopy := CloneSettings(owner.settings)
+        liveCopy.magLift := 7
+        owner.ApplySettingsLive(liveCopy)
+        Check(checks, owner.livePending.magLift = 7 && owner.settings.magLift != 7,
+            "A live preview landing mid-frame waits for the frame end")
+        owner.frameLocked := false
+        owner.livePending := 0
+        ; An unconfirmed edit preview must not reach the INI: Escape cannot undo a written file.
+        tintBefore := LoadSettings(path).glassTint
+        win.StartEdit("glassTint")
+        win.editText := "137"
+        win.StepSetting("glassTint", 1)
+        win.Flush()
+        Check(checks, win.previewed && LoadSettings(path).glassTint = tintBefore,
+            "An unconfirmed edit preview is not written to the INI")
+        win.CancelEdit()
+        win.Flush()
+        ; A wheel step followed by an edit and Escape still owes the runtime a full apply.
+        owner.DefineProp("ApplySettingsLive", {Call: (self, copy) => (self.settings := copy, 0)})
+        win.captureKey := ""
+        win.settings.glassTint := 100
+        GlassTintPct := 100
+        win.StepSetting("glassTint", 1)
+        escapeTint := win.settings.glassTint
+        win.StartEdit("glassTint")
+        win.CancelEdit()
+        Check(checks, !win.slidePending && GlassTintPct = escapeTint && win.settings.glassTint = escapeTint,
+            "Escape after a wheel step still commits the stepped value")
+        owner.DeleteProp("ApplySettingsLive")
+        win.settings.glassTint := 100
+        GlassTintPct := 100
+        fxWin := win.visible
+        win.visible := true
+        win.Click(win.layout.controls["surfaceDepth.1"])
+        Check(checks, !win.fxSeg.Has("surfaceDepth"), "No-op segment click arms no slide")
+        win.FxSegMove("surfaceDepth", 1)
+        win.FxSegMove("tabs", 1)
+        win.FxToggleFlip("magEnabled", true)
+        win.FxThumbMove("magRadius", 1.55)
+        win.BeginPress("reset"), win.EndPress()
+        Check(checks, win.fxSeg.Has("surfaceDepth") && win.fxSeg.Has("tabs") && win.fxKnob.Has("magEnabled")
+            && win.fxThumb.Has("magRadius") && !!win.fxPress && win.FxLive(), "Settings fx armed")
+        win.StepFx(NowMs() + 1500)
+        Check(checks, !win.FxLive() && !win.fxSeg.Has("surfaceDepth")
+            && !win.fxKnob.Has("magEnabled") && !win.fxThumb.Has("magRadius") && !win.fxPress,
+            "Settings fx settles and releases")
+        win.FxThumbMove("magRadius", 1.55)
+        win.captureKey := "magRadius"
+        win.FxThumbGrab("magRadius")
+        Check(checks, !win.fxThumb.Has("magRadius") && win.fxShape.Has("magRadius")
+            && !win.BuildFx().thumb.Has("magRadius"), "Slider grab cancels position animation")
+        fxSlider := win.layout.controls["magRadius"]
+        win.grabX := (fxSlider.x + fxSlider.w * 0.20) * win.scale, win.grabAt := NowMs() - 16
+        slideExpected := Round(fxSlider.lo + (fxSlider.hi - fxSlider.lo) * 0.50, fxSlider.digits)
+        win.Slide(win.grabX + fxSlider.w * 0.30 * win.scale)
+        Check(checks, win.settings.magRadius = slideExpected, "Fast slider drag preserves direct value mapping")
+        Check(checks, win.fxShape["magRadius"] > 1.5, "Slider velocity strengthens morph")
+        ; The value mapping has to agree with the knob the panel actually draws.
+        knobOk := true
+        for key in ["magMaxScale", "magLift", "magRadius", "glassTint", "breathScale"] {
+            c := win.layout.controls[key]
+            for pos in [0, 0.25, 0.5, 0.75, 1] {
+                knobX := (c.x + 10 + pos * (c.w - 20)) * win.scale
+                want := Round(c.lo + (c.hi - c.lo) * pos, c.digits)
+                knobOk := knobOk && Abs(win.SliderValueAt(c, knobX) - want) < 0.0001
+            }
+            pos := (win.settings.%key% - c.lo) / (c.hi - c.lo)
+            knobOk := knobOk && Abs(win.SliderValueAt(c, (c.x + 10 + pos * (c.w - 20)) * win.scale)
+                - win.settings.%key%) < 0.0001
+        }
+        Check(checks, knobOk, "Slider value mapping follows the drawn knob")
+        ; A locked control must not hide a control underneath it.
+        lockedLayout := {scale: 1, controls: Map()}
+        lockedLayout.controls["locked"] := {key: "locked", kind: "button", x: 10, y: 10, w: 40, h: 40, label: "L", locked: true}
+        lockedLayout.controls["under"] := {key: "under", kind: "button", x: 20, y: 20, w: 40, h: 40, label: "U", locked: false}
+        Check(checks, SettingsHitTest(lockedLayout, 30, 30) = "under" && SettingsHitTest(lockedLayout, 15, 15) = "",
+            "Hit test falls through a locked control")
+        ; Eight or more apps have to stay inside the 246 px app well above the shortcuts.
+        manyApps := []
+        for app in apps
+            manyApps.Push(app)
+        for extra in ["Extra One", "Extra Two", "Extra Three"] {
+            clone := apps[1].Clone()
+            clone.name := extra
+            manyApps.Push(clone)
+        }
+        manyData := ResolveEffectiveApps(manyApps, s)
+        manyLayout := BuildSettingsLayout("Apps", s, manyData, owner.scale)
+        fitsApps := manyLayout.rows.Length = manyApps.Length && manyLayout.rowStep = Floor(246 / manyApps.Length)
+            && manyLayout.rowStep < 35 && manyLayout.rows[manyApps.Length].y + manyLayout.rowStep <= 333
+            && BuildSettingsLayout("Apps", s, data, owner.scale).rowStep = 35
+        for key, c in manyLayout.controls {
+            if InStr(key, "up.") = 1 || InStr(key, "down.") = 1 || InStr(key, "app.") = 1
+                fitsApps := fitsApps && c.y >= 87 && c.y + c.h <= 333
+        }
+        Check(checks, fitsApps, "Eight or more apps stay inside the app well")
+        win.FxThumbRelease("magRadius"), win.captureKey := ""
+        win.StepFx(NowMs() + 1500)
+        Check(checks, !win.fxShape.Has("magRadius"), "Slider release settles shape only")
+        motionMode := owner.settings.controlMotion
+        win.FxSegMove("surfaceDepth", 1)
+        win.FxHoverTo("tab.Behavior", 1), win.TriggerPulse("reset"), win.FxThumbGrab("magRadius")
+        owner.settings.controlMotion := 0
+        win.StepFx(NowMs())
+        win.FxSegMove("surfaceDepth", 1), win.FxToggleFlip("magEnabled", true), win.FxThumbMove("magRadius", 1.6)
+        Check(checks, !win.FxLive() && !win.fxSeg.Count && !win.fxKnob.Count && !win.fxThumb.Count
+            && !win.fxHover.Count && !win.fxPulse.Count && !win.fxGrab.Count
+            && win.uiCacheSig == win.ComputeUiCacheSig(), "Control Motion Off disables animation and repaints")
+        owner.settings.controlMotion := motionMode
+        win.ClearFx()
+        win.visible := true, win.tab := "Appearance", win.hoverKey := ""
+        win.Sync()
+        win.SetHover("tab.Behavior")
+        hoverMotion := win.fxHover.Get("tab.Behavior", 0)
+        hoverMid := hoverMotion ? FxStepMotion(hoverMotion, hoverMotion.start + hoverMotion.dur * 0.45).v : 0
+        Check(checks, win.hoverKey = "tab.Behavior" && hoverMid > 0.05 && hoverMid < 0.95 && win.FxLive(),
+            "Hover arms a smooth 100 ms fade-in")
+        win.StepFx(NowMs() + 1500)
+        Check(checks, !win.fxHover.Count && !win.FxLive(), "Hover fade-in settles without residual animation")
+        win.SetHover("")
+        fadeMotion := win.fxHover.Get("tab.Behavior", 0)
+        Check(checks, fadeMotion && fadeMotion.to = 0 && fadeMotion.dur = win.FxDuration(170),
+            "Hover exit arms a smooth 170 ms fade-out")
+        win.StepFx(NowMs() + 1500)
+        Check(checks, !win.fxHover.Count && !win.FxLive(), "Hover fade-out returns to zero")
+        tabControl := win.layout.controls["tab.Behavior"]
+        tabPoint := Round((tabControl.x + tabControl.w / 2) * win.scale)
+            | (Round((tabControl.y + tabControl.h / 2) * win.scale) << 16)
+        win.Mouse(0, tabPoint, 0x201, win.gui.Hwnd)
+        Check(checks, win.pressCaptureKey = "tab.Behavior" && win.pressInside && win.tab = "Appearance" && !!win.fxPress,
+            "Press captures and sinks without activating early")
+        outsidePoint := Round(610 * win.scale) | (Round(460 * win.scale) << 16)
+        win.Mouse(0, outsidePoint, 0x200, win.gui.Hwnd)
+        Check(checks, !win.pressInside && win.tab = "Appearance", "Dragging outside releases the physical press")
+        win.Mouse(0, outsidePoint, 0x202, win.gui.Hwnd)
+        Check(checks, win.pressCaptureKey = "" && win.tab = "Appearance" && !win.fxPulse.Has("tab.Behavior"),
+            "Outside release cancels activation and confirmation pulse")
+        win.StepFx(NowMs() + 1500)
+        win.Mouse(0, tabPoint, 0x201, win.gui.Hwnd)
+        win.Mouse(0, tabPoint, 0x200, win.gui.Hwnd)
+        win.Mouse(0, tabPoint, 0x202, win.gui.Hwnd)
+        Check(checks, win.tab = "Behavior" && win.pressCaptureKey = "" && win.fxPulse.Has("tab.Behavior"),
+            "Inside release activates once and triggers a confirmation pulse")
+        win.StepFx(NowMs() + 1500)
+        win.tab := "Appearance", win.hoverKey := ""
+        win.ClearFx()
+        win.Sync()
+        win.ReleaseUiCache()
+        win.visible := fxWin
+        ; Exercise the visible paint path on the hidden layered window.
+        editBefore := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
+        win.visible := true, win.tab := "Behavior"
+        win.StartEdit("expandMs")
+        Check(checks, win.editSelectAll && win.caretOn, "Numeric edit selection")
+        for digit in ["5", "5", "0"]
+            win.HandleChar(Ord(digit))
+        win.ToggleCaret()
+        Check(checks, !win.editSelectAll && !win.caretOn && win.editText = "550", "Numeric edit caret")
+        win.HandleKeyDown(0x0D)
+        win.Flush()
+        Check(checks, owner.settings.expandMs = 550 && LoadSettings(path).expandMs = 550
+            && win.editKey = "", "Enter commits numeric edit to INI")
+        original := owner.settings.collapseMs
+        win.StartEdit("collapseMs")
+        win.HandleChar(Ord("7"))
+        win.OnEscape()
+        Check(checks, owner.settings.collapseMs = original && win.visible && win.editKey = "", "Escape cancels edit")
+        win.StartEdit("collapseMs")
+        win.HandleKeyDown(0x26)
+        Check(checks, owner.settings.collapseMs = original + 10, "Live edit step")
+        win.OnEscape()
+        Check(checks, owner.settings.collapseMs = original, "Escape restores live edit")
+        for item in [["expandMs", 120, 560], ["val.expandMs", -120, 550]] {
+            c := win.layout.controls[item[1]]
+            point := Round((c.x + c.w / 2) * win.scale) | (Round((c.y + c.h / 2) * win.scale) << 16)
+            win.OnKeyMsg(item[2] << 16, point, 0x20A, win.gui.Hwnd)
+            Check(checks, owner.settings.expandMs = item[3], "Wheel over " item[1])
+        }
+        win.Flush()
+        win.tab := "Appearance"
+        win.StartEdit("magRadius")
+        for ch in StrSplit("1..48")
+            win.OnKeyMsg(Ord(ch), 0, 0x102, win.gui.Hwnd)
+        win.HandleKeyDown(0x08)
+        win.OnKeyMsg(0, 0, 0x008, win.gui.Hwnd)
+        win.Flush()
+        Check(checks, LoadSettings(path).magRadius = 1.4 && win.editKey = "", "Focus loss commits decimal edit")
+        win.StartEdit("magRadius")
+        win.StepSetting("magRadius", 1)
+        win.Mouse(0, Round(200 * win.scale) | (Round(100 * win.scale) << 16), 0x201, win.gui.Hwnd)
+        win.Flush()
+        Check(checks, LoadSettings(path).magRadius = 1.45 && win.editKey = "", "Outside click commits step")
+        c := win.layout.controls["val.magLift"]
+        point := Round((c.x + c.w / 2) * win.scale) | (Round((c.y + c.h / 2) * win.scale) << 16)
+        win.Mouse(0, point, 0x201, win.gui.Hwnd)
+        win.HandleKeyDown(0x2E)
+        win.HandleChar(Ord("9"))
+        win.HandleChar(Ord("9"))
+        win.Hide()
+        Check(checks, win.editKey = "" && !win.visible && LoadSettings(path).magLift = 22, "Hide clamps and saves edit")
+        editDelta := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt") - editBefore
+        Check(checks, editDelta = 0 && !DllCall("IsWindowVisible", "Ptr", win.gui.Hwnd), "Numeric edit GDI delta " editDelta)
+        win.Click(win.layout.controls["edge.4"])
+        Check(checks, owner.edge = "bottom" && IniRead(owner.statePath, "Dock", "edge") = "bottom"
+            && owner.HitTest(15, owner.fullRect.h - 18) = -1, "Live dock edge and grip")
+        win.layout := BuildSettingsLayout("Apps", win.settings, ResolveEffectiveApps(apps, win.settings), win.scale)
+        win.appData := ResolveEffectiveApps(apps, win.settings)
+        win.Click(win.layout.controls["down.1"])
+        win.appData := ResolveEffectiveApps(apps, win.settings)
+        win.Click(win.layout.controls["app.1"])
+        Check(checks, owner.apps.Length = apps.Length - 1 && owner.trackedHwnds[1] = 1, "Live app disable")
+        win.appData := ResolveEffectiveApps(apps, win.settings)
+        win.layout := BuildSettingsLayout("Apps", win.settings, win.appData, win.scale)
+        win.Click(win.layout.controls["app.1"])
+        Check(checks, owner.apps[1].name = apps[2].name && owner.trackedHwnds[1] = 2
+            && owner.trackedAppIds[1] = "app2" && owner.icons[1] = owner.allIcons[apps[2].name],
+            "Reordering and re-enabling preserve bindings and icons")
+        win.Click(win.layout.controls["reset"])
+        win.Flush()
+        Check(checks, owner.apps[1].name = apps[1].name && LoadSettings(path).magMaxScale = 1.44
+            && win.settings.edge = "bottom" && owner.edge = "bottom" && LoadSettings(path).edge = "bottom",
+            "Reset restores defaults and keeps the current dock edge")
+        ; Rebuild the collapsed dock on a hidden layered window.
+        owner.gui := Gui("-Caption -DPIScale +E0x80000 +ToolWindow")
+        owner.DefineProp("EnsureTopmost", {Call: (*) => 0})
+        owner.popCache := LayeredSurface()
+        owner.popSurface := LayeredSurface()
+        owner.islandSurface := LayeredSurface()
+        owner.breath := NewBreathState()
+        owner.emptyContext := EmptyContext()
+        owner.breathAlpha := 0.76, owner.breathFloat := 0, owner.backdropLuma := 0.2
+        owner.expandT := 0, owner.dockState.expanded := false
+        owner.settingsWin := win
+        monitor := {l: 0, t: 0, r: 1920, b: 1080, sl: 0, st: 0, sr: 1920, sb: 1080}
+        try {
+            owner.popCache.painting := true
+            Check(checks, !owner.SyncDisplayMetrics(), "Display sync waits for active paint")
+            owner.popCache.painting := false
+            Check(checks, owner.ApplyDisplayMetrics(monitor, 1.25) && owner.scale = 1.25
+                && owner.magFrame.icons = owner.icons && owner.icons[1] = owner.allIcons[owner.apps[1].name]
+                && owner.pillCacheBmp && !owner.ApplyDisplayMetrics(monitor.Clone(), 1.25),
+                "Dock reloads scaled icons and skips unchanged metrics")
+            reduced := monitor.Clone(), reduced.b := 1032
+            savedIcons := owner.icons
+            Check(checks, owner.ApplyDisplayMetrics(reduced, 1.25) && owner.icons = savedIcons
+                && owner.wa.b = 1032 && !DllCall("IsWindowVisible", "Ptr", owner.gui.Hwnd),
+                "Taskbar change rebuilds dock without reloading icons")
+        } finally {
+            owner.ReleaseTelemetryCaches()
+            owner.gui.Destroy()
+        }
+    } finally {
+        win.Dispose()
+        SetTimer(owner.quotaTimer, 0)
+        owner.DisposeAllIcons()
+        owner.dockSurface.Dispose()
+        for filePath in [path, owner.statePath]
+            if FileExist(filePath)
+                FileDelete(filePath)
+    }
+    after := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
+    Check(checks, before = after, "Settings GDI handles before=" before " after=" after)
+}
