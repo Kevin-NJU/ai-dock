@@ -301,6 +301,8 @@ BenchSurfaceBytes(surface, w, h) {
 
 BenchBackdropEquivalence(outFile) {
     StartDockGdi()
+    png := Buffer(16, 0)
+    DllCall("ole32\CLSIDFromString", "WStr", "{557CF406-1A04-11D3-9A73-0000F81EF32E}", "Ptr", png)
     SW := 1300, SH := 760
     src := DllCall("gdi32\CreateCompatibleDC", "Ptr", 0, "Ptr")
     info := Buffer(40, 0)
@@ -359,8 +361,77 @@ BenchBackdropEquivalence(outFile) {
         }
     }
     DllCall("gdi32\DeleteObject", "Ptr", dib), DllCall("gdi32\DeleteDC", "Ptr", src)
+    report .= BenchIconAlignment(outFile, png)
     FileAppend(report, outFile)
     ExitApp(0)
+}
+
+; Renders a magnified dock twice, with the icons drawn through GDI+ and through GDI, and
+; reports where the two pictures disagree: a misaligned blit shows up as a large count.
+BenchIconAlignment(outFile, png) {
+    apps := LoadApps(A_ScriptDir "\data\apps.ini")
+    icons := LoadDockIcons(apps, Round(56 * 2))
+    report := "", surfaces := [], pixels := []
+    try {
+        s := LoadSettings(A_ScriptDir "\data\settings.ini", "top")
+        metrics := QueryDisplayMetrics(0, 0)
+        full := ComputeDockedRect(s.edge, true, metrics.wa, metrics.scale, apps.Length)
+        layout := ComputeMagLayout(s.edge, full, apps.Length, metrics.scale, 0, s.magMaxScale, s.magLift)
+        canvas := ComputeDockCanvasMetrics(s.edge, full, metrics.scale, s.magMaxScale, s.magLift)
+        targets := []
+        for item in layout.items
+            targets.Push(ComputeMagTargetScale(layout.items[4].base.x, item.base.x,
+                s.magRadius * 74 * metrics.scale, s.magMaxScale))
+        UpdateMagLayout(layout, full, metrics.scale, targets, s.magMaxScale, s.magLift)
+        for mode in ["gdiplus", "gdi"] {
+            surface := LayeredSurface()
+            surfaces.Push(surface), surface.Ensure(canvas.w, canvas.h)
+            frame := {edge: s.edge, rect: full, full: full, canvas: canvas, magLayout: layout, apps: apps,
+                icons: icons, windows: [1, 1, 0, 1, 1, 1, 0], scale: metrics.scale, quotas: Map(),
+                glassOpacity: s.glassOpacity, showPaceTicks: s.showPaceTicks, surfaceDepth: s.surfaceDepth,
+                indicators: 0, breathMs: -1, breathStrength: 0.0, breathLevel: s.breathLevel,
+                breathScale: s.breathScale, expandT: 1.0, sticky: false, active: 4, selection: 0,
+                highlight: 0, hover: 4, snapHint: "", dragging: false}
+            if mode = "gdi"
+                frame.blitDC := surface.dc
+            surface.RenderToSelf(canvas.w, canvas.h, PaintDockGlass.Bind(frame))
+            pixels.Push(BenchSurfaceBytes(surface, canvas.w, canvas.h))
+            shot := 0
+            Gp("CreateBitmapFromScan0", "Int", canvas.w, "Int", canvas.h, "Int", 0, "Int", 0x000E200B, "Ptr", 0, "Ptr*", &shot)
+            try {
+                sg := 0
+                Gp("GetImageGraphicsContext", "Ptr", shot, "Ptr*", &sg)
+                try {
+                    Gp("DrawImageRectI", "Ptr", sg, "Ptr", surface.image, "Int", 0, "Int", 0, "Int", canvas.w, "Int", canvas.h)
+                    Gp("Flush", "Ptr", sg, "Int", 1)
+                } finally Gp("DeleteGraphics", "Ptr", sg)
+                SplitPath outFile, , &outDir
+                path := StrReplace(outDir, "/", "\") "\icons-" mode ".png"
+                if FileExist(path)
+                    FileDelete(path)
+                Gp("SaveImageToFile", "Ptr", shot, "WStr", path, "Ptr", png, "Ptr", 0)
+            } finally Gp("DisposeImage", "Ptr", shot)
+        }
+        count := 0, sx := 0.0, sy := 0.0
+        Loop canvas.w * canvas.h {
+            o := (A_Index - 1) * 4
+            d := 0
+            Loop 4
+                d := Max(d, Abs(NumGet(pixels[1], o + A_Index - 1, "UChar") - NumGet(pixels[2], o + A_Index - 1, "UChar")))
+            if d > 48 {
+                count += 1, sx += Mod(A_Index - 1, canvas.w), sy += (A_Index - 1) // canvas.w
+            }
+        }
+        report := "icon alignment: " canvas.w "x" canvas.h " canvas, capX=" canvas.capX " capY=" canvas.capY . ", tileDib=" IsObject(icons[1].iconDib) "," IsObject(icons[1].shadowDib) . ", " count " pixels differ by more than 48"
+        if count
+            report .= ", centre of the differences at (" Round(sx / count) "," Round(sy / count) ")"
+        report .= "`n"
+    } finally {
+        for surface in surfaces
+            surface.Dispose()
+        DisposeDockIcons(icons)
+    }
+    return report
 }
 
 BenchPaintedBytes(surface, fw, fh, painter, store, path, c) {

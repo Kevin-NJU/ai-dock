@@ -1921,21 +1921,21 @@ class LayeredSurface {
         ; GDI+ queues its own writes to these pixels, so they have to land before GDI reads them.
         if g
             Gp("Flush", "Ptr", g, "Int", 1)
-        hrgn := 0
-        if clipPath {
-            region := 0
-            Gp("CreateRegionPath", "Ptr", clipPath, "Ptr*", &region)
-            try Gp("GetRegionHRgn", "Ptr", region, "Ptr", g, "Ptr*", &hrgn)
-            finally Gp("DeleteRegion", "Ptr", region)
-            DllCall("gdi32\SelectClipRgn", "Ptr", this.dc, "Ptr", hrgn)
-        }
-        try AlphaBlitPixels(this.dc, srcSurface.dc, dx, dy, dw, dh, 0, 0, sw, sh, alpha)
-        finally {
-            if hrgn {
-                DllCall("gdi32\SelectClipRgn", "Ptr", this.dc, "Ptr", 0)
-                DllCall("gdi32\DeleteObject", "Ptr", hrgn)
+        ; The saved state carries the clip and the stretch mode, so nothing GDI changes here
+        ; leaks into the next drawing operation.
+        saved := DllCall("gdi32\SaveDC", "Ptr", this.dc)
+        try {
+            if clipPath {
+                region := 0, hrgn := 0
+                Gp("CreateRegionPath", "Ptr", clipPath, "Ptr*", &region)
+                try Gp("GetRegionHRgn", "Ptr", region, "Ptr", g, "Ptr*", &hrgn)
+                finally Gp("DeleteRegion", "Ptr", region)
+                DllCall("gdi32\SelectClipRgn", "Ptr", this.dc, "Ptr", hrgn)
+                if hrgn
+                    DllCall("gdi32\DeleteObject", "Ptr", hrgn)
             }
-        }
+            AlphaBlitPixels(this.dc, srcSurface.dc, dx, dy, dw, dh, 0, 0, sw, sh, alpha)
+        } finally DllCall("gdi32\RestoreDC", "Ptr", this.dc, "Int", saved)
     }
 
     PresentCachedGlow(srcSurface, rect, scale, radius, inset, hwnd,
@@ -1958,7 +1958,7 @@ class LayeredSurface {
                 DllCall("gdi32\GdiFlush")
             } else {
                 this.ClearRect(rect.w, rect.h)
-                this.AlphaBlit(srcSurface, 0, 0, rect.w, rect.h, srcSurface.lastW, srcSurface.lastH)
+                this.AlphaBlit(srcSurface, 0, 0, rect.w, rect.h, srcSurface.lastW, srcSurface.lastH, 1.0, g)
             }
             if overlayPainter {
                 p := inset * scale
@@ -2528,14 +2528,16 @@ PaintIconShadow(mask, side, pad, g) {
 BakeDockIcon(src, side) {
     ; Keep the requested outer dimensions and expose Ptr for legacy GDI+ consumers.
     pad := Round(side / 11), size := side - 2 * pad
-    icon := shadow := 0
+    icon := shadow := iconDib := shadowDib := 0
     try {
         icon := RenderToCachedBitmap(side, side, PaintIconSource.Bind(src, pad, size))
         HighlightDockIcon(icon, pad, size)
         shadow := RenderToCachedBitmap(side, side, PaintIconShadow.Bind(icon, side, pad))
-        return {icon: icon, shadow: shadow, iconDib: BitmapToDeviceBitmap(icon), shadowDib: BitmapToDeviceBitmap(shadow),
+        iconDib := BitmapToDeviceBitmap(icon), shadowDib := BitmapToDeviceBitmap(shadow)
+        return {icon: icon, shadow: shadow, iconDib: iconDib, shadowDib: shadowDib,
             pad: pad, size: size, Ptr: icon}
     } catch as err {
+        DisposeDeviceBitmap(shadowDib), DisposeDeviceBitmap(iconDib)
         DisposeCachedBitmap(&shadow)
         DisposeCachedBitmap(&icon)
         throw err
@@ -2562,7 +2564,6 @@ BitmapToDeviceBitmap(bmp) {
         old := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", dib, "Ptr")
         if !old || old = -1
             throw OSError()
-        DllCall("gdi32\DeleteObject", "Ptr", old)
         rect := Buffer(16, 0), data := Buffer(32 + A_PtrSize, 0)
         NumPut("Int", 0, "Int", 0, "Int", w, "Int", h, rect)
         Gp("BitmapLockBits", "Ptr", bmp, "Ptr", rect, "UInt", 1, "Int", 0x000E200B, "Ptr", data)
@@ -2571,11 +2572,12 @@ BitmapToDeviceBitmap(bmp) {
                 DllCall("kernel32\RtlMoveMemory", "Ptr", bits + (A_Index - 1) * w * 4,
                     "Ptr", NumGet(data, 16, "Ptr") + (A_Index - 1) * NumGet(data, 8, "Int"), "UPtr", w * 4)
         } finally Gp("BitmapUnlockBits", "Ptr", bmp, "Ptr", data)
-        return {dc: dc, dib: dib, w: w, h: h}
+        return {dc: dc, dib: dib, old: old, w: w, h: h}
     } catch as err {
+        ; A bitmap that is still selected into a DC cannot be deleted, so the DC goes first.
+        DllCall("gdi32\DeleteDC", "Ptr", dc)
         if dib
             DllCall("gdi32\DeleteObject", "Ptr", dib)
-        DllCall("gdi32\DeleteDC", "Ptr", dc)
         throw err
     }
 }
@@ -2583,10 +2585,11 @@ BitmapToDeviceBitmap(bmp) {
 DisposeDeviceBitmap(dib) {
     if !IsObject(dib)
         return
-    if dib.dib
-        DllCall("gdi32\DeleteObject", "Ptr", dib.dib)
+    ; A bitmap that is still selected into a DC cannot be deleted, so the DC goes first.
     if dib.dc
         DllCall("gdi32\DeleteDC", "Ptr", dib.dc)
+    if dib.dib
+        DllCall("gdi32\DeleteObject", "Ptr", dib.dib)
 }
 
 ; Copies premultiplied pixels with GDI. Resampling the same pixels through GDI+ costs
@@ -2598,10 +2601,11 @@ AlphaBlitPixels(dstDC, srcDC, dx, dy, dw, dh, sx, sy, sw, sh, alpha := 1.0) {
         NumPut("UChar", 0, "UChar", 0, "UChar", 255, "UChar", 1, blend)
     }
     NumPut("UChar", Round(255 * Min(1, Max(0, alpha))), blend, 2)
+    mode := DllCall("gdi32\GetStretchBltMode", "Ptr", dstDC, "Int")
     DllCall("gdi32\SetStretchBltMode", "Ptr", dstDC, "Int", 4)
     ok := DllCall("msimg32\AlphaBlend", "Ptr", dstDC, "Int", Round(dx), "Int", Round(dy), "Int", Round(dw), "Int", Round(dh),
         "Ptr", srcDC, "Int", Round(sx), "Int", Round(sy), "Int", Round(sw), "Int", Round(sh), "UInt", NumGet(blend, "UInt"), "Int")
-    DllCall("gdi32\SetStretchBltMode", "Ptr", dstDC, "Int", 1)
+    DllCall("gdi32\SetStretchBltMode", "Ptr", dstDC, "Int", mode)
     if !ok
         throw OSError()
 }
@@ -4204,8 +4208,12 @@ PaintBackdropImage(g, store, path, x, y, w, h, alpha := 1.0, origin := 0) {
         imgW := imgH := 0
         Gp("GetImageWidth", "Ptr", store.image, "UInt*", &imgW)
         Gp("GetImageHeight", "Ptr", store.image, "UInt*", &imgH)
-        ox := IsObject(origin) ? m11 * origin.x + m21 * origin.y + dx : Floor(left)
-        oy := IsObject(origin) ? m12 * origin.x + m22 * origin.y + dy : Floor(top)
+        ox := IsObject(origin) ? m11 * origin.x + m21 * origin.y + dx : left
+        oy := IsObject(origin) ? m12 * origin.x + m22 * origin.y + dy : top
+        ; A scaled world can leave the origin on a fraction of a pixel; the backdrop is
+        ; blurred, so placing it on the whole pixel above costs nothing and keeps the draw a
+        ; plain copy.
+        ox := Floor(ox + 0.01), oy := Floor(oy + 0.01)
         if ox <= left && oy <= top && ox + imgW >= right && oy + imgH >= bottom {
             Gp("ResetWorldTransform", "Ptr", g)
             clone := 0
@@ -4927,8 +4935,10 @@ PaintDockGlass(frame, g) {
         if frame.icons && frame.icons.Length >= idx && frame.icons[idx] {
             tile := frame.icons[idx]
             ; While the magnification is moving the icons are drawn with GDI; the frame where
-            ; it comes to rest is still drawn through GDI+ at full quality.
+            ; it comes to rest is still drawn through GDI+ at full quality. GDI works in device
+            ; space, so the canvas offset that GDI+ applies as a world transform goes in by hand.
             blit := IsObject(tile) && frame.HasOwnProp("blitDC") && frame.blitDC
+                && IsObject(tile.iconDib) && IsObject(tile.shadowDib)
             if IsObject(tile) {
                 span := iconSize * (1 + 2 * tile.pad / tile.size) * (1 + 0.05 * f)
                 ; Keep the contact shadow close to the flatter end of the shelf.
@@ -4939,14 +4949,14 @@ PaintDockGlass(frame, g) {
                 if blit {
                     ; GDI+ queues the shell it has drawn so far; GDI has to see it first.
                     Gp("Flush", "Ptr", g, "Int", 1)
-                    AlphaBlitPixels(frame.blitDC, tile.shadowDib.dc, item.cx - span / 2, shadowY - span / 2,
+                    AlphaBlitPixels(frame.blitDC, tile.shadowDib.dc, item.cx - span / 2 + capX, shadowY - span / 2 + capY,
                         span, span, 0, 0, tile.shadowDib.w, tile.shadowDib.h, shadowAlpha)
                 } else
                     GlassImage(g, tile.shadow, item.cx - span / 2, shadowY - span / 2, span, span, shadowAlpha, true)
             }
             if blit {
                 padPx := iconSize * tile.pad / tile.size
-                AlphaBlitPixels(frame.blitDC, tile.iconDib.dc, bx - padPx, by - padPx, iconSize + 2 * padPx,
+                AlphaBlitPixels(frame.blitDC, tile.iconDib.dc, bx - padPx + capX, by - padPx + capY, iconSize + 2 * padPx,
                     iconSize + 2 * padPx, 0, 0, tile.iconDib.w, tile.iconDib.h, iconAlpha)
             } else
                 GlassImage(g, tile, bx, by, iconSize, iconSize, iconAlpha)
@@ -6962,13 +6972,14 @@ class AIDock {
             target := now
         this.nextFrameAt := target
         ; timeBeginPeriod makes DllCall("Sleep") accurate to about a millisecond, so the frame
-        ; waits on the clock itself in small chunks.
-        remaining := target - QpcMs()
-        while remaining > 1.5 {
-            DllCall("Sleep", "UInt", Min(5, Max(1, Floor(remaining) - 1)))
+        ; waits on the clock itself in small chunks. The remaining time is measured again after
+        ; every pump, so a hotkey or settings callback that used up the slot does not delay the
+        ; next frame further.
+        Loop {
             remaining := target - QpcMs()
-            ; Pump messages between chunks: the native sleep blocks dispatch, and a hotkey or an
-            ; OnMessage handler must not wait for the whole slot.
+            if remaining <= 1.5
+                break
+            DllCall("Sleep", "UInt", Min(5, Max(1, Floor(remaining) - 1)))
             Sleep(-1)
         }
         if remaining > 0.2
@@ -7182,6 +7193,10 @@ class AIDock {
                 if magnified {
                     for zoom in this.mag.scales
                         key .= "|" Round(zoom * 1000)
+                ; The frame where the magnification comes to rest is drawn through GDI+ and
+                ; has to replace the last GDI frame even though nothing else changed.
+                if magnified && this.magSpringStepped
+                    key .= "|gdi"
                 }
                 if indActive {
                     for v in this.indicators.vis
