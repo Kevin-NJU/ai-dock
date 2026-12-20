@@ -19,10 +19,10 @@ MAG_SPREAD_PX := 52.0
 FRAME_TARGET_MS := 16.667
 DeckTubePlainDraw := true
 DeckTubePlainDraws := 0
-; Frame submission is aligned to the display refresh: a frame is presented shortly before the
-; refresh that will show it, so a 60 fps animation holds the same number of refreshes on every
-; frame of a faster panel instead of alternating between two and three.
-VSyncAlign := true
+; Frame submission can be aligned to the display refresh: a frame is presented shortly before the
+; refresh that will show it. Off by default: with it on, frames of a shrinking popover reached the
+; screen with rows of two sizes at once.
+VSyncAlign := false
 VSyncHold := false
 VSyncHoldAt := 0.0
 ; A frame that failed midway cannot release its hold, so the hold expires by itself.
@@ -7003,7 +7003,7 @@ class AIDock {
     }
 
     RunFrame() {
-        global VSyncHold, VSyncHoldAt, PresentsFailed
+        global VSyncAlign, VSyncHold, VSyncHoldAt, PresentsFailed
         frameT0 := QpcMs()
         slowMs := 0.0, slowName := ""
         Critical()
@@ -7194,7 +7194,7 @@ class AIDock {
             this.islandPresentedKey := "", this.islandDrawKey := ""
             this.memIslandPresentedKey := "", this.memIslandDrawKey := ""
         }
-        VSyncHold := true, VSyncHoldAt := QpcMs()
+        VSyncHold := VSyncAlign, VSyncHoldAt := QpcMs()
         try {
             p0 := FrameLogOn() ? QpcMs() : 0
             islandHover := this.UpdateIsland(now, mx, my, settingsAnim)
