@@ -4232,10 +4232,14 @@ NewBackdropDib(w, h, bpp := 24) {
         DllCall("gdi32\DeleteDC", "Ptr", hdc, "Ptr")
         throw OSError()
     }
-    oldBitmap := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", dib, "Ptr")
+    try oldBitmap := DllCall("gdi32\SelectObject", "Ptr", hdc, "Ptr", dib, "Ptr")
+    catch {
+        oldBitmap := 0
+    }
     if oldBitmap = -1 || !oldBitmap {
+        failure := OSError()
         try FreeBackdropDib({dc: hdc, dib: dib, bits: bits, w: w, h: h, oldBitmap: oldBitmap, stride: 0})
-        throw OSError()
+        throw failure
     }
     return {dc: hdc, dib: dib, bits: bits, w: w, h: h, oldBitmap: oldBitmap,
         stride: (w * (bpp // 8) + 3) & ~3}
@@ -4323,13 +4327,17 @@ FreeBackdrop(store) {
     if IsObject(mask) {
         try mask.Dispose()
         catch as err {
-            store.mask := mask
             if !IsObject(failure)
                 failure := err
         }
     }
-    for name in ["small", "big", "sharp", "grad"]
+    for name in ["small", "big", "sharp", "grad"] {
+        ; The gradient image reads the pixels of the gradient surface, so that surface stays
+        ; alive until the image has been released.
+        if name = "grad" && store.HasOwnProp("gradImage") && IsObject(store.gradImage)
+            continue
         Release(name, (handle) => FreeBackdropDib(handle))
+    }
     if IsObject(failure)
         throw failure
 }
@@ -6740,7 +6748,7 @@ class AIDock {
         this.deckPetal := 0
         this.petalLifts := Map()
         this.calloutKey := ""
-        this.deckCommitX := -9999, this.deckCommitY := -9999
+        this.deckCommitX := -9999, this.deckCommitY := -9999, this.deckLeftAt := -99999, this.deckLinger := false
     }
 
     QuotaDeckSignature(deck) {
@@ -6788,9 +6796,15 @@ class AIDock {
         r := disp.fullRect
         tracking := this.popT >= 0.995 && !this.popMotion && IsSet(mx) && IsSet(my) && DockContains(r, mx, my)
         x := tracking ? mx - r.x : -1, y := tracking ? my - r.y : -1
+        ; A pointer that rests on a still deck changes nothing, unless a lingering petal is still
+        ; waiting for its moment to pass. The resting pointer counts as still on its petal.
         if !this.deckActive && disp.HasOwnProp("deck") && disp.deck
             && disp.deck.pointerX = x && disp.deck.pointerY = y
+            && !(this.HasOwnProp("deckLinger") && this.deckLinger) {
+            this.deckLeftAt := now
             return false
+        }
+        this.deckLinger := false
         disp.deck := {layers: disp.layers, values: this.deckValues,
             reveal: 1.0 - (1.0 - revealT) ** 3,
             elapsedMs: elapsedMs, pointerX: x, pointerY: y,
@@ -6805,12 +6819,14 @@ class AIDock {
 }
         hit := tracking ? QuotaDeckHitDetail(hitFrame, x, y) : {index: 0, petal: 0}
         rawTarget := hit.index
+        if tracking && rawTarget && hit.petal && rawTarget = this.deckHoverLayer && hit.petal = this.deckPetal
+            this.deckLeftAt := now
         ; A pointer parked where the layer was committed keeps that layer even when the ring has
         ; moved out from under it, so an extracted layer does not drop back and re-catch.
         ; The callout hangs off the petal, so a pointer moving onto it has left the band. It
         ; counts as still hovering that petal, or the callout would retract before it could be read
-        ; or its route switch clicked. The box is widened to bridge the gap between the petal and
-        ; the box, which a moving pointer crosses in one step.
+        ; or its route switch clicked. The petal also lingers for a moment after the pointer leaves
+        ; it, which bridges the gap between the petal and the box.
         if tracking && this.HasOwnProp("calloutKey") && this.calloutKey != "" {
             parts := StrSplit(this.calloutKey, "|")
             calloutLayer := Integer(parts[1]), calloutPetal := Integer(parts[2])
@@ -6826,21 +6842,15 @@ class AIDock {
                 lift := disp.deck.lifts.Has(this.calloutKey) ? disp.deck.lifts[this.calloutKey] : 0
                 if IsObject(box) && QuotaCalloutAlpha(calloutFrame, layout, calloutItem, lift) > 0.01 {
                     inside := x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
-                    pad := Round(8 * disp.scale)
-                    ; The padding bridges the gap to the petal but stops short of the battery.
-                    extras := QuotaDeckExtrasRect(calloutFrame, layout), clear := true
-                    if IsObject(extras) {
-                        margin := Round(4 * disp.scale)
-                        clear := !(x >= extras.x - margin && x <= extras.x + extras.w + margin
-                            && y >= extras.y - margin && y <= extras.y + extras.h + margin)
-                    }
-                    near := clear && x >= box.x - pad && x <= box.x + box.w + pad
-                        && y >= box.y - pad && y <= box.y + box.h + pad
-                    if inside || (near && this.deckHoverLayer = calloutLayer && this.deckPetal = calloutPetal) {
+                    ; Only a pointer that is really on the callout picks a dropped petal up again.
+                    if inside
+                        this.deckHoverLayer := calloutLayer, this.deckLeftAt := now
+                    ; A pointer that has just left the petal keeps it a moment longer, so it can cross
+                    ; the gap to the callout without the callout retracting.
+                    if inside || (this.deckPetal = calloutPetal && this.deckHoverLayer = calloutLayer
+                        && now - (this.HasOwnProp("deckLeftAt") ? this.deckLeftAt : -99999) <= 180) {
                         rawTarget := calloutLayer, hit.petal := calloutPetal
-                        ; Only a pointer that is really on the callout picks a dropped petal up again.
-                        if inside
-                            this.deckHoverLayer := calloutLayer
+                        this.deckLinger := !inside
                     }
                 }
             }

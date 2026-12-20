@@ -2254,14 +2254,20 @@ TestDeckMotionTrace(checks) {
             held := held && probe5.deckPetal = 1 && probe5.petalLifts.Has("1|1") && probe5.petalLifts["1|1"].val > 0.9
         }
         Check(checks, held, "Moving onto the callout's route switch keeps the petal lifted")
+        ; A pointer that leaves the petal for an empty place keeps it a moment, then lets it go.
         now += 16
         probe5.UpdateQuotaDeckState(disp5, now, rect5.x + 2, rect5.y + 2)
-        dropped := !probe5.deckPetal
+        lingering := probe5.deckPetal = 1
+        Loop 14 {
+            now += 16
+            probe5.UpdateQuotaDeckState(disp5, now, rect5.x + 2, rect5.y + 2)
+        }
+        Check(checks, lingering && !probe5.deckPetal, "The petal lingers briefly after the pointer leaves, then drops")
         Loop 20 {
             now += 16
             probe5.UpdateQuotaDeckState(disp5, now, calloutX, calloutY)
         }
-        Check(checks, dropped && probe5.deckPetal = 1 && probe5.petalLifts.Has("1|1")
+        Check(checks, probe5.deckPetal = 1 && probe5.petalLifts.Has("1|1")
             && probe5.petalLifts["1|1"].val > 0.9, "Landing on the callout picks the dropped petal up again")
     }
 
@@ -2315,14 +2321,19 @@ TestDeckMotionTrace(checks) {
     Check(checks, started > 0 && started <= 2 && quick > 0 && quick <= 8,
         "A petal on a grown layer starts within " started " frames and reaches half lift in " quick)
 
-    ; Moving the pointer away has to let go, otherwise the petal would stick to a pointer that left.
+    ; Moving the pointer away has to let go, otherwise the petal would stick to a pointer that
+    ; left. It may linger for a moment, but not past the gap it was given to reach its callout.
     now += 16
     probe4.UpdateQuotaDeckState(disp4, now, itemAfter.cx, itemAfter.cy)
-    released := probe4.deckPetal = 0
+    Loop 14 {
+        now += 16
+        probe4.UpdateQuotaDeckState(disp4, now, itemAfter.cx, itemAfter.cy)
+    }
+    released := !probe4.deckPetal
     Loop 40 {
         now += 16
         probe4.UpdateQuotaDeckState(disp4, now, itemAfter.cx, itemAfter.cy)
-        released := released && probe4.deckPetal = 0
+        released := released && !probe4.deckPetal
     }
     Check(checks, released && !probe4.petalLifts.Has("1|2"),
         "A petal lets go once the pointer leaves the ring")
