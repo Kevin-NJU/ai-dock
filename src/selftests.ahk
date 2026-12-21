@@ -2939,6 +2939,42 @@ RunDeckInvalidationChecks(checks) {
         scene.Dispose()
     }
     TestDockGlassClippedSample(checks)
+    TestExpandedDockBackdropRefresh(checks)
+}
+
+TestExpandedDockBackdropRefresh(checks) {
+    scene := LayeredSurface()
+    dock := {base: AIDock.Prototype, dockState: {expanded: true}, expandT: 1, edge: "top", gui: {Hwnd: 0},
+        fullRect: {x: 16, y: 16, w: 48, h: 24}, magCanvas: {capX: 8, capY: 8, w: 64, h: 40},
+        dragging: false, expandMotion: 0, snapMotion: 0, popMotion: 0, highlightMotion: 0,
+        magSpringStepped: false, islandMotion: 0, memIslandMotion: 0, pillMotion: 0, contextMenuOpen: false}
+    store := dock.BackdropStore("dock"), rect := dock.DockBackdropRect()
+    try {
+        scene.RenderToSelf(96, 120, (g) => GlassShape(g, 0, 0, 96, 120, 0, 0xFF141414))
+        opened := BackdropRefresh(store, rect, 1000, scene.dc)
+        dark := store.luma, serial := store.serial
+        dock.UpdateOpenBackdrops(2000, scene.dc, "same window and title")
+        stable := store.serial = serial
+        scene.RenderToSelf(96, 120, (g) => GlassShape(g, 0, 0, 96, 120, 0, 0xFFF0F0F0))
+        dock.magSpringStepped := true
+        dock.UpdateOpenBackdrops(2500, scene.dc, "same window and title")
+        held := store.serial = serial
+        dock.magSpringStepped := false
+        ; Drive the settled tick to the next main dock slot.
+        dock.openBackdropSlot := 4
+        dock.UpdateOpenBackdrops(2600, scene.dc, "same window and title")
+        Check(checks, opened && stable && held && store.serial = serial + 1
+            && dark < 0.15 && store.luma > 0.85 && store.luma - dark > 0.7,
+            "An expanded dock follows a dark-to-light background change in the same window after motion settles")
+        source := BackdropVisibleSource(rect, rect, {x: 0, y: 0, w: 96, h: 120}, [rect], "top")
+        Check(checks, source && source.adjacent && !IntersectBackdropRect(rect, source.rect)
+            && BackdropCapture(store, rect, scene.dc, source.rect, source.adjacent) && store.luma > 0.85
+            && store.rect.x = rect.x && store.w = rect.w && store.h = rect.h,
+            "Visible dock refresh samples outside its window and preserves the texture bounds")
+    } finally {
+        dock.ReleaseBackdrops()
+        scene.Dispose()
+    }
 }
 
 TestDockGlassClippedSample(checks) {

@@ -25,7 +25,7 @@ BackdropLive(enabled := unset) {
 }
 
 NewBackdrop() {
-    return {small: 0, big: 0, sharp: 0, grad: 0, gradImage: 0, mask: 0, image: 0, w: 0, h: 0, at: 0,
+    return {small: 0, big: 0, sharp: 0, grad: 0, gradImage: 0, mask: 0, image: 0, w: 0, h: 0, at: 0, followProbe: 0,
         cost: 0.0, downMs: 0.0, upMs: 0.0, captured: false, refresh: true, serial: 0, luma: 0.2, undisposed: []}
 }
 
@@ -185,18 +185,19 @@ BackdropRetryImages(store) {
     }
 }
 
-BackdropCapture(store, rect, sourceDC := 0, clean := 0) {
+BackdropCapture(store, rect, sourceDC := 0, clean := 0, adjacent := false) {
     requested := rect
     rect := {x: Round(requested.x), y: Round(requested.y), w: Round(requested.w), h: Round(requested.h)}
     if requested.HasOwnProp("lumaRect")
         rect.lumaRect := requested.lumaRect
-    clean := IntersectBackdropRect(rect, IsObject(clean) ? clean : rect)
+    if !adjacent
+        clean := IntersectBackdropRect(rect, IsObject(clean) ? clean : rect)
     if !clean || Min(clean.w, clean.h) < 8
         return false
     ; Capture into separate surfaces if a failure would destroy a usable sample.
     candidate := store.captured ? NewBackdrop() : store
     try {
-        if !CaptureBackdropPixels(candidate, rect, sourceDC, clean)
+        if !CaptureBackdropPixels(candidate, rect, sourceDC, clean, adjacent)
             return false
         if candidate != store {
             for prop in ["small", "big", "sharp", "grad", "gradImage", "mask", "image", "undisposed", "w", "h"] {
@@ -207,6 +208,7 @@ BackdropCapture(store, rect, sourceDC := 0, clean := 0) {
         }
         store.serial += 1
         store.captured := true, store.refresh := false
+        store.followProbe := 0
         store.rect := rect
         return true
     } finally {
@@ -260,10 +262,10 @@ BackdropSampleLuma(dib, rect, area) {
     return count ? sum / count / 255 : 0.2
 }
 
-CaptureBackdropPixels(store, rect, sourceDC, clean) {
+CaptureBackdropPixels(store, rect, sourceDC, clean, adjacent := false) {
     BackdropRetryImages(store)
     w := Round(rect.w), h := Round(rect.h)
-    area := rect.HasOwnProp("lumaRect") ? IntersectBackdropRect(clean, rect.lumaRect) : clean
+    area := adjacent ? rect : rect.HasOwnProp("lumaRect") ? IntersectBackdropRect(clean, rect.lumaRect) : clean
     if !area || w < 8 || h < 8
         return false
     if !IsObject(store.big) || store.w != w || store.h != h {
@@ -282,7 +284,9 @@ CaptureBackdropPixels(store, rect, sourceDC, clean) {
     t0 := t1 := t2 := 0, released := true, failure := 0
     try {
         t0 := QpcMs(), t1 := t0, t2 := t0
-        if !BackdropCopy(store.sharp, screen, rect, clean) || !DllCall("gdi32\GdiFlush")
+        copied := adjacent ? BackdropStretch(store.sharp, screen, clean.x, clean.y, clean.w, clean.h)
+            : BackdropCopy(store.sharp, screen, rect, clean)
+        if !copied || !DllCall("gdi32\GdiFlush")
             return false
         if !BackdropStretch(store.small, store.sharp.dc, 0, 0, w, h) || !DllCall("gdi32\GdiFlush")
             return false
@@ -394,11 +398,12 @@ BackdropNeedsRefresh(store, now, sourceDC := 0) {
         && (!store.at || now - store.at >= 1000)
 }
 
-BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
+BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0, clean := 0, adjacent := false) {
     if !BackdropNeedsRefresh(store, now, sourceDC)
         return false
     try {
-        clean := rect
+        if !clean
+            clean := rect
         if !sourceDC {
             area := rect.HasOwnProp("lumaRect") ? rect.lumaRect : rect
             rc := Buffer(16)
@@ -418,12 +423,98 @@ BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
                     return false
             }
         }
-        return BackdropCapture(store, rect, sourceDC, clean)
+        return BackdropCapture(store, rect, sourceDC, clean, adjacent)
     } catch as err {
         LogDockError(err, "Backdrop")
         return false
     } finally {
         store.at := Max(1, now)
+    }
+}
+
+; A visible layered window can appear in a screen DC even with a plain copy.
+; Prefer pixels in the original sample, then use a strip beside the visible window.
+BackdropVisibleSource(rect, bounds, monitor, blockers, edge) {
+    band := 48
+    area := rect.HasOwnProp("lumaRect") ? rect.lumaRect : rect
+    strips := Map(
+        "left", {x: bounds.x - band, y: area.y, w: band, h: area.h},
+        "right", {x: bounds.x + bounds.w, y: area.y, w: band, h: area.h},
+        "top", {x: area.x, y: bounds.y - band, w: area.w, h: band},
+        "bottom", {x: area.x, y: bounds.y + bounds.h, w: area.w, h: band})
+    inward := Map("left", "right", "right", "left", "top", "bottom", "bottom", "top")[edge]
+    candidates := [rect, strips[inward]]
+    for side, strip in strips
+        if side != inward
+            candidates.Push(strip)
+    for index, candidate in candidates {
+        clean := IntersectBackdropRect(candidate, monitor)
+        for blocker in blockers {
+            if !clean
+                break
+            clean := GlassClearRect(clean, blocker.x, blocker.y, blocker.w, blocker.h)
+        }
+        adjacent := index > 1
+        probe := clean && !adjacent ? IntersectBackdropRect(clean, area) : clean
+        if probe && Min(probe.w, probe.h) >= 8
+            return {rect: clean, probe: probe, adjacent: adjacent}
+    }
+    return 0
+}
+
+BackdropFollow(store, rect, now, hwnd, edge, foreground, sourceDC := 0) {
+    if store.at && now - store.at < 1000
+        return false
+    screen := sourceDC
+    try {
+        source := {rect: rect, probe: rect.HasOwnProp("lumaRect") ? rect.lumaRect : rect, adjacent: false}
+        if !screen {
+            if !BackdropLive()
+                return false
+            monitor := DockMonitorAreaFromHandle(DllCall("user32\MonitorFromWindow", "Ptr", hwnd, "UInt", 2, "Ptr"))
+            if !monitor
+                return false
+            WinGetPos(&x, &y, &w, &h, hwnd)
+            bounds := {x: x, y: y, w: w, h: h}
+            blockers := [bounds]
+            for other in WinGetList("ahk_pid " DllCall("GetCurrentProcessId")) {
+                if other = hwnd
+                    continue
+                WinGetPos(&x, &y, &w, &h, other)
+                if w > 0 && h > 0
+                    blockers.Push({x: x, y: y, w: w, h: h})
+            }
+            source := BackdropVisibleSource(rect, bounds,
+                {x: monitor.sl, y: monitor.st, w: monitor.sr - monitor.sl, h: monitor.sb - monitor.st},
+                blockers, edge)
+            if !source || !(screen := DllCall("user32\GetDC", "Ptr", 0, "Ptr"))
+                return false
+        }
+        probe := source.probe
+        sum := 0
+        for point in [[2, 2], [1, 1], [3, 1], [1, 3], [3, 3]] {
+            pixel := DllCall("gdi32\GetPixel", "Ptr", screen, "Int", probe.x + probe.w * point[1] // 4,
+                "Int", probe.y + probe.h * point[2] // 4, "UInt")
+            if pixel = 0xFFFFFFFF
+                return false
+            sum += 0.2126 * (pixel & 255) + 0.7152 * ((pixel >> 8) & 255) + 0.0722 * ((pixel >> 16) & 255)
+        }
+        luma := sum / (5 * 255)
+        previous := store.followProbe
+        if (previous && foreground != previous.foreground)
+            || Abs(luma - (previous ? previous.luma : store.luma)) >= 0.16
+            store.refresh := true
+        if store.refresh && !BackdropRefresh(store, rect, now, screen, 0, source.rect, source.adjacent)
+            return false
+        if !previous || store.followProbe = 0
+            store.followProbe := {luma: luma, foreground: foreground}
+        return true
+    } catch as err {
+        LogDockError(err, "Backdrop follow")
+        return false
+    } finally {
+        if screen && !sourceDC
+            DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
     }
 }
 

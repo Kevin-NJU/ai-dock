@@ -5212,12 +5212,42 @@ class AIDock {
         this.popCacheBmp := 0, this.popCacheKey := ""
     }
 
-    ; One frozen sample per opening, shared by all animation frames.
+    ; Animation frames share a frozen sample. Open surfaces can refresh once settled.
     BackdropStore(name) {
         prop := name "Backdrop"
         if !this.HasOwnProp(prop)
             this.%prop% := NewBackdrop()
         return this.%prop%
+    }
+
+    UpdateOpenBackdrops(now, sourceDC := 0, foreground := unset) {
+        if !(sourceDC || BackdropLive()) || !this.dockState.expanded || this.expandT < 0.99
+            || this.IsWindowScanBusy() || this.contextMenuOpen
+            return
+        if this.HasOwnProp("openBackdropAt") && now - this.openBackdropAt < 125
+            return
+        this.openBackdropAt := now
+        ; Stagger the four surfaces so only one capture can land in a frame.
+        slot := this.openBackdropSlot := this.HasOwnProp("openBackdropSlot") ? Mod(this.openBackdropSlot, 4) + 1 : 1
+        switch slot {
+            case 1:
+                name := "dock", rect := this.DockBackdropRect(), gui := this.gui
+            case 2:
+                name := "memIsland", rect := this.memIslandRect, gui := this.memIslandGui
+            case 3:
+                name := "island", rect := this.islandRect, gui := this.islandGui
+            case 4:
+                name := "pop", rect := this.popVisible && this.popDisplay ? this.popDisplay.fullRect : 0, gui := this.popGui
+        }
+        if !rect
+            return
+        if !IsSet(foreground) {
+            hwnd := WinExist("A"), title := ""
+            if hwnd
+                try title := WinGetTitle(hwnd)
+            foreground := hwnd "|" title
+        }
+        BackdropFollow(this.BackdropStore(name), rect, now, gui.Hwnd, this.edge, foreground, sourceDC)
     }
 
     ReleaseBackdrops() {
@@ -6648,6 +6678,8 @@ class AIDock {
             p0 := FrameLogOn() ? QpcMs() : 0
             this.RenderFrame(hover, now, mx, my, settingsAnim)
             ProfEnd("dockPaint", p0)
+            if !pointerMoved && !yieldActive && !settingsFx
+                this.UpdateOpenBackdrops(now)
             framePaint := QpcMs() - frameT0 - frameState
             moving := this.dragging || this.expandMotion || this.highlightMotion || this.snapMotion
             || (!this.dockState.expanded && this.expandT > 0)
@@ -6957,6 +6989,7 @@ class AIDock {
             if !dockBackdrop.at && BackdropNeedsRefresh(dockBackdrop, now)
                 && BackdropRefresh(dockBackdrop, this.DockBackdropRect(), now)
                 this.dockCacheKey := "", this.lastFrame := ""
+            contentKey .= "|b" dockBackdrop.serial
             if magnified || breathActive || indActive {
                 canvas := magnified ? this.magCanvas : full
                 if magnified
