@@ -455,7 +455,7 @@ PaintSettingsGlass(frame, g) {
     depth := SurfaceDepthMode(frame)
     Gp("ResetWorldTransform", "Ptr", g)
     Gp("ScaleWorldTransform", "Ptr", g, "Float", layout.scale, "Float", layout.scale, "Int", 0)
-    white := 0xFFF2F6FB, muted := 0xFFCBD4E0
+    white := 0xFFF2F6FB, muted := 0xFFCDD6E0
     hintKey := frame.HasOwnProp("hintKey") ? frame.hintKey : ""
     glassTint := frame.HasOwnProp("glassTint") ? frame.glassTint : 100
     panelPath := CreateRoundedRectPath(1, 1, 618, 474, 24)

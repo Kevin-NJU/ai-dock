@@ -3143,7 +3143,7 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
     if frame.HasOwnProp("routeUi") && frame.routeUi {
         q := frame.HasOwnProp("quota") ? frame.quota : 0
         updated := "Updated " TelemetryUiText(q ? q.updatedAt : "", "--")
-        GlassText(g, updated, x, y + box.h - S(14), box.w, S(14), S(9), 0, ScaleArgbAlpha(0xFFCBD4E0, alpha))
+        GlassText(g, updated, x, y + box.h - S(14), box.w, S(14), S(9), 0, ScaleArgbAlpha(0xFFCDD6E0, alpha))
     }
 }
 
@@ -4795,12 +4795,12 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     fill := Min(1.0, Max(0.0, opts.HasOwnProp("alpha") ? opts.alpha : 1.0))
     core *= fill
     tint := Min(1.0, Max(0.0, opts.HasOwnProp("tint") ? opts.tint : 0.62))
-    ; Over light content the tint thickens so white text keeps its contrast; over dark content the
-    ; material stays as translucent as the Frost setting asks. The floor keeps even the lightest
-    ; secondary label above about 4.5:1 on a white page; the cap keeps the blurred backdrop
-    ; visible through the glass.
+    ; Over light content the tint thickens with its brightness so white text keeps its contrast;
+    ; over dark content the material stays exactly as translucent as the Frost setting asks. The
+    ; boost is strong enough that even the lowest Frost setting keeps the palest secondary label
+    ; above about 4.5:1 on a white page; the cap keeps the blurred backdrop visible through it.
     luma := store.HasOwnProp("luma") ? store.luma : 0.2
-    tint := Min(0.78, Max(tint, 0.62) + Max(0, luma - 0.4) * 0.33)
+    tint := Min(0.8, tint + Max(0, luma - 0.4) * 0.55)
     t0 := FrameLogOn() ? QpcMs() : 0
     ; A one pixel band softens only the anti-aliased edge; the material is the same everywhere
     ; else inside the outline. The rim is laid on by the compositor, one device pixel wide along
@@ -5240,10 +5240,10 @@ PaintContextPopover(frame, g) {
     y := full.h - S(24)
     updated := TelemetryUiText(ctx.updatedAt) != "" ? TelemetryUiText(ctx.updatedAt) : q && q.ok ? TelemetryUiText(q.updatedAt) : ""
     if updated != ""
-        GlassText(g, "Updated " updated, S(14), y, S(143), S(20), S(10), 0, 0xFFCBD4E0)
+        GlassText(g, "Updated " updated, S(14), y, S(143), S(20), S(10), 0, 0xFFCDD6E0)
     warnK := frame.HasOwnProp("warnTokensK") ? frame.warnTokensK : 150
     critK := frame.HasOwnProp("critTokensK") ? frame.critTokensK : 250
-    GlassText(g, hasTime ? "Time left" : "Thresholds " warnK "k / " critK "k", S(157), y, S(145), S(20), S(10), 0, 0xFFCBD4E0, 2)
+    GlassText(g, hasTime ? "Time left" : "Thresholds " warnK "k / " critK "k", S(157), y, S(145), S(20), S(10), 0, 0xFFCDD6E0, 2)
 }
 
 

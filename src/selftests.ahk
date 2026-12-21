@@ -3367,6 +3367,25 @@ TestSettingsAndUi(checks, apps, wa, process) {
             pageScene.Dispose()
         }
     }
+    ; Over a dark or mid page the Frost setting alone decides how much shows through, so the
+    ; lowest and the highest setting must still give different glass.
+    greyScene := LayeredSurface(), greyStore := NewBackdrop(), frostReds := Map()
+    try {
+        greyScene.RenderToSelf(620, 476, (g) => GlassShape(g, 0, 0, 620, 476, 0, 0xFF808080))
+        BackdropCapture(greyStore, {x: 0, y: 0, w: 620, h: 476}, greyScene.dc)
+        for frost in [60, 140] {
+            frostFrame := sf0.Clone(), frostFrame.backdrop := greyStore, frostFrame.glassTint := frost
+            frostFrame.hintKey := "", frostFrame.hoverKey := ""
+            frostBmp := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(frostFrame))
+            try frostReds[frost] := (TestPixelArgb(frostBmp, 300, 250) >> 16) & 255
+            finally DisposeCachedBitmap(&frostBmp)
+        }
+        Check(checks, frostReds[60] > frostReds[140] + 12,
+            "Over a dark page the Frost setting alone decides the tint " frostReds[60] " vs " frostReds[140])
+    } finally {
+        FreeBackdrop(greyStore)
+        greyScene.Dispose()
+    }
     fxA := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1000)
     fxMid := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1090)
     fxB := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1400)
