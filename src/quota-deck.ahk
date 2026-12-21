@@ -145,9 +145,11 @@ DeckBandGapDeg(arcR, tubeWidth, scale) => 2.0 * ASin((tubeWidth + 6.0 * scale) /
 QuotaDeckArea(frame) {
     S(px) => Round(px * frame.scale)
     full := frame.HasOwnProp("full") ? frame.full : frame.rect
-    top := S(QuotaDeckPadPx())
-    bottom := S(QuotaDeckPadPx())
-    return {x: S(12), y: top, w: full.w - S(24), h: full.h - top - bottom}
+    ; The content stays clear of the room the card keeps for its glass to fade out in.
+    inset := frame.HasOwnProp("inset") ? frame.inset : 0
+    top := S(QuotaDeckPadPx()) + inset
+    bottom := S(QuotaDeckPadPx()) + inset
+    return {x: S(12) + inset, y: top, w: full.w - S(24) - 2 * inset, h: full.h - top - bottom}
 }
 
 ; How visible a petal's callout is: it follows the lift and fades while any ring is travelling.

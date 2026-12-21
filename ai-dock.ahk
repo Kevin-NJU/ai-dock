@@ -617,6 +617,15 @@ PopoverWindowRect(edge, fullRect, scale) {
 
 ; The shell padding the card content is drawn inside while the popover unfolds.
 PopoverContentInset() => 1.5
+; Room a card keeps between its outline and its content, from the snapshot it was sized with.
+PopoverInset(disp) => IsObject(disp) && disp.HasOwnProp("inset") ? disp.inset : 0
+
+; The size of a card around its content: the card it had before the room plus the room its glass
+; needs to fade out in on every side.
+SizePopoverCard(popW, popH, scale, fade) {
+    inset := GlassContentInset(popW * scale, popH * scale, scale, fade)
+    return {inset: inset, w: popW + 2 * inset / scale, h: popH + 2 * inset / scale}
+}
 
 PopoverPalette(frame) {
     if frame.HasOwnProp("memoryDetail") && frame.memoryDetail
@@ -658,6 +667,17 @@ PaintQuotaPopoverStatic(frame, g) {
                     BackdropTint(depth ? 0xFC0A0E15 : 0xFC0C1019, 0.78 * GlassTintGain()))
             }
         } finally Gp("DeletePath", "Ptr", shellPath)
+    }
+
+    ; The detail cards and the plain label place their text from the corner of the card, so the
+    ; room the glass fades out in is added by moving their origin; the deck layout keeps it itself.
+    inset := frame.HasOwnProp("inset") ? frame.inset : 0
+    if (memoryDetail || contextDetail || !q) && inset > 0 {
+        content := frame.Clone()
+        content.full := {x: 0, y: 0, w: full.w - 2 * inset, h: full.h - 2 * inset}
+        content.rect := content.full, content.inset := 0
+        Gp("TranslateWorldTransform", "Ptr", g, "Float", inset, "Float", inset, "Int", 0)
+        frame := content, full := content.full
     }
 
     if memoryDetail {
@@ -4247,8 +4267,9 @@ GlassTintGain() {
 }
 
 ; How much of the core is tint over the blurred backdrop. The lowest tint setting keeps a light
-; frost, the highest one a heavy one.
-GlassCoreTint(pct) => 0.35 + 0.5 * Min(1.0, Max(0.0, (pct - 60) / 80.0))
+; frost, the highest one a heavy one. The floor is high enough that text behind the glass never
+; stays readable.
+GlassCoreTint(pct) => 0.5 + 0.43 * Min(1.0, Max(0.0, (pct - 60) / 80.0))
 ; Previews and headless runs have no desktop behind the panel, so a neutral placeholder stands in
 ; for the blurred backdrop and the panel still renders.
 BackdropPlaceholderTop() => 0xFF4A5568
@@ -4697,6 +4718,17 @@ GlassBandPx(w, h, scale, fade := 100) {
     return Max(4.0, Min(44.0, 0.12 * short) * Max(0.25, scale) * Min(1.8, Max(0.4, fade / 100.0)))
 }
 
+; Room a card of `w` by `h` device pixels keeps between its outline and its content, so the
+; content sits on the full frost instead of the fade band. The band widens with the outline and
+; the outline grows by this room, so the room is where band(card + 2 * room) meets room.
+GlassContentInset(w, h, scale, fade) {
+    f := Min(1.8, Max(0.4, fade / 100.0)), s := Max(0.25, scale)
+    room := (0.12 * f * Min(w, h) + 2) / Max(0.05, 1 - 0.24 * f)
+    if 0.12 * (Min(w, h) + 2 * room) / s >= 44
+        room := 44 * s * f + 2
+    return Round(room)
+}
+
 ; Borderless glass: nothing at the outline, the full frost one band inside it, a smooth falloff
 ; in between, and no rim anywhere. The outline is rasterized once as a coverage mask and the
 ; native compositor fades blur and tint along the distance to that mask, so any outline works,
@@ -4773,14 +4805,15 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     }
     ; Outside the outline the mask is empty and the compositor writes zero, so the glass can be
     ; copied over the outline's box without clipping.
-    core := Min(1.0, Max(0.0, opts.HasOwnProp("core") ? opts.core : 0.94))
+    core := Min(1.0, Max(0.0, opts.HasOwnProp("core") ? opts.core : 0.985))
     core *= Min(1.0, Max(0.0, opts.HasOwnProp("alpha") ? opts.alpha : 1.0))
     tint := Min(1.0, Max(0.0, opts.HasOwnProp("tint") ? opts.tint : 0.7))
     band := Max(1.0, opts.HasOwnProp("band") ? opts.band
         : GlassBandPx(right - left, bottom - top, Sqrt(Abs(m11 * m22 - m12 * m21))))
-    ; The frost rises later than the opacity: where the glass is still faint the sharp sample
-    ; matches the desktop behind it, so the edge blends in instead of showing a lighter ring.
-    blurBias := Min(4.0, Max(0.05, opts.HasOwnProp("blurBias") ? opts.blurBias : 1.6))
+    ; The frost arrives together with the opacity. A sharp sample in the band left the content
+    ; behind the glass readable as a faint copy; blurring it as the glass appears melts it into
+    ; the desktop before the band can show it.
+    blurBias := Min(4.0, Max(0.05, opts.HasOwnProp("blurBias") ? opts.blurBias : 1.0))
     t0 := FrameLogOn() ? QpcMs() : 0
     ok := DllCall(fn, "Ptr", store.sharp.bits + sy * store.sharp.stride + sx * 3, "Int", store.sharp.stride,
         "Ptr", store.big.bits + sy * store.big.stride + sx * 3, "Int", store.big.stride,
@@ -6670,7 +6703,7 @@ class AIDock {
     RouteUiFrame(disp) {
         return {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, quota: disp.quota,
             routeUi: disp.HasOwnProp("routeUi") ? disp.routeUi : false,
-            deck: disp.HasOwnProp("deck") ? disp.deck : 0,
+            deck: disp.HasOwnProp("deck") ? disp.deck : 0, inset: PopoverInset(disp),
             surfaceDepth: this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0}
     }
 
@@ -6872,7 +6905,7 @@ class AIDock {
             previousLifts[liftKey] := liftState.val
         disp.deck.lifts := previousLifts
         hitFrame := {rect: r, full: r, scale: disp.scale, quota: disp.quota, deck: disp.deck,
-}
+            inset: PopoverInset(disp)}
         hit := tracking ? QuotaDeckHitDetail(hitFrame, x, y) : {index: 0, petal: 0}
         rawTarget := hit.index
         if tracking && rawTarget && hit.petal && rawTarget = this.deckHoverLayer && hit.petal = this.deckPetal
@@ -6891,7 +6924,7 @@ class AIDock {
             if calloutLayer <= disp.layers.Length && (rawTarget = 0 || (rawTarget = calloutLayer && !hit.petal)) {
                 ; The same card the switch is painted and hit-tested on, switch row included.
                 calloutFrame := {rect: r, full: r, scale: disp.scale, quota: disp.quota, deck: disp.deck,
-                    routeUi: disp.HasOwnProp("routeUi") ? disp.routeUi : false}
+                    routeUi: disp.HasOwnProp("routeUi") ? disp.routeUi : false, inset: PopoverInset(disp)}
                 layout := ComputeQuotaDeckLayout(calloutFrame)
                 calloutItem := layout.items[calloutLayer]
                 box := QuotaCalloutBox(0, calloutFrame, layout, calloutItem, calloutPetal)
@@ -7030,7 +7063,8 @@ class AIDock {
         ; threw the popover cache away on every frame too, so the cheap move path never ran. The
         ; animated rect follows the anchor instead.
         wa := this.wa
-        key := hover "|" this.edge "|" this.scale "|" wa.l "," wa.t "," wa.r "," wa.b
+        fade := this.EdgeFadeSetting()
+        key := hover "|" this.edge "|" this.scale "|" wa.l "," wa.t "," wa.r "," wa.b "|" fade
         if hover = -3
             return key "|" this.memCacheMtime
         if hover = -2
@@ -7096,16 +7130,28 @@ class AIDock {
         return win && win.visible && win.HasOwnProp("rect") ? win.rect : 0
     }
 
+    ; A card grows by the room its glass needs to fade out in, so its content sits on the full
+    ; frost.
+    SizePopover(popW, popH, scale) {
+        return SizePopoverCard(popW, popH, scale, this.EdgeFadeSetting())
+    }
+
+    EdgeFadeSetting() {
+        return this.HasOwnProp("settings") && IsObject(this.settings) && this.settings.HasOwnProp("edgeFade")
+            ? this.settings.edgeFade : 100
+    }
+
     BuildPopoverSnapshot(hover) {
         avoid := this.SettingsAvoidRect()
         if hover = -3 {
             mem := this.memoryCache
             popHeight := (MemoryHasDispatch(mem) ? 196 : 174) + (mem.HasOwnProp("coach") && mem.coach.ok ? 116 : 0)
             anchor := this.PopoverAnchor(hover)
-            rect := ComputePopoverRect(this.edge, anchor.r, anchor.card, this.wa, this.scale, 0, 316, popHeight, avoid)
+            sized := this.SizePopover(316, popHeight, this.scale)
+            rect := ComputePopoverRect(this.edge, anchor.r, anchor.card, this.wa, this.scale, 0, sized.w, sized.h, avoid)
             return {hover: hover, edge: this.edge, fullRect: rect, scale: this.scale, quota: 0, name: "Memory Hub",
                 activeStatus: MemoryStatusState(mem).key, contentKey: "memory|" this.memCacheMtime, memoryDetail: mem,
-                lineCount: 0, popW: 316, popH: popHeight}
+                lineCount: 0, popW: sized.w, popH: sized.h, inset: sized.inset}
         }
         if hover = -2 {
             active := this.activeTelemetryApp
@@ -7113,10 +7159,11 @@ class AIDock {
             q := frame.quota
             lines := q && q.ok ? Min(2, q.lines.Length) : 0
             anchor := this.PopoverAnchor(hover)
-            rect := ComputePopoverRect(this.edge, anchor.r, anchor.card, this.wa, this.scale, lines, 316, 148 + lines * 50, avoid)
+            sized := this.SizePopover(316, 148 + lines * 50, this.scale)
+            rect := ComputePopoverRect(this.edge, anchor.r, anchor.card, this.wa, this.scale, lines, sized.w, sized.h, avoid)
             return {hover: hover, edge: this.edge, fullRect: rect, scale: this.scale, quota: q,
                 name: frame.name, activeStatus: "active", contentKey: frame.key, contextDetail: frame.context,
-                lineCount: lines, popW: 316, popH: 148 + lines * 50}
+                lineCount: lines, popW: sized.w, popH: sized.h, inset: sized.inset}
         }
         app := this.apps[hover]
         q := this.quotas.Get(app.name, 0)
@@ -7130,10 +7177,11 @@ class AIDock {
         tangmao := routeUi && this.HasOwnProp("tangmao") ? this.tangmao : 0
         popW := hasQuota ? (layers.Length ? QuotaDeckWidth(layers.Length, routeUi) : 316) : 164
         popH := hasQuota ? QuotaDeckHeight(layers.Length) + 2 * QuotaDeckPadPx() : 40
+        sized := this.SizePopover(popW, popH, this.scale)
         active := this.targetApp ? this.targetApp : this.activeApp
         activeStatus := hover = active ? "active" : this.windows[hover] ? "running" : "idle"
         anchor := this.PopoverAnchor(hover)
-        rect := ComputePopoverRect(this.edge, anchor.r, anchor.card, this.wa, this.scale, lineCount, popW, popH, avoid)
+        rect := ComputePopoverRect(this.edge, anchor.r, anchor.card, this.wa, this.scale, lineCount, sized.w, sized.h, avoid)
         contentKey := hasQuota ? "quota|" QuotaContentSignature(q) : activeStatus
         if routeUi
             contentKey .= "|" TangmaoSignature(tangmao)
@@ -7146,7 +7194,7 @@ class AIDock {
             quota: hasQuota ? q : 0, layers: layers, name: app.name, activeStatus: activeStatus, contentKey: contentKey,
             deckStructKey: deckStructKey, icon: this.allIcons.Get(app.name, 0), badge: app.badge,
             routeUi: routeUi, tangmao: tangmao,
-            lineCount: lineCount, popW: popW, popH: popH}
+            lineCount: lineCount, popW: sized.w, popH: sized.h, inset: sized.inset}
     }
 
     UpdateQuotaPopover(hover, now, mx := unset, my := unset, settingsAnim := false) {
@@ -7258,7 +7306,7 @@ class AIDock {
             frame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, backdrop: popBackdrop,
                 warnTokensK: this.settings.warnTokensK,
                 critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
-                surfaceDepth: depth, route: route, edgeFade: this.settings.edgeFade,
+                surfaceDepth: depth, route: route, edgeFade: this.settings.edgeFade, inset: PopoverInset(disp),
                 quota: disp.quota, name: disp.name, activeStatus: disp.activeStatus, deck: disp.deck,
                 tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
                 icon: disp.HasOwnProp("icon") ? disp.icon : 0, badge: disp.HasOwnProp("badge") ? disp.badge : ""}
@@ -7299,6 +7347,7 @@ class AIDock {
                     deck.reveal *= deck.contentA
                 }
                 deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
+                    inset: PopoverInset(disp),
                     icon: disp.icon, badge: disp.badge, 
                     surfaceDepth: depth, route: route, routeUi: routeLive, nowMs: now,
                     tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,

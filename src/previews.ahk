@@ -322,10 +322,11 @@ RenderDeckPreviews(outDir) {
             q := {ok: true, stale: false, header: header, updatedAt: "10:30", lines: app.lines}
             layers := OrderQuotaLayers(app.name, QuotaLayerDefinitions(app.name, q), {orders: Map(), maxSeq: 0}, A_Now)
             routeUi := app.name = "Codex"
-            rect := {x: 0, y: 0, w: QuotaDeckWidth(layers.Length, routeUi), h: QuotaDeckHeight(layers.Length)
-                + 2 * QuotaDeckPadPx()}
+            deckW := QuotaDeckWidth(layers.Length, routeUi), deckH := QuotaDeckHeight(layers.Length)
+            sized := SizePopoverCard(deckW, deckH + 2 * QuotaDeckPadPx(), 1, 100)
+            rect := {x: 0, y: 0, w: Round(sized.w), h: Round(sized.h)}
             frame := {rect: rect, full: rect, scale: 1, quota: q, icon: icons[i], badge: app.badge, name: app.name,
-                activeStatus: "active", surfaceDepth: 1, route: "openai", routeUi: routeUi,
+                activeStatus: "active", surfaceDepth: 1, route: "openai", routeUi: routeUi, inset: sized.inset,
                 nowMs: 1800, routeMix: 0.0,
                 tangmao: routeUi ? {ok: true, stale: false, balance: 281.99982021, unit: "USD", updatedAt: "10:30"} : 0,
                 routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}

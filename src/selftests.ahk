@@ -570,8 +570,10 @@ TestMemoryGlass(checks, count, wa, process) {
                 pop := snap.fullRect
                 snap.full := snap.rect := pop, snap.glowMs := 800, snap.glowStrength := 1
                 expectedHeight := (MemoryHasDispatch(data) ? 196 : 174) + (data.coach.ok ? 116 : 0)
-                Check(checks, pop.w = 316 && pop.h = expectedHeight
-                    && DrawDockDib(pop, PaintQuotaPopover.Bind(snap)),
+                room := GlassContentInset(316 * probe.scale, expectedHeight * probe.scale, probe.scale,
+                    probe.EdgeFadeSetting())
+                Check(checks, pop.w = Round(316 * probe.scale) + 2 * room && pop.h = Round(expectedHeight * probe.scale) + 2 * room
+                    && snap.inset = room && DrawDockDib(pop, PaintQuotaPopover.Bind(snap)),
                     "Memory popover glow " edge " " data.ok " " CoachStatusState(data.coach).key)
                 frame := {rect: r, memory: data, scale: 1, hover: true, icon: data.ok ? probe.memIcon : 0, surfaceDepth: 0}
                 liquid := sculpted := lit := 0
@@ -641,6 +643,24 @@ TestRoutePanel(checks) {
     Check(checks, IsObject(box) && box.toggleH > 0 && box.h > box.labelH + box.valueH + box.resetH
         && !RouteTrackRect(base, layout) && !RouteButtonRects(base).Length,
         "Codex petal callout leaves room for the route switch")
+    ; The card grows by the room its glass fades out in, so the extracted ring and its callout
+    ; stay on the full frost at every edge fade.
+    for fade in [40, 100, 180] {
+        card := SizePopoverCard(rect.w, rect.h, 1, fade)
+        band := GlassBandPx(Round(card.w), Round(card.h), 1, fade)
+        Check(checks, card.inset >= band && Round(card.w) > rect.w && Round(card.h) > rect.h
+            && card.inset = GlassContentInset(rect.w, rect.h, 1, fade),
+            "The card keeps room for its fade band " fade)
+        roomy := base.Clone(), roomy.full := roomy.rect := {x: 0, y: 0, w: Round(card.w), h: Round(card.h)}
+        roomy.inset := card.inset
+        roomyLayout := ComputeQuotaDeckLayout(roomy), ring := roomyLayout.items[1]
+        roomyBox := QuotaCalloutBox(0, roomy, roomyLayout, ring, 1)
+        Check(checks, ring.cx - ring.r >= band && roomy.full.w - (ring.cx + ring.r) >= band
+            && ring.cy - ring.r >= band && roomy.full.h - (ring.cy + ring.r) >= band
+            && roomyBox.x >= band && Abs(roomyLayout.area.w - layout.area.w) <= 1
+            && Abs(roomyLayout.area.h - layout.area.h) <= 1,
+            "The ring and its callout sit on the full frost " fade)
+    }
     layout.calloutBox := box
     buttons := RouteButtonRects(base, layout)
     track := RouteTrackRect(base, layout)
@@ -1052,12 +1072,15 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         Check(checks, probe.PopoverSnapshotKey(1) = stableSnapshotKey,
             "Quota timestamp changes leave an unchanged content snapshot key identical")
         probe.UpdateQuotaPopover(1, 1300, 0, 0)
+        ; The card the snapshot was sized with: its content sits inside the room kept for the fade.
+        card := {rect: rect, full: rect, scale: 1, deck: snapshot.deck, quota: q, inset: snapshot.inset}
+        layout := ComputeQuotaDeckLayout(card)
         icon := layout.items[1], p := layout.items[2].pill
         probe.UpdateQuotaPopover(1, 1332, rect.x + p.x + 5, rect.y + p.y + 9)
         staticPixel := TestPixelArgb(cache.image, icon.cx, icon.cy)
         probe.UpdateQuotaPopover(1, 1472, rect.x + p.x + 5, rect.y + p.y + 9)
         live := ComputeQuotaDeckLayout({rect: {x: 0, y: 0, w: rect.w, h: rect.h}, full: {x: 0, y: 0, w: rect.w, h: rect.h},
-            scale: 1, deck: snapshot.deck, quota: q}).items[1]
+            scale: 1, deck: snapshot.deck, quota: q, inset: snapshot.inset}).items[1]
         px := Round(live.cx - (live.coreR - 9) * live.xf.m21), py := Round(live.cy - (live.coreR - 9) * live.xf.m22)
         Check(checks, cache.renders = 1 && probe.popCacheKey = key && probe.popDisplay = snapshot
             && probe.deckActive && !surface.lastBmp && TestPixelArgb(cache.image, icon.cx, icon.cy) = staticPixel
@@ -1146,9 +1169,13 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         probe.UpdateQuotaPopover(1, 3400, 0, 0)
         status := probe.popDisplay.fullRect
         ; A quota with lines but no layers is not a deck: it shows the plain status card, not an
-        ; empty shell.
-        Check(checks, rect.w = 440 && rect.h = 300 && compact.w = 164 && compact.h = 40
-            && status.w = 164 && status.h = 40, "Deck and status snapshots size independently")
+        ; empty shell. Each card grows by the room its own glass fades out in.
+        fade := probe.EdgeFadeSetting()
+        deckSize := SizePopoverCard(440, 300, 1, fade), statusSize := SizePopoverCard(164, 40, 1, fade)
+        Check(checks, rect.w = Round(deckSize.w) && rect.h = Round(deckSize.h)
+            && compact.w = Round(statusSize.w) && compact.h = Round(statusSize.h)
+            && status.w = Round(statusSize.w) && status.h = Round(statusSize.h)
+            && compact.w > 164 && compact.h > 40, "Deck and status snapshots size independently")
         probe.settingsWin := {visible: true, closing: false, curRect: {x: 100, y: 100, w: 620, h: 476}}
         probe.UpdateQuotaPopover(1, 3500, 200, 200)
         Check(checks, probe.popHover = 0 && probe.popMotion && probe.popMotion.to = 0,
@@ -1656,8 +1683,10 @@ TestTelemetryGlow(checks, wa, ctx, q, process) {
         probe.memoryCache.latestJobTitle := "Test", probe.memCacheMtime := "changed"
         probe.UpdateMemoryIsland(1100, 0, 0)
         probe.UpdateQuotaPopover(-3, 1100, 0, 0)
-        Check(checks, probe.popDisplay.fullRect.h = 196 && probe.popDisplay.activeStatus = "running"
-            && probe.popCache.h = 196, "Memory live dispatch resizes preview")
+        room := GlassContentInset(316, 196, probe.scale, probe.EdgeFadeSetting())
+        Check(checks, probe.popDisplay.fullRect.h = Round(196 * probe.scale) + 2 * room
+            && probe.popDisplay.activeStatus = "running" && probe.popCache.h = Round(196 * probe.scale) + 2 * room,
+            "Memory live dispatch resizes preview")
     } finally {
         probe.ReleaseTelemetryCaches()
         probe.ReleasePopCache()
@@ -3251,11 +3280,11 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 a30 := TestPixelAlpha(gradient, 300, 30), a60 := TestPixelAlpha(gradient, 300, 60)
                 aCore := TestPixelAlpha(gradient, 300, 250)
                 band := GlassBandPx(618, 476, 1, s.edgeFade)
-                Check(checks, a2 <= 2 && a2 < a14 && a14 < a30 && a30 < a60 && aCore = Round(255 * 0.94)
+                Check(checks, a2 <= 2 && a2 < a14 && a14 < a30 && a30 < a60 && aCore = Round(255 * 0.985)
                     && TestPixelAlpha(gradient, 0, 0) = 0 && TestPixelAlpha(gradient, 310, 474) <= 2,
                     "Settings glass fades from a clear outline to a frosted core")
                 u := 13.5 / band
-                want14 := Round(255 * 0.94 * u * u * (3 - 2 * u))
+                want14 := Round(255 * 0.985 * u * u * (3 - 2 * u))
                 Check(checks, Abs(a14 - want14) <= 5, "Settings glass follows the smoothstep falloff " a14 " vs " want14)
                 ; The core is blurred: the stripe boundary at x=310 spreads into both sides, while a
                 ; column far from it stays pure.
