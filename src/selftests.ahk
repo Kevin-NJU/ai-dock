@@ -1239,19 +1239,19 @@ TestPixelArgb(bmp, x, y) {
 
 ; The top edge pixel at x = 280 of a rimmed card `w` pixels wide: with a width one past a block
 ; of four it is the last pixel of the row, otherwise it is a lane of a block of four.
-GlassRimPathPixel(w, rim := 0x30) {
+GlassRimPathPixel(w, rim := 0x30, x := 280) {
     h := 60
     sharp := 0, mask := 0, grad := 0
     result := 0
     try {
         sharp := NewBackdropDib(w, h, 24), mask := NewBackdropDib(w, h, 32), grad := NewBackdropDib(w, h, 32)
         Loop h {
-            y := A_Index - 1
+            py := A_Index - 1
             Loop w {
-                x := A_Index - 1
-                NumPut("UChar", 200, "UChar", 200, "UChar", 200, sharp.bits, y * sharp.stride + x * 3)
-                NumPut("UInt", (x >= 1 && x <= 290 && y >= 1 && y <= h - 2) ? 0xFFFFFFFF : 0, mask.bits, y * mask.stride + x * 4)
-                NumPut("UInt", 0, grad.bits, y * grad.stride + x * 4)
+                px := A_Index - 1
+                NumPut("UChar", 200, "UChar", 200, "UChar", 200, sharp.bits, py * sharp.stride + px * 3)
+                NumPut("UInt", (px >= 1 && px <= 290 && py >= 1 && py <= h - 2) ? 0xFFFFFFFF : 0, mask.bits, py * mask.stride + px * 4)
+                NumPut("UInt", 0, grad.bits, py * grad.stride + px * 4)
             }
         }
         fn := GlassGradientFunction()
@@ -1260,7 +1260,7 @@ GlassRimPathPixel(w, rim := 0x30) {
             "Float", 1.0, "Float", 1.0, "Float", 0.94, "Float", 0.62, "UInt", 0x1B202B, "UInt", 0x111520,
             "Float", Min(1.0, Max(0.0, rim / 255.0)), "Int")
             return 0
-        result := NumGet(grad.bits, (w + 280) * 4, "UInt")
+        result := NumGet(grad.bits, (w + x) * 4, "UInt")
     } finally {
         FreeBackdropDib(sharp)
         FreeBackdropDib(mask)
@@ -3330,6 +3330,11 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 Check(checks, GlassRimPathPixel(281) = GlassRimPathPixel(284)
                     && ((GlassRimPathPixel(281) >> 24) & 255) > ((GlassRimPathPixel(281, 0) >> 24) & 255),
                     "The compositor draws the same rim on its fast path and its pixel tail")
+                ; A block of four that straddles the corner of the outline mixes inside and
+                ; outside pixels; the inside ones still get their rim.
+                Check(checks, ((GlassRimPathPixel(281, 0x30, 2) >> 16) & 255) > ((GlassRimPathPixel(281, 0, 2) >> 16) & 255) + 6
+                    && TestPixelAlpha(gradient, 0, 0) = 0,
+                    "The compositor draws the rim on a block that straddles the outline")
                 ; The material is blurred: the stripe boundary at x=310 spreads into both sides,
                 ; while a column far from it stays pure.
                 redNear := (TestPixelArgb(gradient, 100, 250) >> 16) & 255, redFar := (TestPixelArgb(gradient, 309, 250) >> 16) & 255

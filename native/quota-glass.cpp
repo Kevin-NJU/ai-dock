@@ -557,7 +557,7 @@ void glassComposite4(const uint8_t* sharp, const uint8_t* blur, const uint32_t* 
             // rasterised fill, laid over the glass. Blocks a pixel or more inside skip the blend.
             const auto root = _mm_sqrt_ps(_mm_cvtepi32_ps(squaredLanes));
             const auto ring = _mm_min_ps(one, _mm_max_ps(_mm_setzero_ps(), _mm_sub_ps(_mm_set1_ps(2.f), root)));
-            if (_mm_movemask_ps(ring) != 0) {
+            if (_mm_movemask_ps(_mm_cmpgt_ps(ring, _mm_setzero_ps())) != 0) {
                 const auto rim = _mm_mul_ps(_mm_mul_ps(rimAlpha, ring), _mm_div_ps(_mm_cvtepi32_ps(cov), maxByte));
                 const auto under = _mm_sub_ps(one, rim);
                 const auto underAlpha = glassRound4(_mm_mul_ps(maxByte, opacity));
