@@ -350,6 +350,14 @@ RenderDeckPreviews(outDir) {
                         values.Push(A_Index = hoverIndex ? 1.0 : 0.0)
                     frame.deck := {layers: layers, values: values, reveal: 1.0, hover: hoverIndex,
                         lifts: Map(hoverIndex "|" petal, 1.0), calloutKey: hoverIndex "|" petal}
+                    if (petal = 1) {
+                        pad := 60
+                        mb := RenderToCachedBitmap(rect.w + 2 * pad, rect.h + 2 * pad, (gg) => (
+                            Gp("TranslateWorldTransform", "Ptr", gg, "Float", pad, "Float", pad, "Int", 0),
+                            PaintQuotaPopover(frame, gg)))
+                        try Gp("SaveImageToFile", "Ptr", mb, "WStr", outDir "\zz-margin-" app.badge ".png", "Ptr", png, "Ptr", 0)
+                        finally DisposeCachedBitmap(&mb)
+                    }
                     bmp := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(frame))
                     try Gp("SaveImageToFile", "Ptr", bmp, "WStr",
                         outDir "\" app.badge "-callout-" hoverIndex "-" petal ".png", "Ptr", png, "Ptr", 0)

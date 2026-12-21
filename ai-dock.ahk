@@ -4795,10 +4795,11 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     fill := Min(1.0, Max(0.0, opts.HasOwnProp("alpha") ? opts.alpha : 1.0))
     core *= fill
     tint := Min(1.0, Max(0.0, opts.HasOwnProp("tint") ? opts.tint : 0.62))
-    ; Over light content the tint thickens so white text keeps its contrast; over dark content the
-    ; material stays as translucent as the Frost setting asks.
+    ; Over light content the tint thickens a little so white text keeps its contrast; over dark
+    ; content the material stays as translucent as the Frost setting asks. The cap keeps the
+    ; blurred backdrop visible through the glass on a white page.
     luma := store.HasOwnProp("luma") ? store.luma : 0.2
-    tint := Min(0.85, tint + Max(0, luma - 0.4) * 0.4)
+    tint := Min(0.72, tint + Max(0, luma - 0.4) * 0.25)
     t0 := FrameLogOn() ? QpcMs() : 0
     ; A one pixel band softens only the anti-aliased edge; the material is the same everywhere
     ; else inside the outline. The rim is laid on by the compositor, one device pixel wide along
@@ -7274,8 +7275,12 @@ class AIDock {
         }
         try {
             ; A sample is only taken while the card is hidden or while the store is still valid: a
-            ; capture with the card visible would see the card itself and crop or reject it.
-            if (!this.popVisible || popBackdrop.captured) && BackdropRefresh(popBackdrop, disp.fullRect, now) {
+            ; capture with the card visible would see the card itself and crop or reject it. The
+            ; dock's own window is left out of the capture: its canvas reaches below the capsule,
+            ; and counting that transparent margin as an occluder cut the top off the card's glass.
+            dockHwnd := this.HasOwnProp("gui") && IsObject(this.gui) ? this.gui.Hwnd : 0
+            if (!this.popVisible || popBackdrop.captured)
+                && BackdropRefresh(popBackdrop, disp.fullRect, now, 0, dockHwnd) {
                 this.popCacheKey := ""
                 ; Only the first sample of a card starts its unfold; one taken for a new size
                 ; leaves the motion where it is.
