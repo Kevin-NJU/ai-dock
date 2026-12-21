@@ -320,8 +320,13 @@ RenderDeckPreviews(outDir) {
             routeUi := app.name = "Codex"
             rect := {x: 0, y: 0, w: QuotaDeckWidth(layers.Length, routeUi), h: QuotaDeckHeight(layers.Length)
                 + 2 * QuotaDeckPadPx()}
+            ; A sample of the fixture behind the card, so the preview shows the live material.
+            cardScene := LayeredSurface(), cardStore := NewBackdrop()
+            cardScene.RenderToSelf(rect.w, rect.h, GlassTextFixture.Bind(true))
+            BackdropCapture(cardStore, rect, cardScene.dc)
+            cardScene.Dispose()
             frame := {rect: rect, full: rect, scale: 1, quota: q, icon: icons[i], badge: app.badge, name: app.name,
-                activeStatus: "active", surfaceDepth: 1, route: "openai", routeUi: routeUi,
+                activeStatus: "active", surfaceDepth: 1, route: "openai", routeUi: routeUi, backdrop: cardStore,
                 nowMs: 1800, routeMix: 0.0,
                 tangmao: routeUi ? {ok: true, stale: false, balance: 281.99982021, unit: "USD", updatedAt: "10:30"} : 0,
                 routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
@@ -355,6 +360,11 @@ RenderDeckPreviews(outDir) {
                 hd.scale := 2
                 hd.deck := frame.deck.Clone()
                 hd.rect := hd.full := {x: 0, y: 0, w: rect.w*2, h: rect.h*2}
+                hdScene := LayeredSurface(), hdStore := NewBackdrop()
+                hdScene.RenderToSelf(hd.rect.w, hd.rect.h, GlassTextFixture.Bind(true))
+                BackdropCapture(hdStore, hd.rect, hdScene.dc)
+                hdScene.Dispose()
+                hd.backdrop := hdStore
                 bmp := RenderToCachedBitmap(hd.rect.w, hd.rect.h, PaintQuotaPopover.Bind(hd))
                 try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\codex-rest-200.png", "Ptr", png, "Ptr", 0)
                 finally DisposeCachedBitmap(&bmp)

@@ -4788,7 +4788,10 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     }
     ; Outside the outline the mask is empty and the compositor writes zero, so the glass can be
     ; copied over the outline's box without clipping.
-    core := Min(1.0, Max(0.0, opts.HasOwnProp("core") ? opts.core : 0.94))
+    ; The material is a closed layer: what shows through it is only the blurred sample under the
+    ; tint. Letting the live desktop through as well put sharp text behind the glass, which the
+    ; eye reads even at low contrast.
+    core := Min(1.0, Max(0.0, opts.HasOwnProp("core") ? opts.core : 1.0))
     fill := Min(1.0, Max(0.0, opts.HasOwnProp("alpha") ? opts.alpha : 1.0))
     core *= fill
     tint := Min(1.0, Max(0.0, opts.HasOwnProp("tint") ? opts.tint : 0.62))

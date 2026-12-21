@@ -3309,8 +3309,8 @@ TestSettingsAndUi(checks, apps, wa, process) {
             if GlassGradientFunction() {
                 a1 := TestPixelAlpha(gradient, 300, 1), a2 := TestPixelAlpha(gradient, 300, 2)
                 a30 := TestPixelAlpha(gradient, 300, 30), aCore := TestPixelAlpha(gradient, 300, 250)
-                Check(checks, a1 > 0 && a1 < a2 && a2 = Round(255 * 0.94) && a30 = aCore
-                    && aCore = Round(255 * 0.94) && TestPixelAlpha(gradient, 0, 0) = 0,
+                Check(checks, a1 > 0 && a1 < a2 && a2 = 255 && a30 = aCore
+                    && aCore = 255 && TestPixelAlpha(gradient, 0, 0) = 0,
                     "Settings glass is one even material inside a crisp outline " a1 " " a2 " " a30 " " aCore)
                 ; The rim is one pixel of light along the inside of the outline: the edge is
                 ; brighter with it than without it, the material further in is untouched, and
