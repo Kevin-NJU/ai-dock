@@ -1153,22 +1153,34 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         ; empty shell.
         Check(checks, rect.w = 440 && rect.h = 300 && compact.w = 164 && compact.h = 40
             && status.w = 164 && status.h = 40, "Deck and status snapshots size independently")
-        ; A card that changes its size while it is shown would capture its own window with the new
-        ; sample, so it hides for the capture, drops the sample of the old size and is shown again
-        ; by the same paint.
         stale := probe.BackdropStore("pop")
-        stale.captured := true, stale.askW := Round(status.w), stale.askH := Round(status.h)
+        scene := LayeredSurface()
+        try {
+            scene.RenderToSelf(status.w, status.h, (g) => Gp("GraphicsClear", "Ptr", g, "UInt", 0xFF697582))
+            BackdropCapture(stale, {x: 0, y: 0, w: status.w, h: status.h}, scene.dc)
+        } finally scene.Dispose()
         spyGui := {Hwnd: hidden.Hwnd, hides: 0, shows: 0}
         spyGui.DefineProp("Hide", {Call: (self, p*) => (self.hides += 1)})
         spyGui.DefineProp("Show", {Call: (self, p*) => (self.shows += 1)})
         probe.popGui := spyGui, probe.popVisible := true
         probe.DefineProp("EnsureTopmost", {Call: (self, p*) => 0})
         probe.quotas["Antigravity"] := q, probe.quotaMtime := "back-to-deck"
+        serial := stale.serial
         probe.UpdateQuotaPopover(1, 3450, 0, 0)
+        probe.winRect := probe.winRect.Clone()
+        probe.winRect.x += 42
+        probe.UpdateQuotaPopover(1, 3600, 0, 0)
         probe.UpdateQuotaPopover(1, 5000, 0, 0)
-        Check(checks, spyGui.hides = 1 && spyGui.shows = 1 && probe.popVisible && !stale.captured
-            && probe.popDisplay.fullRect.w = 440,
-            "A card that resized while shown hides for its new sample and is shown again")
+        Check(checks, spyGui.hides = 0 && spyGui.shows = 0 && probe.popVisible && stale.captured
+            && stale.serial = serial && probe.popDisplay.fullRect.w = 440
+            && TestPixelAlpha(probe.popCacheBmp, 410, 280) > 200,
+            "A shown card keeps its sample and covers the larger panel after its anchor settles")
+        probe.apps.Push({name: "Other", badge: ""}), probe.windows.Push(0)
+        probe.UpdateQuotaPopover(2, 5100, 0, 0)
+        probe.UpdateQuotaPopover(2, 5600, 0, 0)
+        Check(checks, spyGui.hides = 0 && spyGui.shows = 0 && probe.popVisible && probe.popT = 1
+            && stale.serial = serial && probe.popDisplay.hover = 2,
+            "Switching to another card keeps the window live and preserves the sample")
         probe.settingsWin := {visible: true, closing: false, curRect: {x: 100, y: 100, w: 620, h: 476}}
         probe.UpdateQuotaPopover(1, 3500, 200, 200)
         Check(checks, probe.popHover = 0 && probe.popMotion && probe.popMotion.to = 0,
@@ -1176,6 +1188,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
     } finally {
         cache.Dispose()
         surface.Dispose()
+        probe.ReleaseBackdrops()
         hidden.Destroy()
     }
 }
@@ -1850,32 +1863,10 @@ TestContextGlass(checks, appCount, wa, quotas, process) {
         "disabled breathing clears nudge")
 
     dark := ComputeBackdropTheme(0.1), mid := ComputeBackdropTheme(0.48), light := ComputeBackdropTheme(0.9)
-    Check(checks, !dark.isLight && dark.fillTop = 0xDCE8F0FA && mid.tLight = 0.5 && mid.fillTop = 0xE1828892
-        && light.isLight && light.fillTop = 0xE61C2029, "Backdrop theme interpolation")
+    Check(checks, dark.tLight = 0 && mid.tLight = 0.5 && light.tLight = 1
+        && mid.coreAccent = LerpArgb(dark.coreAccent, light.coreAccent, 0.5), "Backdrop theme interpolation")
     GdiCount() => DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
-    baseline := GdiCount()
-    source := LayeredSurface(), area := {l: 0, t: 0, r: 160, b: 160}
-    try {
-        source.Ensure(160, 160)
-        for edge in ["left", "right", "top", "bottom"] {
-            rect := ComputeDockedRect(edge, false, area, 1, appCount)
-            Gp("GraphicsClear", "Ptr", source.graphics, "UInt", 0xFF000000)
-            x := edge = "left" ? 13 : edge = "right" ? 145 : rect.x
-            y := edge = "top" ? 13 : edge = "bottom" ? 145 : rect.y
-            GlassShape(source.graphics, x, y, rect.vertical ? 2 : 124, rect.vertical ? 124 : 2, 0, 0xFFFF0000)
-            Gp("Flush", "Ptr", source.graphics, "Int", 1)
-            luma := SampleBackdropLuma(rect, edge, area, 1, source.dc)
-            Check(checks, Abs(luma - 0.2126) < 0.0001, "Red backdrop strip " edge " luma=" luma)
-        }
-    } finally source.Dispose()
-    Check(checks, GdiCount() = baseline, "Backdrop fixture GDI delta " (GdiCount() - baseline))
     for edge in ["left", "right", "top", "bottom"] {
-        rect := ComputeDockedRect(edge, false, wa, 1, appCount)
-        baseline := GdiCount()
-        luma := SampleBackdropLuma(rect, edge, wa, 1)
-        delta := GdiCount() - baseline
-        ; Desktop capture can be unavailable on a headless desktop.
-        Check(checks, (luma = -1 || (luma >= 0 && luma <= 1)) && delta = 0, "Backdrop " edge " luma=" luma " GDI delta " delta)
         for telemetry in [false, true] {
             rect := ComputeDockedRect(edge, false, wa, 1, appCount, telemetry)
             canvas := ComputePillTrailCanvas(edge, rect, 1)
@@ -2761,8 +2752,7 @@ RunDeckInvalidationChecks(checks) {
     dwellStub.popVisible := true
     Check(checks, openDwell = 300 && dwellStub.PopoverDwellMs(true) = 120 && dwellStub.PopoverDwellMs(false) = 300,
         "R15 popover dwell gates opening and switching separately")
-    ; A failed capture keeps its backoff stamp even though BackdropCapture frees the store when the
-    ; size changed, and it must not retry on the next frame slot.
+    ; A failed capture stays retryable after the backoff.
     store := NewBackdrop()
     screen := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
     try {
@@ -2775,9 +2765,7 @@ RunDeckInvalidationChecks(checks) {
         DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
         FreeBackdrop(store)
     }
-    ; A card that changed its size while it was open drops the sample taken for its old size,
-    ; which stopped short of the new card, and takes one for the size it has now.
-    scene := LayeredSurface(), sizedStore := NewBackdrop()
+    scene := LayeredSurface(), sizedStore := NewBackdrop(), before := after := 0
     try {
         scene.RenderToSelf(80, 60, (g) => (GlassShape(g, 0, 0, 80, 60, 0, 0xFF000000),
             GlassShape(g, 24, 20, 32, 16, 0, 0xFFFFFFFF)))
@@ -2790,24 +2778,80 @@ RunDeckInvalidationChecks(checks) {
         Check(checks, sizedStore.captured && sizedStore.w = 40 && sizedStore.h = 30
             && !BackdropRefresh(sizedStore, {x: 0, y: 0, w: 40, h: 30}, 5016, scene.dc) && sizedStore.w = 40,
             "A sample of the size the card still has is reused")
-        Check(checks, BackdropRefresh(sizedStore, {x: 0, y: 0, w: 60, h: 40}, 5016, scene.dc) && sizedStore.captured
-            && sizedStore.w = 60 && sizedStore.h = 40, "A card that changed its size while open takes a new sample")
-        moved := {x: 0, y: 0, w: 60, h: 40}, serial := sizedStore.serial, stable := true
+        serial := sizedStore.serial, image := sizedStore.image, luma := sizedStore.luma
+        oldRect := sizedStore.rect, moved := {x: 0, y: 0, w: 60, h: 40}, stable := true
         Loop 16 {
             moved.x := A_Index
-            if BackdropRectChanged(sizedStore, moved, 5100 + A_Index * 16)
+            if BackdropRefresh(sizedStore, moved, 5100 + A_Index * 16, scene.dc)
                 stable := false
         }
-        Check(checks, stable && !BackdropRectChanged(sizedStore, moved, 5475)
-            && BackdropRectChanged(sizedStore, moved, 5476), "Moving anchors wait for a settled position before sampling")
-        Check(checks, BackdropRefresh(sizedStore, moved, 5476, scene.dc)
-            && !BackdropRefresh(sizedStore, moved, 5492, scene.dc) && sizedStore.serial = serial + 1,
-            "An equal-size horizontal move refreshes once")
-        moved.y := 20
-        Check(checks, BackdropRefresh(sizedStore, moved, 5600, scene.dc) && sizedStore.serial = serial + 2
-            && sizedStore.askY = 20, "An equal-size vertical move refreshes the backdrop")
+        Check(checks, stable && !BackdropRefresh(sizedStore, moved, 5600, scene.dc) && sizedStore.serial = serial,
+            "An open glass surface keeps its sample through size changes and both moving and settled anchors")
+        islandFrame := {rect: {x: 0, y: 0, w: 60, h: 40}, scale: 1, backdrop: sizedStore, glassTint: 60}
+        before := RenderToCachedBitmap(60, 40, PaintIslandShell.Bind(islandFrame))
+        BackdropInvalidate(sizedStore)
+        Check(checks, !BackdropRefresh(sizedStore, {x: 0, y: 0, w: 4, h: 4}, 6000, scene.dc)
+            && !BackdropRefresh(sizedStore, moved, 6016, scene.dc) && sizedStore.captured
+            && sizedStore.serial = serial && sizedStore.image = image && sizedStore.rect = oldRect && sizedStore.luma = luma,
+            "Failed and throttled captures keep the last glass texture, origin and tint")
+        Check(checks, !BackdropRefresh(sizedStore, moved, 7100, -1) && sizedStore.captured
+            && sizedStore.serial = serial && sizedStore.image = image && sizedStore.luma = luma,
+            "A GDI copy failure after allocating the replacement preserves the last valid sample")
+        after := RenderToCachedBitmap(60, 40, PaintIslandShell.Bind(islandFrame))
+        Check(checks, TestPixelArgb(after, 30, 20) = TestPixelArgb(before, 30, 20)
+            && TestPixelAlpha(after, 30, 20) = 255 && TestPixelAlpha(after, 0, 0) = 0,
+            "A failed refresh keeps the island material and coverage pixel-stable")
+        Check(checks, BackdropRefresh(sizedStore, moved, 8200, scene.dc) && sizedStore.serial = serial + 1
+            && sizedStore.rect.x = moved.x && sizedStore.w = moved.w && !sizedStore.refresh,
+            "A successful capture after backoff replaces the retained sample")
     } finally {
+        DisposeCachedBitmap(&before)
+        DisposeCachedBitmap(&after)
         FreeBackdrop(sizedStore)
+        scene.Dispose()
+    }
+    TestDockGlassClippedSample(checks)
+}
+
+TestDockGlassClippedSample(checks) {
+    wa := {l: 0, t: 0, r: 720, b: 480}
+    full := ComputeDockedRect("top", true, wa, 1, 7)
+    pill := ComputeDockedRect("top", false, wa, 1, 7, true)
+    canvas := ComputeDockCanvasMetrics("top", full, 1)
+    dock := {base: AIDock.Prototype, fullRect: full, magCanvas: canvas}
+    sample := dock.DockBackdropRect()
+    ; The focused pill at the top still covers three pixels of the expanded capsule.
+    onScreen := IntersectBackdropRect(sample, {x: 0, y: 0, w: wa.r, h: wa.b})
+    clean := GlassClearRect(onScreen, pill.x, pill.y, pill.w, pill.h)
+    scene := LayeredSurface(), store := NewBackdrop(), bmp := 0
+    try {
+        scene.RenderToSelf(wa.r, wa.b, (g) => (
+            Gp("GraphicsClear", "Ptr", g, "UInt", 0xFFFF0000),
+            GlassShape(g, clean.x, clean.y, clean.w, clean.h, 0, 0xFFBCCCDC)))
+        Check(checks, clean.y = 13 && clean.y > full.y && BackdropCapture(store, sample, scene.dc, clean)
+            && store.w = canvas.w && store.h = canvas.h && Abs(store.luma - 0.79119) < 0.002,
+            "Top dock keeps its full sample grid and measures only the clean capsule")
+        apps := []
+        Loop 7
+            apps.Push({name: "App " A_Index, badge: ""})
+        frame := {edge: "top", rect: full, full: full, canvas: canvas, scale: 1, apps: apps, icons: [],
+            windows: [0, 0, 0, 0, 0, 0, 0], quotas: Map(), backdrop: store, backdropOrigin: dock.DockBackdropOrigin(),
+            magLayout: ComputeMagLayout("top", full, 7, 1, [1, 1, 1.1, 1.44, 1.1, 1, 1]),
+            expandT: 1, surfaceDepth: 0, glassTint: 60, glassOpacity: 55,
+            sticky: false, active: 0, selection: 0, highlight: 0, hover: 0, snapHint: "", dragging: false}
+        bmp := RenderToCachedBitmap(canvas.w, canvas.h, PaintDockGlass.Bind(frame))
+        midX := canvas.capX + full.w // 2
+        topAlpha := TestPixelAlpha(bmp, midX, canvas.capY + 2)
+        cornerAlpha := TestPixelAlpha(bmp, canvas.capX + frame.magLayout.capsule.x + 3, canvas.capY + 2)
+        waveAlpha := TestPixelAlpha(bmp, midX, canvas.capY + full.h + 2)
+        marginAlpha := TestPixelAlpha(bmp, midX, canvas.h - 1)
+        Check(checks, topAlpha >= 200 && cornerAlpha < 80,
+            "Top dock keeps its curved outline after source occlusion: " topAlpha "/" cornerAlpha)
+        Check(checks, waveAlpha >= 200 && marginAlpha = 0,
+            "Top dock has room for the lower magnification wave: " waveAlpha "/" marginAlpha)
+    } finally {
+        DisposeCachedBitmap(&bmp)
+        FreeBackdrop(store)
         scene.Dispose()
     }
 }

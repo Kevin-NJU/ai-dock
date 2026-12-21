@@ -98,7 +98,7 @@ RenderDockPreviews(outDir) {
             icons: icons, iconsBaked: true, windows: [1, 1, 0, 1, 1, 1, 0], scale: scale, quotas: Map(),
             expandT: 1, sticky: false, active: 4, selection: 0, highlight: 0, hover: hoverIdx,
             snapHint: "", dragging: false, breathMs: ms, breathStrength: ms < 0 ? 0 : 1, breathLevel: s.breathLevel, breathScale: s.breathScale, glowMs: IsSet(glowMs) ? glowMs : Max(0, ms), glowStrength: 1,
-            pointerLocal: light, glassOpacity: s.glassOpacity, surfaceDepth: s.surfaceDepth,
+            pointerLocal: light, glassOpacity: s.glassOpacity, glassTint: s.glassTint, surfaceDepth: s.surfaceDepth,
             indicators: 0}
         frame.lightScene := InStr(name, "light")
         scene := LayeredSurface(), frame.backdrop := NewBackdrop()

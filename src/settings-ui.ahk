@@ -457,19 +457,11 @@ PaintSettingsGlass(frame, g) {
     Gp("ScaleWorldTransform", "Ptr", g, "Float", layout.scale, "Float", layout.scale, "Int", 0)
     white := 0xFFF2F6FB, muted := 0xFFCDD6E0
     hintKey := frame.HasOwnProp("hintKey") ? frame.hintKey : ""
-    glassTint := frame.HasOwnProp("glassTint") ? frame.glassTint : 100
     panelPath := CreateRoundedRectPath(1, 1, 618, 474, 24)
     composed := 0
     try {
-        composed := PaintGradientGlass(g, frame, panelPath, 1, 1, 618, 474,
-            {tint: GlassCoreTint(glassTint), top: depth ? 0x272F3D : 0x1A1F2A, bot: depth ? 0x080B11 : 0x11151E, origin: {x: 0, y: 0}})
-        if !composed {
-            ; Without a sample of what is behind it the panel falls back to the neutral plate.
-            op := Min(1.0, Max(0.55, (frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88) / 100.0)) * glassTint / 100.0
-            PaintPanelBackdrop(g, frame, panelPath, 1, 1, 618, 474, 1.0, {x: 0, y: 0})
-            PaintGlassPath(g, panelPath, 1, 1, 618, 474, BackdropTint(depth ? 0xF0272F3D : 0xF0272D38, op * 0.6), 0, 0,
-                BackdropTint(depth ? 0xF6080B11 : 0xF60E141D, op * 0.6))
-        }
+        composed := PaintGlassMaterial(g, frame, panelPath, 1, 1, 618, 474,
+            {top: depth ? 0x272F3D : 0x1A1F2A, bot: depth ? 0x080B11 : 0x11151E})
     } finally Gp("DeletePath", "Ptr", panelPath)
     PaintSettingsHeader(g, frame, page, white, muted, depth)
     if page = "Apps"
@@ -919,16 +911,11 @@ PaintContextMenuGlass(frame, g) {
     depth := SurfaceDepthMode(frame)
     Gp("ResetWorldTransform", "Ptr", g)
     Gp("ScaleWorldTransform", "Ptr", g, "Float", layout.scale, "Float", layout.scale, "Int", 0)
-    glassOpacity := frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88
-    op := Min(1.0, Min(1.0, Max(0.55, glassOpacity / 100.0)) * GlassTintGain())
     w := layout.w - 2, h := layout.h - 2
     menuPath := CreateRoundedRectPath(1, 1, w, h, 16)
     try {
-        if !PaintGradientGlass(g, frame, menuPath, 1, 1, w, h,
-            {tint: GlassCoreTint(GlassTintPct), top: depth ? 0x3A455C : 0x2A3346, bot: depth ? 0x161B27 : 0x1A2030, origin: {x: 0, y: 0}}) {
-            PaintGlassPath(g, menuPath, 1, 1, w, h, Argb(Round(236 * op), depth ? "3A455C" : "2A3346"), 0, 1,
-                Argb(Round(244 * op), depth ? "161B27" : "111622"))
-        }
+        PaintGlassMaterial(g, frame, menuPath, 1, 1, w, h,
+            {top: depth ? 0x3A455C : 0x2A3346, bot: depth ? 0x161B27 : 0x1A2030})
     } finally Gp("DeletePath", "Ptr", menuPath)
     PaintEtchedDivider(g, 16, layout.dividerY, 174, 1.0, depth)
     for item in layout.items {
@@ -1011,8 +998,6 @@ class DockContextMenu {
         }
         sticky := this.owner.dockState.stickyOpen, opacity := this.owner.settings.glassOpacity
         depth := SurfaceDepthMode(this.owner.settings)
-        ; One sample of what is behind the menu, taken before the window is first shown.
-        BackdropRefresh(this.backdrop, this.fullRect, NowMs(), 0, this.gui.Hwnd)
         key := this.scale "|" sticky "|" opacity "|" depth "|" this.backdrop.serial
             . "|" this.owner.settings.glassTint "|" this.hoverKey "|" this.pressKey
         if this.cacheBmp && this.cacheKey = key
@@ -1030,6 +1015,8 @@ class DockContextMenu {
         Critical(100)
         this.scale := this.owner.scale
         this.fullRect := ComputeContextMenuRect(anchorX, anchorY, this.owner.edge, this.owner.wa, this.scale)
+        if !this.IsVisible()
+            BackdropRefresh(this.backdrop, this.fullRect, NowMs(), 0, this.gui.Hwnd)
         this.surface.Preallocate(this.fullRect.w, this.fullRect.h)
         this.hoverKey := this.pressKey := ""
         this.opened := true, this.t := 0
@@ -1386,14 +1373,7 @@ class SettingsWindow {
     }
 
     UpdateYield(now) {
-        ; The panel no longer glides out of the way: the popover avoids it instead.
-        ; Kept as a no-op because the frame loop still calls it.
         this.SyncDockEdge()
-        ; A capture that failed on opening (the panel was occluded) retries while it stays open
-        ; instead of showing the placeholder for the whole opening. BackdropRefresh backs off 1 s.
-        if this.HasOwnProp("backdrop") && this.visible && !this.closing && this.captureKey != "drag"
-            && !this.animMotion && this.RefreshBackdrop()
-            this.Paint()
         return false
     }
 
@@ -1471,7 +1451,8 @@ class SettingsWindow {
                 this.userDragged := false
                 this.animT := 0
             }
-            this.RefreshBackdrop()
+            if !this.closing
+                this.RefreshBackdrop()
             this.PrepareSnapshot()
             this.visible := true, this.closing := false
             now := NowMs()

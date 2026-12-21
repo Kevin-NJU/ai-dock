@@ -572,35 +572,6 @@ QuotaMeter(g, x, y, w, h, pct, track, fill, depth := 0) {
     }
 }
 
-SurfaceGlowPalette(kind, arg := 0) {
-    switch kind {
-        case "dock":
-            return arg = "low" ? {primary: 0xFB7185, secondary: 0xF87171, tint: 0.42}
-                : {primary: 0x38BDF8, secondary: 0x818CF8, tint: 0.34}
-        case "memory":
-            switch arg {
-                case "running": return {primary: 0x34D399, secondary: 0x2DD4BF, tint: 0.45}
-                case "failed": return {primary: 0xF87171, secondary: 0xFB7185, tint: 0.45}
-                case "pending": return {primary: 0xFBBF24, secondary: 0xFB923C, tint: 0.44}
-                default: return {primary: 0x818CF8, secondary: 0x38BDF8, tint: 0.42}
-            }
-        case "context":
-            if arg = 2
-                return {primary: 0xF87171, secondary: 0xFB7185, tint: 0.45}
-            return arg = 1 ? {primary: 0xFBBF24, secondary: 0xFB923C, tint: 0.45}
-                : {primary: 0x34D399, secondary: 0x2DD4BF, tint: 0.45}
-        case "quota":
-            if arg = "low"
-                return {primary: 0xF87171, secondary: 0xFB7185, tint: 0.44}
-            return arg = "active" ? {primary: 0x34D399, secondary: 0x2DD4BF, tint: 0.42}
-                : {primary: 0x38BDF8, secondary: 0x60A5FA, tint: 0.42}
-        case "panel":
-            return {primary: 0x818CF8, secondary: 0xC084FC, tint: 0.38}
-    }
-}
-
-LowGlowQuota(q) => q && q.ok && q.lines.Length && q.lines[1].pct < 15
-
 ; The rectangle a popover keeps for its whole motion. It covers the full card, the frame at the
 ; start of the motion and the spring overshoot at its end, so the window never changes size
 ; while the card unfolds or folds.
@@ -617,16 +588,6 @@ PopoverWindowRect(edge, fullRect, scale) {
 
 ; The shell padding the card content is drawn inside while the popover unfolds.
 PopoverContentInset() => 1.5
-
-PopoverPalette(frame) {
-    if frame.HasOwnProp("memoryDetail") && frame.memoryDetail
-        return SurfaceGlowPalette("memory", MemoryStatusState(frame.memoryDetail).key)
-    if frame.HasOwnProp("contextDetail") && frame.contextDetail
-        return SurfaceGlowPalette("context", frame.contextDetail.tier)
-    if frame.HasOwnProp("quota") && LowGlowQuota(frame.quota)
-        return SurfaceGlowPalette("quota", "low")
-    return SurfaceGlowPalette("quota", frame.HasOwnProp("activeStatus") ? frame.activeStatus : "normal")
-}
 
 PaintQuotaPopover(frame, g) {
     PaintQuotaPopoverStatic(frame, g)
@@ -648,14 +609,8 @@ PaintQuotaPopoverStatic(frame, g) {
         ; unfolds instead of being captured again on every frame of the motion.
         shellPath := CreateRoundedRectPath(1, 1, full.w - 2, full.h - 2, radius)
         try {
-            if !PaintGradientGlass(g, frame, shellPath, 1, 1, full.w - 2, full.h - 2,
-                {tint: GlassCoreTint(GlassTintPct), top: depth ? 0x272E3C : 0x1B202B, bot: depth ? 0x090C12 : 0x111520,
-                origin: {x: 0, y: 0}}) {
-                PaintPanelBackdrop(g, frame, shellPath, 1, 1, full.w - 2, full.h - 2, 1.0, {x: 0, y: 0})
-                PaintGlassPath(g, shellPath, 1, 1, full.w - 2, full.h - 2,
-                    BackdropTint(depth ? 0xFA272E3C : 0xFA1B202B, 0.66 * GlassTintGain()), 0, 1,
-                    BackdropTint(depth ? 0xFC0A0E15 : 0xFC0C1019, 0.78 * GlassTintGain()))
-            }
+            PaintGlassMaterial(g, frame, shellPath, 1, 1, full.w - 2, full.h - 2,
+                {top: depth ? 0x272E3C : 0x1B202B, bot: depth ? 0x090C12 : 0x111520})
         } finally Gp("DeletePath", "Ptr", shellPath)
     }
 
@@ -4093,73 +4048,9 @@ LerpArgb(c1, c2, t) {
 ComputeBackdropTheme(luma) {
     L := Min(1.0, Max(0.0, luma))
     tLight := Min(1.0, Max(0.0, (L - 0.36) / 0.24))
-    return {tLight: tLight, isLight: tLight >= 0.5,
-        fillTop: LerpArgb(0xDCE8F0FA, 0xE61C2029, tLight), fillBot: LerpArgb(0xCCBCCAD9, 0xF0101319, tLight),
-        outerRim: LerpArgb(0x7807090D, 0x82FFFFFF, tLight), innerRim: LerpArgb(0xB8FFFFFF, 0x42FFFFFF, tLight),
+    return {tLight: tLight,
         coreAccent: LerpArgb(0xCCFFFFFF, 0x52CBD5E1, tLight),
-        telTop: LerpArgb(0xEC1B202C, 0xF013161E, tLight), telBot: LerpArgb(0xF212151E, 0xF60C0E14, tLight),
-        telOuterRim: LerpArgb(0x6C000000, 0x72FFFFFF, tLight), telInnerRim: LerpArgb(0x78E2E8F0, 0x3CFFFFFF, tLight),
         trailHex: tLight >= 0.55 ? "0284C7" : "7DD3FC", trailRimHex: tLight >= 0.55 ? "38BDF8" : "BAE6FD"}
-}
-
-SampleBackdropLuma(rect, edge, wa, scale, sourceDC := 0) {
-    screen := dc := dib := old := pixels := 0
-    try {
-        gap := Max(5, Round(5 * scale))
-        vertical := edge = "left" || edge = "right"
-        if vertical {
-            sx := edge = "left" ? rect.x + rect.w + gap : rect.x - gap - 2
-            sy := rect.y, sw := 2, sh := Max(4, rect.h)
-        } else {
-            sx := rect.x, sy := edge = "top" ? rect.y + rect.h + gap : rect.y - gap - 2
-            sw := Max(4, rect.w), sh := 2
-        }
-        sw := Min(wa.r, sx + sw) - Max(wa.l, sx), sh := Min(wa.b, sy + sh) - Max(wa.t, sy)
-        sx := Max(wa.l, sx), sy := Max(wa.t, sy)
-        if sw <= 0 || sh <= 0
-            return 0.2
-        screen := sourceDC ? sourceDC : DllCall("GetDC", "Ptr", 0, "Ptr")
-        if !screen
-            return -1
-        dc := DllCall("gdi32\CreateCompatibleDC", "Ptr", screen, "Ptr")
-        if !dc
-            return -1
-        info := Buffer(40, 0)
-        NumPut("UInt", 40, "Int", sw, "Int", -sh, "UShort", 1, "UShort", 32, info)
-        dib := DllCall("gdi32\CreateDIBSection", "Ptr", dc, "Ptr", info, "UInt", 0,
-            "Ptr*", &pixels, "Ptr", 0, "UInt", 0, "Ptr")
-        if !dib || !pixels
-            return -1
-        old := DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", dib, "Ptr")
-        if !old || old = -1
-            return -1
-        if !DllCall("gdi32\BitBlt", "Ptr", dc, "Int", 0, "Int", 0, "Int", sw, "Int", sh,
-            "Ptr", screen, "Int", sx, "Int", sy, "UInt", 0x00CC0020)
-            return -1
-        if !DllCall("gdi32\GdiFlush")
-            return -1
-        length := vertical ? sh : sw, count := Min(16, length), total := 0.0
-        Loop count {
-            pos := Round((A_Index - 1) * (length - 1) / Max(1, count - 1))
-            row := Mod(A_Index - 1, vertical ? sw : sh)
-            offset := 4 * (vertical ? pos * sw + row : row * sw + pos)
-            b := NumGet(pixels, offset, "UChar"), g := NumGet(pixels, offset + 1, "UChar")
-            r := NumGet(pixels, offset + 2, "UChar")
-            total += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
-        }
-        return total / count
-    } catch {
-        return -1
-    } finally {
-        if old && old != -1
-            DllCall("gdi32\SelectObject", "Ptr", dc, "Ptr", old, "Ptr")
-        if dib
-            DllCall("gdi32\DeleteObject", "Ptr", dib)
-        if dc
-            DllCall("gdi32\DeleteDC", "Ptr", dc)
-        if screen && !sourceDC
-            DllCall("ReleaseDC", "Ptr", 0, "Ptr", screen)
-    }
 }
 
 PaintCollapsedPillTrail(frame, g) {
@@ -4232,17 +4123,8 @@ PaintCollapsedPillTrail(frame, g) {
     }
 }
 
-; Sample once before presentation. Never read pixels from a visible Dock panel.
 BackdropRop() => 0x00CC0020
 BackdropStretchMode() => 4
-; The tint sits on top of the blur: dark enough for the text, translucent enough that the backdrop
-; still reads as glass.
-BackdropTint(argb, strength) => (Min(255, Round(((argb >> 24) & 255) * strength)) << 24) | (argb & 0xFFFFFF)
-; One setting scales every glass panel's tint strength; 100 leaves the tuned baseline untouched.
-GlassTintGain() {
-    global GlassTintPct
-    return GlassTintPct / 100.0
-}
 
 ; Keep the full Frost range on dark and mid-grey backgrounds. As the page gets
 ; brighter, interpolate the endpoints separately (46-78% to 61-81% on white).
@@ -4268,8 +4150,8 @@ BackdropLive(enabled := unset) {
 }
 
 NewBackdrop() {
-    return {small: 0, big: 0, sharp: 0, grad: 0, gradImage: 0, mask: 0, image: 0, w: 0, h: 0, key: "", at: 0,
-        cost: 0.0, downMs: 0.0, upMs: 0.0, captured: false, serial: 0, shiftX: 0, shiftY: 0, undisposed: []}
+    return {small: 0, big: 0, sharp: 0, grad: 0, gradImage: 0, mask: 0, image: 0, w: 0, h: 0, at: 0,
+        cost: 0.0, downMs: 0.0, upMs: 0.0, captured: false, refresh: true, serial: 0, luma: 0.2, undisposed: []}
 }
 
 NewBackdropDib(w, h, bpp := 24) {
@@ -4358,8 +4240,7 @@ FreeBackdrop(store) {
         return
     ; Every handle is released even if one release fails, and each field is cleared before its
     ; handle is released so a second call never touches a handle that is already gone.
-    store.captured := false, store.moveAt := 0, store.w := store.h := 0, store.key := "", store.at := 0
-    store.shiftX := store.shiftY := 0
+    store.captured := false, store.refresh := true, store.w := store.h := store.at := 0
     failure := 0
     Release(name, action) {
         handle := store.%name%, store.%name% := 0
@@ -4403,10 +4284,10 @@ FreeBackdrop(store) {
         throw failure
 }
 
-; Drops the capture but keeps the surfaces, so the next show captures a fresh backdrop.
+; Request a new capture at the next opening. Keep the last good pixels until it succeeds.
 BackdropInvalidate(store) {
     if IsObject(store)
-        store.captured := false, store.at := 0, store.moveAt := 0
+        store.refresh := true, store.at := 0
 }
 
 ; One plain copy per pass, and never CAPTUREBLT.
@@ -4429,15 +4310,87 @@ BackdropRetryImages(store) {
     }
 }
 
-BackdropCapture(store, rect, sourceDC := 0) {
-    ; The old sample is not trusted from here on, whatever happens next.
-    store.captured := false
+BackdropCapture(store, rect, sourceDC := 0, clean := 0) {
+    requested := rect
+    rect := {x: Round(requested.x), y: Round(requested.y), w: Round(requested.w), h: Round(requested.h)}
+    if requested.HasOwnProp("lumaRect")
+        rect.lumaRect := requested.lumaRect
+    clean := IntersectBackdropRect(rect, IsObject(clean) ? clean : rect)
+    if !clean || Min(clean.w, clean.h) < 8
+        return false
+    ; Capture into separate surfaces if a failure would destroy a usable sample.
+    candidate := store.captured ? NewBackdrop() : store
+    try {
+        if !CaptureBackdropPixels(candidate, rect, sourceDC, clean)
+            return false
+        if candidate != store {
+            for prop in ["small", "big", "sharp", "grad", "gradImage", "mask", "image", "undisposed", "w", "h"] {
+                old := store.%prop%, store.%prop% := candidate.%prop%, candidate.%prop% := old
+            }
+            store.luma := candidate.luma
+            store.cost := candidate.cost, store.downMs := candidate.downMs, store.upMs := candidate.upMs
+        }
+        store.serial += 1
+        store.captured := true, store.refresh := false
+        store.rect := rect
+        return true
+    } finally {
+        if candidate != store
+            try FreeBackdrop(candidate)
+    }
+}
+
+; Extend the nearest clean pixels into missing margins, keeping the sample origin and canvas size.
+BackdropCopy(dst, screen, rect, clean) {
+    l := Round(clean.x) - Round(rect.x), t := Round(clean.y) - Round(rect.y)
+    w := Round(clean.w), h := Round(clean.h), x := Round(clean.x), y := Round(clean.y)
+    if !DllCall("gdi32\BitBlt", "Ptr", dst.dc, "Int", l, "Int", t, "Int", w, "Int", h,
+        "Ptr", screen, "Int", x, "Int", y, "UInt", BackdropRop())
+        return false
+    if l = 0 && t = 0 && w = dst.w && h = dst.h
+        return true
+    DllCall("gdi32\SetStretchBltMode", "Ptr", dst.dc, "Int", 3)
+    ; Each margin uses the bordering row/column, including the four corner pixels.
+    cols := [[0, l, x, 1], [l, w, x, w], [l + w, dst.w - l - w, x + w - 1, 1]]
+    rows := [[0, t, y, 1], [t, h, y, h], [t + h, dst.h - t - h, y + h - 1, 1]]
+    for rowIndex, row in rows {
+        for colIndex, col in cols {
+            if row[2] <= 0 || col[2] <= 0 || (rowIndex = 2 && colIndex = 2)
+                continue
+            if !DllCall("gdi32\StretchBlt", "Ptr", dst.dc, "Int", col[1], "Int", row[1],
+                "Int", col[2], "Int", row[2], "Ptr", screen, "Int", col[3], "Int", row[3],
+                "Int", col[4], "Int", row[4], "UInt", BackdropRop())
+                return false
+        }
+    }
+    return true
+}
+
+BackdropSampleLuma(dib, rect, area) {
+    x0 := Round(area.x) - Round(rect.x), y0 := Round(area.y) - Round(rect.y)
+    x1 := x0 + Round(area.w), y1 := y0 + Round(area.h)
+    sum := count := 0
+    stepX := Max(1, (x1 - x0) // 48), stepY := Max(1, (y1 - y0) // 48)
+    sy := y0 + stepY // 2
+    while sy < y1 {
+        row := sy * dib.stride, sx := x0 + stepX // 2
+        while sx < x1 {
+            sum += 0.2126 * NumGet(dib.bits, row + sx * 3 + 2, "UChar")
+                + 0.7152 * NumGet(dib.bits, row + sx * 3 + 1, "UChar")
+                + 0.0722 * NumGet(dib.bits, row + sx * 3, "UChar")
+            count += 1, sx += stepX
+        }
+        sy += stepY
+    }
+    return count ? sum / count / 255 : 0.2
+}
+
+CaptureBackdropPixels(store, rect, sourceDC, clean) {
     BackdropRetryImages(store)
     w := Round(rect.w), h := Round(rect.h)
-    if w < 8 || h < 8 {
-        store.captured := false
+    area := rect.HasOwnProp("lumaRect") ? IntersectBackdropRect(clean, rect.lumaRect) : clean
+    if !area || w < 8 || h < 8
         return false
-    }
     if !IsObject(store.big) || store.w != w || store.h != h {
         FreeBackdrop(store)
         store.small := NewBackdropDib(Max(2, Round(w / 4)), Max(2, Round(h / 4)))
@@ -4449,49 +4402,16 @@ BackdropCapture(store, rect, sourceDC := 0) {
         store.w := w, store.h := h
     }
     screen := sourceDC ? sourceDC : DllCall("user32\GetDC", "Ptr", 0, "Ptr")
-    if !screen {
-        store.captured := false
+    if !screen
         return false
-    }
     t0 := t1 := t2 := 0, released := true, failure := 0
     try {
         t0 := QpcMs(), t1 := t0, t2 := t0
-        if !DllCall("gdi32\BitBlt", "Ptr", store.sharp.dc, "Int", 0, "Int", 0, "Int", w, "Int", h,
-            "Ptr", screen, "Int", Round(rect.x), "Int", Round(rect.y), "UInt", BackdropRop()) {
-            store.captured := false
+        if !BackdropCopy(store.sharp, screen, rect, clean) || !DllCall("gdi32\GdiFlush")
             return false
-        }
-        if !DllCall("gdi32\GdiFlush") {
-            store.captured := false
+        if !BackdropStretch(store.small, store.sharp.dc, 0, 0, w, h) || !DllCall("gdi32\GdiFlush")
             return false
-        }
-        if !BackdropStretch(store.small, store.sharp.dc, 0, 0, w, h) {
-            store.captured := false
-            return false
-        }
-        if !DllCall("gdi32\GdiFlush") {
-            store.captured := false
-            return false
-        }
-        ; Keep the whole canvas for magnification, but measure only the resting capsule.
-        ; Both rectangles are in screen coordinates, even after occlusion trimming.
-        area := rect.HasOwnProp("lumaRect") ? rect.lumaRect : rect
-        x0 := Max(0, Round(area.x) - Round(rect.x)), y0 := Max(0, Round(area.y) - Round(rect.y))
-        x1 := Min(w, Round(area.x + area.w) - Round(rect.x)), y1 := Min(h, Round(area.y + area.h) - Round(rect.y))
-        sum := 0.0, count := 0
-        stepX := Max(1, (x1 - x0) // 48), stepY := Max(1, (y1 - y0) // 48)
-        sy := y0 + stepY // 2
-        while sy < y1 {
-            row := sy * store.sharp.stride, sx := x0 + stepX // 2
-            while sx < x1 {
-                sum += 0.2126 * NumGet(store.sharp.bits, row + sx * 3 + 2, "UChar")
-                    + 0.7152 * NumGet(store.sharp.bits, row + sx * 3 + 1, "UChar")
-                    + 0.0722 * NumGet(store.sharp.bits, row + sx * 3, "UChar")
-                count += 1, sx += stepX
-            }
-            sy += stepY
-        }
-        store.luma := count ? sum / count / 255 : 0.2
+        store.luma := BackdropSampleLuma(store.sharp, rect, area)
         t1 := QpcMs()
         BlurGlassSample(store.small, store.big)
         t2 := QpcMs()
@@ -4510,8 +4430,6 @@ BackdropCapture(store, rect, sourceDC := 0) {
             throw err
         }
     } catch as err {
-        ; A blur or bitmap step that throws leaves the surfaces half written.
-        store.captured := false
         failure := err
     } finally {
         if !sourceDC {
@@ -4523,13 +4441,9 @@ BackdropCapture(store, rect, sourceDC := 0) {
     }
     if IsObject(failure)
         throw failure
-    if !released {
-        store.captured := false
+    if !released
         return false
-    }
     store.downMs := t1 - t0, store.upMs := t2 - t1, store.cost := t2 - t0
-    store.serial += 1
-    store.captured := true
     return true
 }
 
@@ -4578,7 +4492,7 @@ BlurGlassSample(src, dst) {
         throw failure
 }
 
-; Crop out a collapsed tab or adjacent island. Fall back to the neutral plate on large overlaps.
+; Find a clean source strip beside a collapsed tab or adjacent island.
 GlassClearRect(r, x, y, w, h) {
     right := r.x + r.w, bottom := r.y + r.h
     if x >= right || y >= bottom || x+w <= r.x || y+h <= r.y
@@ -4594,71 +4508,45 @@ GlassClearRect(r, x, y, w, h) {
     return 0
 }
 
-; Compare the requested bounds, not the sample left after occlusion trimming.
-; A moving anchor keeps its bitmap until the destination has settled for 120 ms.
-BackdropRectChanged(store, rect, now, deferMove := true) {
-    if !store.captured || !store.HasOwnProp("askW")
-        return false
-    if store.askW != Round(rect.w) || store.askH != Round(rect.h)
-        return true
-    x := Round(rect.x), y := Round(rect.y)
-    if store.askX = x && store.askY = y {
-        store.moveAt := 0
-        return false
-    }
-    if !deferMove
-        return true
-    if !store.moveAt || store.moveX != x || store.moveY != y {
-        store.moveX := x, store.moveY := y, store.moveAt := Max(1, now)
-        return false
-    }
-    return now - store.moveAt >= 120
+IntersectBackdropRect(a, b) {
+    x := Max(Round(a.x), Round(b.x)), y := Max(Round(a.y), Round(b.y))
+    r := Min(Round(a.x + a.w), Round(b.x + b.w)), bottom := Min(Round(a.y + a.h), Round(b.y + b.h))
+    return r > x && bottom > y ? {x: x, y: y, w: r - x, h: bottom - y} : 0
+}
+
+BackdropNeedsRefresh(store, now, sourceDC := 0) {
+    return IsObject(store) && store.refresh && (sourceDC || BackdropLive())
+        && (!store.at || now - store.at >= 1000)
 }
 
 BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
-    if !IsObject(store)
+    if !BackdropNeedsRefresh(store, now, sourceDC)
         return false
-    if BackdropRectChanged(store, rect, now, !sourceDC)
-        BackdropInvalidate(store)
-    if store.captured || (!sourceDC && !BackdropLive())
-        return false
-    ; A failed capture (occluded rect, lost DC) must stay retryable, but the blur is too expensive
-    ; to retry on every frame slot, so a failure backs off for a second instead of latching forever.
-    if store.at && now - store.at < 1000
-        return false
-    ; The stamp goes on the way out: BackdropCapture frees the store when the size changed, which
-    ; zeroes store.at, so stamping before the attempt would lose the backoff on the first failure.
-    requested := rect
     try {
+        clean := rect
         if !sourceDC {
+            area := rect.HasOwnProp("lumaRect") ? rect.lumaRect : rect
+            rc := Buffer(16)
+            NumPut("Int", Round(area.x), "Int", Round(area.y),
+                "Int", Round(area.x + area.w), "Int", Round(area.y + area.h), rc)
+            monitor := DockMonitorAreaFromHandle(DllCall("user32\MonitorFromRect", "Ptr", rc, "UInt", 2, "Ptr"))
+            if !monitor || !(clean := IntersectBackdropRect(rect,
+                {x: monitor.sl, y: monitor.st, w: monitor.sr - monitor.sl, h: monitor.sb - monitor.st}))
+                return false
             for hwnd in WinGetList("ahk_pid " DllCall("GetCurrentProcessId")) {
-                ; A panel that covers its own sample rect would otherwise cut it away entirely and
-                ; never capture, so the caller excludes its own window.
                 if excludeHwnd && hwnd = excludeHwnd
                     continue
                 try WinGetPos(&x, &y, &w, &h, hwnd)
                 catch
                     return false
-                if w > 0 && h > 0 && !(rect := GlassClearRect(rect, x, y, w, h))
+                if w > 0 && h > 0 && !(clean := GlassClearRect(clean, x, y, w, h))
                     return false
             }
         }
-        try {
-            if requested.HasOwnProp("lumaRect") && rect != requested
-                rect.lumaRect := requested.lumaRect
-            if !BackdropCapture(store, rect, sourceDC)
-                return false
-        } catch as err {
-            LogDockError(err, "Backdrop")
-            return false
-        }
-        store.key := Round(rect.x) "|" Round(rect.y) "|" Round(rect.w) "|" Round(rect.h)
-        store.askX := Round(requested.x), store.askY := Round(requested.y), store.moveAt := 0
-        store.askW := Round(requested.w), store.askH := Round(requested.h)
-        ; Where the sample sits relative to the rect the caller asked for, when a window of this
-        ; process cut a strip off it.
-        store.shiftX := Round(rect.x - requested.x), store.shiftY := Round(rect.y - requested.y)
-        return true
+        return BackdropCapture(store, rect, sourceDC, clean)
+    } catch as err {
+        LogDockError(err, "Backdrop")
+        return false
     } finally {
         store.at := Max(1, now)
     }
@@ -4720,14 +4608,26 @@ PaintBackdropImage(g, store, path, x, y, w, h, alpha := 1.0, origin := 0) {
     return true
 }
 
-; One entry point for every glass panel: the blurred backdrop when the app is live, the neutral
-; placeholder in previews and headless runs.
-PaintPanelBackdrop(g, frame, path, x, y, w, h, alpha := 1.0, origin := 0) {
+; Match the fallback palette and tint to the native material.
+PaintGlassMaterial(g, frame, path, x, y, w, h, opts) {
     store := frame.HasOwnProp("backdrop") ? frame.backdrop : 0
-    if IsObject(store) && store.captured && PaintBackdropImage(g, store, path, x, y, w, h, alpha, origin)
+    opts.tint := GlassCoreTint(frame.HasOwnProp("glassTint") ? frame.glassTint : GlassTintPct)
+    if PaintGradientGlass(g, frame, path, x, y, w, h, opts)
         return true
-    PaintGlassPath(g, path, x, y, w, h, BackdropTint(BackdropPlaceholderTop(), alpha), 0, 0,
-        BackdropTint(BackdropPlaceholderBot(), alpha))
+    origin := opts.HasOwnProp("origin") && IsObject(opts.origin) ? opts.origin : {x: 0, y: 0}
+    alpha := opts.HasOwnProp("alpha") ? opts.alpha : 1.0
+    tint := GlassAdaptiveTint(opts.tint, store)
+    top := 0xFF000000 | opts.top, bot := 0xFF000000 | opts.bot
+    if IsObject(store) && store.captured && PaintBackdropImage(g, store, path, x, y, w, h, alpha, origin) {
+        top := ScaleArgbAlpha(top, tint), bot := ScaleArgbAlpha(bot, tint)
+    } else {
+        ; Keep the legacy opacity setting for the neutral plate.
+        if frame.HasOwnProp("glassOpacity")
+            tint := Min(1.0, tint * frame.glassOpacity / 88.0)
+        top := LerpArgb(BackdropPlaceholderTop(), top, tint)
+        bot := LerpArgb(BackdropPlaceholderBot(), bot, tint)
+    }
+    PaintGlassPath(g, path, x, y, w, h, ScaleArgbAlpha(top, alpha), 0, 0, ScaleArgbAlpha(bot, alpha))
     return false
 }
 
@@ -4752,7 +4652,7 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     fn := GlassGradientFunction()
     if !fn || !IsObject(store) || !store.captured || !IsObject(store.sharp)
         return false
-    origin := opts.HasOwnProp("origin") && IsObject(opts.origin) ? opts.origin : {x: x, y: y}
+    origin := opts.HasOwnProp("origin") && IsObject(opts.origin) ? opts.origin : {x: 0, y: 0}
     m := 0
     Gp("CreateMatrix", "Ptr*", &m)
     try {
@@ -4769,12 +4669,24 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     left := Min(ax, bx, cx, ex), top := Min(ay, by, cy, ey)
     right := Max(ax, bx, cx, ex), bottom := Max(ay, by, cy, ey)
     ; The backdrop is drawn on whole pixels, so the mask and the composited glass use the same grid.
-    ox := Floor(m11 * origin.x + m21 * origin.y + dx + 0.01) + store.shiftX
-    oy := Floor(m12 * origin.x + m22 * origin.y + dy + 0.01) + store.shiftY
+    ox := Floor(m11 * origin.x + m21 * origin.y + dx + 0.01)
+    oy := Floor(m12 * origin.x + m22 * origin.y + dy + 0.01)
+    ; An open surface can resize while holding its previous texture. Fit only the axes
+    ; that would lose coverage, and rasterize the full path into that texture's grid.
+    kx := ky := 1.0
+    if left < ox || right > ox + store.w {
+        ox := Floor(left)
+        kx := store.w / Max(1, Ceil(right) - ox)
+    }
+    if top < oy || bottom > oy + store.h {
+        oy := Floor(top)
+        ky := store.h / Max(1, Ceil(bottom) - oy)
+    }
     ; One pixel of clear backdrop around the outline: the distance to the outline is measured
     ; inside the composed region, so the region has to contain the outside of the shape.
-    sx := Max(0, Floor(left - ox) - 1), sy := Max(0, Floor(top - oy) - 1)
-    sw := Min(store.w, Ceil(right - ox) + 1) - sx, sh := Min(store.h, Ceil(bottom - oy) + 1) - sy
+    sx := Max(0, Floor((left - ox) * kx) - 1), sy := Max(0, Floor((top - oy) * ky) - 1)
+    sw := Min(store.w, Ceil((right - ox) * kx) + 1) - sx
+    sh := Min(store.h, Ceil((bottom - oy) * ky) + 1) - sy
     if sw < 3 || sh < 3
         return false
     if !IsObject(store.mask)
@@ -4785,19 +4697,12 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     Gp("ResetWorldTransform", "Ptr", mg)
     Gp("ResetClip", "Ptr", mg)
     mask.ClearRect(store.w, store.h)
-    ; A sample cropped by a window of this process leaves the outline touching the edge of the
-    ; store. The outermost pixels on that side are cleared so the glass still fades out there.
-    clipL := Floor(left - ox) < 1 ? 1 : 0, clipT := Floor(top - oy) < 1 ? 1 : 0
-    clipR := Ceil(right - ox) > store.w - 1 ? 1 : 0, clipB := Ceil(bottom - oy) > store.h - 1 ? 1 : 0
-    if clipL || clipT || clipR || clipB
-        Gp("SetClipRectI", "Ptr", mg, "Int", clipL, "Int", clipT, "Int", store.w - clipL - clipR,
-            "Int", store.h - clipT - clipB, "Int", 0)
     Gp("SetSmoothingMode", "Ptr", mg, "Int", 4)
     Gp("SetPixelOffsetMode", "Ptr", mg, "Int", 4)
     mm := 0, brush := 0
     try {
-        Gp("CreateMatrix2", "Float", m11, "Float", m12, "Float", m21, "Float", m22,
-            "Float", dx - ox, "Float", dy - oy, "Ptr*", &mm)
+        Gp("CreateMatrix2", "Float", m11 * kx, "Float", m12 * ky, "Float", m21 * kx, "Float", m22 * ky,
+            "Float", (dx - ox) * kx, "Float", (dy - oy) * ky, "Ptr*", &mm)
         Gp("SetWorldTransform", "Ptr", mg, "Ptr", mm)
         Gp("CreateSolidFill", "UInt", 0xFFFFFFFF, "Ptr*", &brush)
         Gp("FillPath", "Ptr", mg, "Ptr", brush, "Ptr", path)
@@ -4817,15 +4722,12 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     }
     ; Outside the outline the mask is empty and the compositor writes zero, so the glass can be
     ; copied over the outline's box without clipping.
-    ; The material is a closed layer: what shows through it is only the blurred sample under the
-    ; tint. Letting the live desktop through as well put sharp text behind the glass, which the
-    ; eye reads even at low contrast.
+    ; Only the blurred sample shows through the tint.
     core := Min(1.0, Max(0.0, opts.HasOwnProp("core") ? opts.core : 1.0))
     fill := Min(1.0, Max(0.0, opts.HasOwnProp("alpha") ? opts.alpha : 1.0))
     core *= fill
     tint := GlassAdaptiveTint(opts.HasOwnProp("tint") ? opts.tint : 0.62, store)
     t0 := FrameLogOn() ? QpcMs() : 0
-    ; Clipping affects only the mask. A rim is opt-in and never toggles on the other edges.
     rim := opts.HasOwnProp("rim") ? opts.rim : (frame.HasOwnProp("rim") ? frame.rim : 0)
     ok := DllCall(fn, "Ptr", store.sharp.bits + sy * store.sharp.stride + sx * 3, "Int", store.sharp.stride,
         "Ptr", store.big.bits + sy * store.big.stride + sx * 3, "Int", store.big.stride,
@@ -4844,7 +4746,7 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
         Gp("SetInterpolationMode", "Ptr", g, "Int", 3)
         Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
         Gp("DrawImageRectRect", "Ptr", g, "Ptr", store.gradImage,
-            "Float", ox + sx, "Float", oy + sy, "Float", sw, "Float", sh,
+            "Float", ox + sx / kx, "Float", oy + sy / ky, "Float", sw / kx, "Float", sh / ky,
             "Float", sx, "Float", sy, "Float", sw, "Float", sh, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
     } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
     return true
@@ -4862,13 +4764,8 @@ PaintCollapsedPill(frame, g) {
     theme := ComputeBackdropTheme(luma)
     innerR := Min(r.w, r.h) * (detached ? 0.5 : 0.78)
     outerR := detached ? Min(r.w, r.h) * 0.5 : 0.0
-    top := hasTelemetry ? theme.telTop : frame.sticky ? 0xE23B82F6 : theme.fillTop
-    bottom := hasTelemetry ? theme.telBot : frame.sticky ? 0xEC2563EB : theme.fillBot
-    if depth {
-        top := LerpArgb(top, 0xFFFFFFFF, 0.1), bottom := LerpArgb(bottom, 0xFF000000, 0.3)
-    }
     if !frame.HasOwnProp("contentOnly") || !frame.contentOnly
-        PaintPillGlass(g, frame, r.w, r.h, edge, innerR, outerR, top, bottom, hasTelemetry, theme, depth,
+        PaintPillGlass(g, frame, r.w, r.h, edge, innerR, outerR, hasTelemetry, theme, depth,
             frame.HasOwnProp("glassOrigin") ? frame.glassOrigin : 0)
     fade := frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0
     if !hasTelemetry {
@@ -4898,27 +4795,19 @@ PaintCollapsedPill(frame, g) {
 ; The pill's glass is composed for the rect the pill has on screen right now, so the
 ; wallpaper behind it stays put while the pill breathes. The origin is where the backdrop sample
 ; sits relative to the pill.
-PaintPillGlass(g, frame, w, h, edge, innerR, outerR, top, bottom, hasTelemetry, theme, depth, origin := 0) {
+PaintPillGlass(g, frame, w, h, edge, innerR, outerR, hasTelemetry, theme, depth, origin := 0) {
     ; A pill on a light backdrop is light glass, on a dark one it is dark glass.
     if frame.HasOwnProp("sticky") && frame.sticky && !hasTelemetry
         glassTop := depth ? 0x5B98F8 : 0x3B82F6, glassBot := depth ? 0x1B48B8 : 0x2563EB
-    else if theme.isLight
-        glassTop := depth ? 0xF2F7FD : 0xE8F0FA, glassBot := depth ? 0xA9B9CD : 0xBCCAD9
-    else
-        glassTop := depth ? 0x28303E : 0x1B202C, glassBot := depth ? 0x0B0E14 : 0x12151E
+    else {
+        glassTop := LerpArgb(depth ? 0x28303E : 0x1B202C, depth ? 0xF2F7FD : 0xE8F0FA, theme.tLight)
+        glassBot := LerpArgb(depth ? 0x0B0E14 : 0x12151E, depth ? 0xA9B9CD : 0xBCCAD9, theme.tLight)
+    }
     pillPath := CreateRoundedRectPath(1, 1, w - 2, h - 2, EdgeTabRadii(edge, innerR, outerR))
     try {
-        if !PaintGradientGlass(g, frame, pillPath, 1, 1, w - 2, h - 2,
+        PaintGlassMaterial(g, frame, pillPath, 1, 1, w - 2, h - 2,
             {alpha: frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0,
-            tint: GlassCoreTint(GlassTintPct) * (theme.isLight ? 0.85 : 1.0), top: glassTop, bot: glassBot,
-            origin: IsObject(origin) ? origin : {x: 0, y: 0}}) {
-            fade := frame.HasOwnProp("glassAlpha") ? frame.glassAlpha : 1.0
-        top := ScaleArgbAlpha(top, fade), bottom := ScaleArgbAlpha(bottom, fade)
-        GlassEdgeTab(g, 1, 1, w - 2, h - 2, edge, innerR, outerR, top,
-                ScaleArgbAlpha(hasTelemetry ? theme.telOuterRim : theme.outerRim, 0.5 * fade), Max(1.0, frame.scale * 0.7), bottom)
-        GlassEdgeTab(g, 2, 2, w - 4, h - 4, edge, Max(0, innerR - 1), Max(0, outerR - 1),
-            0, ScaleArgbAlpha(hasTelemetry ? theme.telInnerRim : theme.innerRim, 0.35 * fade), Max(0.9, frame.scale * 0.55))
-        }
+            top: glassTop, bot: glassBot, origin: origin})
     } finally Gp("DeletePath", "Ptr", pillPath)
 }
 
@@ -4957,25 +4846,20 @@ PaintPillMeter(g, vertical, start, cross, length, thickness, pct, color, timePct
     }
 }
 
-PaintIslandShell(frame, g, palette) {
+PaintIslandShell(frame, g) {
     r := frame.rect, depth := SurfaceDepthMode(frame)
     radius := Round(24 * frame.scale)
     shellPath := CreateRoundedRectPath(1, 1, r.w - 2, r.h - 2, radius)
     try {
-        if !PaintGradientGlass(g, frame, shellPath, 1, 1, r.w - 2, r.h - 2,
-            {tint: GlassCoreTint(GlassTintPct) * 0.9, top: depth ? 0x22252D : 0x16171B, bot: depth ? 0x0B0C0F : 0x131418, origin: {x: 0, y: 0}}) {
-            PaintPanelBackdrop(g, frame, shellPath, 1, 1, r.w - 2, r.h - 2)
-            PaintGlassPath(g, shellPath, 1, 1, r.w - 2, r.h - 2,
-                BackdropTint(depth ? 0xDF22252D : 0xDF16171B, 0.55 * GlassTintGain()), 0, 1,
-                BackdropTint(depth ? 0xEA0C0D10 : 0xEA101114, 0.55 * GlassTintGain()))
-        }
+        PaintGlassMaterial(g, frame, shellPath, 1, 1, r.w - 2, r.h - 2,
+            {top: depth ? 0x22252D : 0x16171B, bot: depth ? 0x0B0C0F : 0x131418})
     } finally Gp("DeletePath", "Ptr", shellPath)
 }
 
 PaintMemoryIsland(frame, g) {
     S(px) => Round(px * frame.scale)
     r := frame.rect, depth := SurfaceDepthMode(frame), state := MemoryStatusState(frame.memory)
-    PaintIslandShell(frame, g, SurfaceGlowPalette("memory", state.key))
+    PaintIslandShell(frame, g)
     size := S(42), x := (r.w - size) // 2, y := (r.h - size - S(16)) // 2
     if frame.HasOwnProp("icon") && frame.icon
         GlassImage(g, frame.icon, x, y, size, size)
@@ -5193,7 +5077,7 @@ PaintContextIsland(frame, g) {
     pct := ctx.ok ? ctx.pct "%" : "--"
     model := ctx.ok ? (ctx.hasTokens ? TelemetryUiText(ctx.short) (r.vertical ? " / " : "/") TelemetryUiText(ctx.windowShort) : TelemetryUiText(ctx.model, "Active Session")) : "No session"
     quota := q && q.ok ? TelemetryUiText(q.short) : "--"
-    PaintIslandShell(frame, g, SurfaceGlowPalette("context", tier))
+    PaintIslandShell(frame, g)
     if r.vertical {
         PaintSculptedDot(g, S(15), S(18), S(3), color, frame.scale, depth)
         GlassText(g, "CTX", S(22), S(10), S(31), S(16), S(9.5), 1, 0xFFCDD6E0)
@@ -5500,9 +5384,6 @@ PaintDockGlass(frame, g) {
     if !hasCanvas && (r.w != frame.full.w || r.h != frame.full.h)
         Gp("ScaleWorldTransform", "Ptr", g, "Float", r.w / frame.full.w, "Float", r.h / frame.full.h, "Int", 0)
     radius := S(26)
-    glass := frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88
-    topA := Min(255, Max(64, Round(0xDF * glass / 88)))
-    botA := Min(255, Max(72, Round(0xEA * glass / 88)))
     bounds := {x: cap.x + 0.75, y: cap.y + 0.75, w: cap.w - 1.5, h: cap.h - 1.5}
     capPath := 0
     try {
@@ -5520,17 +5401,10 @@ PaintDockGlass(frame, g) {
                 glassBox := pathBox
         } catch {
         }
-        ; The blurred backdrop replaces the opaque backing: the shell still separates from the
-        ; desktop, but what is behind it is blurred instead of hidden.
         backdropOrigin := frame.HasOwnProp("backdropOrigin") ? frame.backdropOrigin : 0
-        if !PaintGradientGlass(g, frame, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
-            {alpha: opacity, tint: GlassCoreTint(GlassTintPct), top: depth ? 0x2F3847 : 0x242A35, bot: depth ? 0x080B11 : 0x12161E,
-            origin: backdropOrigin}) {
-            PaintPanelBackdrop(g, frame, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h, opacity, backdropOrigin)
-            PaintGlassPath(g, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
-                BackdropTint(Fade((topA << 24) | (depth ? 0x2F3847 : 0x242A35)), 0.61 * GlassTintGain()), 0, 0,
-                BackdropTint(Fade((botA << 24) | (depth ? 0x0A0D13 : 0x0D111A)), 0.79 * GlassTintGain()))
-        }
+        PaintGlassMaterial(g, frame, capPath, glassBox.x, glassBox.y, glassBox.w, glassBox.h,
+            {alpha: opacity, top: depth ? 0x2F3847 : 0x242A35, bot: depth ? 0x080B11 : 0x12161E,
+            origin: backdropOrigin})
         ; Carry keyboard focus across adjacent logos without adding a selection plate.
         focusPos := frame.selection > 0 && frame.highlight > 0 ? Min(items.Length, Max(1, frame.highlight)) : 0
         for idx, item in items {
@@ -5723,7 +5597,6 @@ class AIDock {
         this.breath := NewBreathState()
         this.breathFloat := 0.0
         this.backdropLuma := this.targetBackdropLuma := 0.2
-        this.lastBackdropSample := this.lastBackdropHwnd := 0
         this.breathBaseFloat := 0.0
         this.breathNudgeElapsed := -1.0
         this.breathNudgeAmp := 9.5
@@ -5925,7 +5798,7 @@ class AIDock {
         this.snapMotion := 0
         this.breath.nudgeActive := false
         this.breath.nudgeStart := -10000.0
-        this.lastBackdropSample := 0
+        this.lastPaintCollapsed := -1
         this.fullRect := this.DockRect(true)
         this.baseCollapsedRect := this.DockRect(false)
         this.winRect := InterpolateDockRect(this.baseCollapsedRect, this.fullRect, this.expandT)
@@ -6047,6 +5920,7 @@ class AIDock {
         if this.edge != s.edge {
             this.edge := s.edge
             this.snapMotion := 0
+            this.lastPaintCollapsed := -1
             try IniWrite(this.edge, this.statePath, "Dock", "edge")
         }
         if save
@@ -6590,12 +6464,12 @@ class AIDock {
         hover := !!target && DockContains(r, mx, my)
         depth := this.settings.surfaceDepth
         memBackdrop := this.BackdropStore("memIsland")
-        if BackdropRefresh(memBackdrop, full, now)
-            this.memIslandCacheKey := ""
+        if !this.memIslandRect
+            BackdropRefresh(memBackdrop, full, now)
         frame := {rect: full, scale: this.scale, hover: hover, surfaceDepth: depth, icon: this.memIcon,
             memory: this.memoryCache, backdrop: memBackdrop}
         key := this.memCacheMtime "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
-            . "|" this.settings.glassTint
+            . "|" this.settings.glassTint "|" memBackdrop.serial
         this.PresentIslandFrame("memIsland", key, frame, full, r, PaintMemoryIsland, this.memIslandT, now)
         return hover
     }
@@ -6618,12 +6492,6 @@ class AIDock {
         idx := this.activeTelemetryApp
         target := this.dockState.expanded && idx > 0 && !this.dragging && this.IsMainDockReadyForIslands() ? 1 : 0
         if target {
-            if this.islandDisplay && this.islandDisplay.idx != idx {
-                this.islandT := Min(this.islandT, 0.42)
-                this.islandMotion := 0
-                if this.popDisplay && this.popDisplay.hover = -2
-                    this.HideQuotaPopover()
-            }
             key := idx "|" this.contextRevision "|" this.quotaMtime
             if !this.islandDisplay || this.islandDisplay.key != key {
                 this.islandDisplay := this.TelemetryFrame(idx)
@@ -6660,11 +6528,11 @@ class AIDock {
         depth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
         frame.rect := full, frame.scale := this.scale, frame.hover := hover, frame.surfaceDepth := depth
         islandBackdrop := this.BackdropStore("island")
-        if BackdropRefresh(islandBackdrop, full, now)
-            this.islandCacheKey := ""
+        if !this.islandRect
+            BackdropRefresh(islandBackdrop, full, now)
         frame.backdrop := islandBackdrop
         key := frame.key "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
-            . "|" this.settings.glassTint
+            . "|" this.settings.glassTint "|" islandBackdrop.serial
         this.PresentIslandFrame("island", key, frame, full, r, PaintContextIsland, this.islandT, now)
         return hover
     }
@@ -7201,12 +7069,8 @@ class AIDock {
                 ; Returning to the icon that is already shown must not start a 1 to 1 animation.
                 if this.popT < 1
                     this.popMotion := {from: this.popT, to: 1, start: now}
-            } else if this.popVisible && (effectiveHover < 0 || !this.quotas.Has(this.apps[effectiveHover].name))
-                this.StartPopoverDismiss(now)
-            else if this.popVisible && this.popMotion && this.popMotion.to = 0
-                ; Moving to another icon that has quota holds the open panel steady until the switch
-                ; dwell elapses, so a fast sweep neither fades it out nor rebuilds it once per icon.
-                ; A fade that was already running has to be turned around first or it would finish.
+            } else if this.popVisible && this.popMotion && this.popMotion.to = 0
+                ; Keep the open card visible through the dwell for the next target.
                 this.popMotion := {from: this.popT, to: 1, start: now}
         }
         if effectiveHover != 0 {
@@ -7224,19 +7088,18 @@ class AIDock {
             } else if now - this.popSince >= this.PopoverDwellMs(hasQuota) {
                 if hasQuota && effectiveHover != -3
                     this.MaybeRefreshQuotaOnDemand(now)
-                if this.popVisible {
-                    this.popGui.Hide()
-                    this.popVisible := false
-                    this.popCacheKey := ""
-                    BackdropInvalidate(this.BackdropStore("pop"))
-                }
                 this.popDisplay := this.BuildPopoverSnapshot(effectiveHover)
                 this.popDisplay.snapshotKey := this.PopoverSnapshotKey(effectiveHover)
-                this.popSurface.Preallocate(PopoverWindowRect(this.popDisplay.edge, this.popDisplay.fullRect,
-                    this.popDisplay.scale).w, PopoverWindowRect(this.popDisplay.edge, this.popDisplay.fullRect,
-                    this.popDisplay.scale).h)
-                this.popT := 0
-                this.popMotion := {from: 0, to: 1, start: now}
+                if !this.popVisible {
+                    canvas := PopoverWindowRect(this.popDisplay.edge, this.popDisplay.fullRect, this.popDisplay.scale)
+                    this.popSurface.Preallocate(canvas.w, canvas.h)
+                    ; Sample before the first paint and start the unfold after that work.
+                    dockHwnd := this.HasOwnProp("gui") && this.gui ? this.gui.Hwnd : 0
+                    if BackdropRefresh(this.BackdropStore("pop"), this.popDisplay.fullRect, now, 0, dockHwnd)
+                        now := NowMs()
+                    this.popT := 0
+                    this.popMotion := {from: 0, to: 1, start: now}
+                }
                 this.popKey := "", this.popShapeKey := ""
             }
         }
@@ -7278,113 +7141,88 @@ class AIDock {
         deckSig := this.QuotaDeckSignature(disp.deck)
         ProfEnd("popDeckSig", p0)
         route := SettingsCodexRoute(this.settings)
-        cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h "|" depth
-            . "|" route "|" this.settings.glassTint
         popBackdrop := this.BackdropStore("pop")
-        ; Capture only after the anchor settles, using the same self-occlusion guard as a resize.
-        resized := false
-        if this.popVisible && BackdropRectChanged(popBackdrop, disp.fullRect, now) {
-            this.popGui.Hide()
-            this.popVisible := false
-            this.popKey := "", this.popShapeKey := ""
-            BackdropInvalidate(popBackdrop)
-            resized := true
+        cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h "|" depth
+            . "|" route "|" this.settings.glassTint "|" popBackdrop.serial
+        if cacheKey != this.popCacheKey || !this.popCacheBmp {
+            if !this.HasOwnProp("popCache") || !this.popCache
+                this.popCache := LayeredSurface()
+            ; PresentBitmap scales the entire source DIB, including unused capacity.
+            if this.popCache.w > disp.fullRect.w || this.popCache.h > disp.fullRect.h
+                this.ReleasePopCache()
+            this.popKey := "", this.popShapeKey := "", this.lastPopDeckSig := ""
+            frame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, backdrop: popBackdrop,
+                warnTokensK: this.settings.warnTokensK,
+                critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
+                surfaceDepth: depth, route: route,
+                quota: disp.quota, name: disp.name, activeStatus: disp.activeStatus, deck: disp.deck,
+                tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
+                icon: disp.HasOwnProp("icon") ? disp.icon : 0, badge: disp.HasOwnProp("badge") ? disp.badge : ""}
+            if disp.HasOwnProp("contextDetail")
+                frame.contextDetail := disp.contextDetail
+            if disp.HasOwnProp("memoryDetail")
+                frame.memoryDetail := disp.memoryDetail
+            p0 := FrameLogOn() ? QpcMs() : 0
+            this.popCache.RenderToSelf(disp.fullRect.w, disp.fullRect.h, PaintQuotaPopoverStatic.Bind(frame))
+            ProfEnd("popStatic", p0)
+            this.popCacheBmp := this.popCache.image
+            this.popCacheKey := cacheKey
         }
-        try {
-            ; A visible card would sample itself. Ignore the dock's transparent canvas margin.
-            dockHwnd := this.HasOwnProp("gui") && IsObject(this.gui) ? this.gui.Hwnd : 0
-            if !this.popVisible && BackdropRefresh(popBackdrop, disp.fullRect, now, 0, dockHwnd) {
-                this.popCacheKey := ""
-                ; Only the first sample of a card starts its unfold; one taken for a new size
-                ; leaves the motion where it is.
-                if !resized && this.popMotion && this.popMotion.from = 0 && this.popMotion.to = 1
-                    this.popMotion.start := NowMs()
-            }
-            if cacheKey != this.popCacheKey || !this.popCacheBmp {
-                if !this.HasOwnProp("popCache") || !this.popCache
-                    this.popCache := LayeredSurface()
-                ; PresentBitmap scales the entire source DIB, including unused capacity.
-                if this.popCache.w > disp.fullRect.w || this.popCache.h > disp.fullRect.h
-                    this.ReleasePopCache()
-                this.popKey := "", this.popShapeKey := "", this.lastPopDeckSig := ""
-                frame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, backdrop: popBackdrop,
-                    warnTokensK: this.settings.warnTokensK,
-                    critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
-                    surfaceDepth: depth, route: route,
-                    quota: disp.quota, name: disp.name, activeStatus: disp.activeStatus, deck: disp.deck,
-                    tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
-                    icon: disp.HasOwnProp("icon") ? disp.icon : 0, badge: disp.HasOwnProp("badge") ? disp.badge : ""}
-                if disp.HasOwnProp("contextDetail")
-                    frame.contextDetail := disp.contextDetail
-                if disp.HasOwnProp("memoryDetail")
-                    frame.memoryDetail := disp.memoryDetail
-                p0 := FrameLogOn() ? QpcMs() : 0
-                this.popCache.RenderToSelf(disp.fullRect.w, disp.fullRect.h, PaintQuotaPopoverStatic.Bind(frame))
-                ProfEnd("popStatic", p0)
-                this.popCacheBmp := this.popCache.image
-                this.popCacheKey := cacheKey
-            }
-            shapeKey := cacheKey "|" animRect.w "|" animRect.h "|" alphaByte
-            key := shapeKey "|" animRect.x "|" animRect.y
-            ; The liquid glint runs on a 6.2 s clock even after every spring settled, so a settled deck
-            ; still repaints on a coarse bucket instead of freezing until the next pointer event.
-            glintBucket := Round(now / 100)
-            if !this.HasOwnProp("popGlintBucket")
-                this.popGlintBucket := -1
-            routeGap := PopoverRouteGap(this.HasOwnProp("routeAnim") && this.routeAnim,
-                this.HasOwnProp("deckActive") && this.deckActive,
-                this.HasOwnProp("routeMixTo") && this.RouteMixValue(now) != this.routeMixTo)
-            if routeLive && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
-                && deckSig = this.lastPopDeckSig && this.HasOwnProp("lastRoutePaintAt")
-                && now - this.lastRoutePaintAt < routeGap
-                return this.MovePopover(animRect, alphaByte, key)
-            if !routeLive && disp.deck && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
-                && !this.deckActive && deckSig = this.lastPopDeckSig && glintBucket = this.popGlintBucket
-                return this.MovePopover(animRect, alphaByte, key)
-            if disp.deck || routeLive || this.popMotion || this.popT != 1 {
-                deckOverlay := 0
-                if disp.deck || routeLive {
-                    deck := disp.deck
-                    if deck && this.popT < 0.995 {
-                        deck := deck.Clone()
-                        deck.contentA := UnfoldContentAlpha(this.popT)
-                        deck.reveal *= deck.contentA
-                    }
-                    deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
-                        icon: disp.icon, badge: disp.badge, 
-                        surfaceDepth: depth, route: route, routeUi: routeLive, nowMs: now,
-                        tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
-                        routeMix: this.RouteMix(now), routeBtn: this.routeBtn}
-                    deckOverlay := PaintGlassPopoverOverlay.Bind(deckFrame)
+        shapeKey := cacheKey "|" animRect.w "|" animRect.h "|" alphaByte
+        key := shapeKey "|" animRect.x "|" animRect.y
+        ; The liquid glint runs on a 6.2 s clock even after every spring settled, so a settled deck
+        ; still repaints on a coarse bucket instead of freezing until the next pointer event.
+        glintBucket := Round(now / 100)
+        if !this.HasOwnProp("popGlintBucket")
+            this.popGlintBucket := -1
+        routeGap := PopoverRouteGap(this.HasOwnProp("routeAnim") && this.routeAnim,
+            this.HasOwnProp("deckActive") && this.deckActive,
+            this.HasOwnProp("routeMixTo") && this.RouteMixValue(now) != this.routeMixTo)
+        if routeLive && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
+            && deckSig = this.lastPopDeckSig && this.HasOwnProp("lastRoutePaintAt")
+            && now - this.lastRoutePaintAt < routeGap
+            return this.MovePopover(animRect, alphaByte, key)
+        if !routeLive && disp.deck && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
+            && !this.deckActive && deckSig = this.lastPopDeckSig && glintBucket = this.popGlintBucket
+            return this.MovePopover(animRect, alphaByte, key)
+        if disp.deck || routeLive || this.popMotion || this.popT != 1 {
+            deckOverlay := 0
+            if disp.deck || routeLive {
+                deck := disp.deck
+                if deck && this.popT < 0.995 {
+                    deck := deck.Clone()
+                    deck.contentA := UnfoldContentAlpha(this.popT)
+                    deck.reveal *= deck.contentA
                 }
-                radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
-                p0 := FrameLogOn() ? QpcMs() : 0
-                this.popSurface.PresentUnfolding(this.popCache, anim, full, disp.scale, this.popT,
-                    radius, PopoverContentInset(), this.popGui.Hwnd, alphaByte / 255.0, deckOverlay, canvas)
-                ProfEnd("popPresent", p0)
-                if disp.deck
-                    this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig, this.popGlintBucket := glintBucket
-                if routeLive
-                    this.lastRoutePaintAt := now
-            } else if shapeKey = this.popShapeKey && this.popSurface.lastBmp
-                return this.MovePopover(animRect, alphaByte, key)
-            else {
-                p0 := FrameLogOn() ? QpcMs() : 0
-                this.popSurface.PresentBitmap(this.popCacheBmp, anim, this.popGui.Hwnd, alphaByte / 255.0, !!this.popMotion, canvas)
-                ProfEnd("popPresent", p0)
+                deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
+                    icon: disp.icon, badge: disp.badge,
+                    surfaceDepth: depth, route: route, routeUi: routeLive, nowMs: now,
+                    tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
+                    routeMix: this.RouteMix(now), routeBtn: this.routeBtn}
+                deckOverlay := PaintGlassPopoverOverlay.Bind(deckFrame)
             }
-            if !this.popVisible {
-                this.popGui.Show("NA x" canvas.x " y" canvas.y " w" canvas.w " h" canvas.h)
-                this.popVisible := true
-                this.EnsureTopmost(true, now)
-            }
-            this.popKey := key, this.popShapeKey := shapeKey
-        } finally {
-            if resized && !this.popVisible {
-                this.popGui.Show("NA x" canvas.x " y" canvas.y " w" canvas.w " h" canvas.h)
-                this.popVisible := true
-            }
+            radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
+            p0 := FrameLogOn() ? QpcMs() : 0
+            this.popSurface.PresentUnfolding(this.popCache, anim, full, disp.scale, this.popT,
+                radius, PopoverContentInset(), this.popGui.Hwnd, alphaByte / 255.0, deckOverlay, canvas)
+            ProfEnd("popPresent", p0)
+            if disp.deck
+                this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig, this.popGlintBucket := glintBucket
+            if routeLive
+                this.lastRoutePaintAt := now
+        } else if shapeKey = this.popShapeKey && this.popSurface.lastBmp
+            return this.MovePopover(animRect, alphaByte, key)
+        else {
+            p0 := FrameLogOn() ? QpcMs() : 0
+            this.popSurface.PresentBitmap(this.popCacheBmp, anim, this.popGui.Hwnd, alphaByte / 255.0, !!this.popMotion, canvas)
+            ProfEnd("popPresent", p0)
         }
+        if !this.popVisible {
+            this.popGui.Show("NA x" canvas.x " y" canvas.y " w" canvas.w " h" canvas.h)
+            this.popVisible := true
+            this.EnsureTopmost(true, now)
+        }
+        this.popKey := key, this.popShapeKey := shapeKey
     }
 
     ; The magnification moves the popover anchor every frame. When nothing else about the popover
@@ -7659,21 +7497,6 @@ class AIDock {
         m0 := QpcMs(), this.UpdateFocusedTelemetry(now, settingsAnim), m1 := QpcMs()
         if m1 - m0 > slowMs
             slowMs := m1 - m0, slowName := "telemetry"
-        ; Sampling the desktop is a screen BitBlt that costs several milliseconds, so it runs
-        ; unlocked here instead of extending the state section that must not be interrupted.
-        if !this.dockState.expanded && !this.dragging && !this.snapMotion {
-            foreground := DllCall("GetForegroundWindow", "Ptr")
-            if now - this.lastBackdropSample >= 1500 || foreground != this.lastBackdropHwnd {
-                this.lastBackdropSample := now, this.lastBackdropHwnd := foreground
-                m0 := QpcMs()
-                sample := SampleBackdropLuma(this.baseCollapsedRect, this.edge, this.wa, this.scale)
-                m1 := QpcMs()
-                if m1 - m0 > slowMs
-                    slowMs := m1 - m0, slowName := "luma"
-                if sample >= 0
-                    this.targetBackdropLuma := sample
-            }
-        }
         this.frameLocked := true
         try {
             p0 := FrameLogOn() ? QpcMs() : 0
@@ -7893,15 +7716,14 @@ class AIDock {
         return key
     }
 
-    PillCacheRect(liveRect) {
-        ; The largest rect the breath float can reach from the resting pill. Rendering here once and
-        ; scaling on present keeps the cache from being rebuilt on every frame of the float.
-        base := this.HasOwnProp("baseCollapsedRect") && this.baseCollapsedRect ? this.baseCollapsedRect : liveRect
+    PillBackdropRect(rest) {
+        ; The larger telemetry pill bounds both morph endpoints. Include the peak of the breath.
+        focused := ComputeDockedRect(this.edge, false, this.wa, this.scale, this.apps.Length, true)
         maxFloat := this.settings.breathLevel >= 2 ? 8.7 : 6.2
-        rect := ApplyBreathFloat(base, this.edge, maxFloat, this.scale, this.settings.breathScale)
-        if liveRect.w > rect.w || liveRect.h > rect.h
-            return liveRect
-        return rect
+        peak := ApplyBreathFloat(focused, this.edge, maxFloat, this.scale, this.settings.breathScale)
+        x := Min(focused.x, peak.x) - 4, y := Min(focused.y, peak.y) - 4
+        return {x: x, y: y, w: Max(focused.x + focused.w, peak.x + peak.w) + 4 - x,
+            h: Max(focused.y + focused.h, peak.y + peak.h) + 4 - y, lumaRect: rest}
     }
 
     ; The screen rect the capsule actually covers: the resting rect, widened by the magnification
@@ -7935,9 +7757,10 @@ class AIDock {
         collapsed := this.expandT <= 0.04
         depth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
         alphaByte := Round(255 * (collapsed ? this.breathAlpha : Min(1.0, Max(0.25, this.expandT))))
-        if collapsed {
+        if !this.HasOwnProp("lastPaintCollapsed") || this.lastPaintCollapsed != collapsed {
             this.dockCacheKey := ""
-            BackdropInvalidate(this.BackdropStore("dock"))
+            BackdropInvalidate(this.BackdropStore(collapsed ? "pill" : "dock"))
+            this.lastPaintCollapsed := collapsed
         }
         dockBackdrop := this.BackdropStore("dock")
         this.presentedRect := r
@@ -7951,35 +7774,20 @@ class AIDock {
             if this.focusedTelemetry
                 contentKey .= "|" this.contextRevision "|" this.quotaMtime
             pillBackdrop := this.BackdropStore("pill")
-            ; The sample covers the pill at rest and at the top of its float, so the glass stays
-            ; registered to the desktop through the whole breath. A failed sample drops to the
-            ; flat plate and is tried again a second later.
-            rest := this.HasOwnProp("baseCollapsedRect") && IsObject(this.baseCollapsedRect) ? this.baseCollapsedRect : r
-            peak := this.PillCacheRect(r)
-            sample := {x: Min(rest.x, peak.x) - 4, y: Min(rest.y, peak.y) - 4,
-                w: Max(rest.x + rest.w, peak.x + peak.w) - Min(rest.x, peak.x) + 8,
-                h: Max(rest.y + rest.h, peak.y + peak.h) - Min(rest.y, peak.y) + 8}
-            stored := this.HasOwnProp("pillStoreRect") && IsObject(this.pillStoreRect) ? this.pillStoreRect : 0
-            if stored && (sample.x < stored.x || sample.y < stored.y
-                || sample.x + sample.w > stored.x + stored.w || sample.y + sample.h > stored.y + stored.h)
-                pillBackdrop.captured := false
-            if BackdropLive() && now - pillBackdrop.at >= 1000 {
-                try {
-                    if BackdropCapture(pillBackdrop, sample)
-                        this.pillStoreRect := sample
-                } catch as err {
-                    pillBackdrop.captured := false
-                    LogDockError(err, "PillBackdrop")
+            if BackdropLive() {
+                foreground := this.HasOwnProp("foregroundHwnd") ? this.foregroundHwnd : 0
+                settled := !this.expandMotion && !this.pillMotion && !this.dragging && !this.snapMotion
+                    && !this.breath.nudgeActive && this.breath.energy <= 0.06
+                if settled && foreground && (!this.HasOwnProp("pillBackdropHwnd") || foreground != this.pillBackdropHwnd)
+                    pillBackdrop.refresh := true
+                if (!pillBackdrop.at || settled) && BackdropNeedsRefresh(pillBackdrop, now) {
+                    rest := this.HasOwnProp("baseCollapsedRect") && this.baseCollapsedRect ? this.baseCollapsedRect : r
+                    if BackdropRefresh(pillBackdrop, this.PillBackdropRect(rest), now, 0, this.gui.Hwnd)
+                        this.targetBackdropLuma := pillBackdrop.luma, this.pillBackdropHwnd := foreground
                 }
-                ; A resize inside the capture clears the stamp, so it is written once the attempt is over.
-                pillBackdrop.at := now
-                this.pillCacheKey := ""
             }
-            if !this.HasOwnProp("pillStoreRect") || !IsObject(this.pillStoreRect)
-                this.pillStoreRect := this.PillCacheRect(r)
+            storeRect := pillBackdrop.captured ? pillBackdrop.rect : r
             contentKey .= "|b" pillBackdrop.serial "|t" this.settings.glassTint
-            if !pillBackdrop.captured
-                contentKey .= "|plate"
             if contentKey != this.pillCacheKey || !this.pillFrame {
                 telemetry := this.focusedTelemetry ? this.TelemetryFrame(this.activeApp) : 0
                 this.pillFrame := {scale: this.scale, sticky: sticky, hasTelemetry: !!telemetry, 
@@ -7994,7 +7802,7 @@ class AIDock {
                     backdropLuma: lumaBucket / 24.0, scale: this.scale, alpha: this.breathAlpha, baseFloatPx: this.breathBaseFloat,
                     floatPx: this.breathFloat, nudgeElapsed: this.breathNudgeElapsed, nudgeAmp: this.breathNudgeAmp,
                     breathScale: this.settings.breathScale, alertTier: this.breathAlertTier, pillFrame: this.pillFrame,
-                    storeRect: this.pillStoreRect}
+                    storeRect: storeRect}
                 trailKey := "trail|" this.pillCacheKey "|" this.edge "|" trailCanvas.x "|" trailCanvas.y
                     . "|" trailCanvas.w "|" trailCanvas.h "|" this.settings.breathScale "|" Round(this.breathNudgeElapsed)
                     . "|" Round(this.breathAlpha * 255) "|" this.breathAlertTier
@@ -8021,7 +7829,8 @@ class AIDock {
             breathActive := settled && this.HasRunningWindow() && this.iconBreathFade > 0.001
             magnified := this.CanMagnify() && this.mag.active
             indActive := this.HasOwnProp("indicators") && this.indicators && this.indicators.active
-            if BackdropRefresh(dockBackdrop, this.DockBackdropRect(), now)
+            if !dockBackdrop.at && BackdropNeedsRefresh(dockBackdrop, now)
+                && BackdropRefresh(dockBackdrop, this.DockBackdropRect(), now)
                 this.dockCacheKey := "", this.lastFrame := ""
             if magnified || breathActive || indActive {
                 canvas := magnified ? this.magCanvas : full
@@ -8112,7 +7921,7 @@ class AIDock {
             return
         }
         if collapsed {
-            layer := {frame: this.pillFrame, rect: r, storeRect: this.pillStoreRect}
+            layer := {frame: this.pillFrame, rect: r, storeRect: storeRect}
             if contentKey != this.lastFrame || r.w != this.drawnW || r.h != this.drawnH || alphaByte != this.drawnAlpha
                 || r.x != this.drawnX || r.y != this.drawnY
                 this.dockSurface.PresentPainted(r, PaintCollapsedPillLayer.Bind(layer), this.gui.Hwnd, alphaByte / 255.0)
@@ -8307,6 +8116,7 @@ class AIDock {
         this.snapMotion := {from: this.winRect, start: now}
         if this.settings.edge != this.edge {
             this.settings.edge := this.edge
+            this.lastPaintCollapsed := -1
             try SaveSettings(this.settingsPath, this.settings)
             catch
                 TrayTip("Could not save dock settings.", "AI Dock")
@@ -8411,7 +8221,7 @@ class AIDock {
         }
         candidates := this.windowCandidates
         this.CapturePendingLaunch(candidates)
-        foreground := WinExist("A")
+        this.foregroundHwnd := foreground := WinExist("A")
         active := 0
         this.windows := []
         for idx, app in this.apps {
