@@ -557,6 +557,31 @@ StepRouteSpring(value, velocity, desired, dtMs, stiffness := 210.0, damping := 2
 ; The switch is painted and hit-tested from the same lift, so what is on screen can be clicked.
 RouteSwitchReady(lift) => lift >= 0.5
 
+QuotaRouteColumnX(frame, layout) => layout.area.x + layout.area.w - Round(128 * frame.scale)
+
+TangmaoBalanceRect(frame, layout) {
+    if !IsObject(layout) || !frame.HasOwnProp("routeUi") || !frame.routeUi
+        || !frame.HasOwnProp("route") || NormalizeCodexRoute(frame.route) != "tangmao"
+        || !frame.HasOwnProp("tangmao") || !IsObject(frame.tangmao)
+        return 0
+    S(px) => Round(px * frame.scale)
+    ; Keep the balance in the route column below the lifted petal's Updated line.
+    return {x: QuotaRouteColumnX(frame, layout), y: layout.items[1].restCy + S(56), w: S(120), h: S(20)}
+}
+
+PaintTangmaoBalance(frame, g, layout) {
+    row := TangmaoBalanceRect(frame, layout)
+    if !row
+        return
+    S(px) => Round(px * frame.scale)
+    balance := QuotaExtrasField(frame.tangmao, "balance")
+    unit := QuotaExtrasCurrencySymbol(QuotaExtrasText(QuotaExtrasField(frame.tangmao, "unit")))
+    value := IsNumber(balance) ? QuotaExtrasMoney(Number(balance), unit) : "--"
+    alpha := QuotaDeckLayerAppear(frame.deck, 1)
+    GlassText(g, "Balance", row.x, row.y, S(48), row.h, S(10), 0, ScaleArgbAlpha(0xFFCDD6E0, alpha))
+    GlassText(g, value, row.x + S(48), row.y, row.w - S(48), row.h, S(14), 1, ScaleArgbAlpha(0xFFF1F5F9, alpha))
+}
+
 RouteTrackRect(frame, layout := 0) {
     if !IsObject(layout) || !layout.HasOwnProp("calloutBox") || !IsObject(layout.calloutBox)
         || !layout.calloutBox.toggleH

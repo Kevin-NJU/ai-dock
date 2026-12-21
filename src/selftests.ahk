@@ -755,6 +755,10 @@ TestRoutePanel(checks) {
         routed := base.Clone(), routed.route := "tangmao", routed.routeMix := 1.0
         routed.routeBtn := {sel: [0.0, 1.0], press: [0.0, 0.0], hot: [0.0, 0.0]}
         tangmao := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(routed))
+        balance := TangmaoBalanceRect(routed, layout)
+        Check(checks, balance && !TangmaoBalanceRect(base, layout) && balance.x = box.x
+            && balance.y = box.y + box.h + 8 && balance.x + balance.w <= layout.area.x + layout.area.w,
+            "TANGMAO balance aligns under Updated and OpenAI has no balance row")
         buttonsDiff := DiffCount(openai, tangmao, box.x, track.y - 2, box.x + box.w, track.y + track.h + 2, 2, 2)
         ; The popover has no title: the band above the stage is plain glass, so a row of it is
         ; one colour across its width apart from the rounded corners.
@@ -765,7 +769,7 @@ TestRoutePanel(checks) {
             headerInk += (TestPixelArgb(openai, x, yHeader) != rowColour) ? 1 : 0
             x += 1
         }
-        ; At rest the cloud wallet sits under the Codex icon in the ring centre, only on the TANGMAO route.
+        ; The balance stays in the right column when the petal callout is closed.
         rest := base.Clone(), rest.badge := "CX"
         rest.deck := {layers: layers, values: [0.0], reveal: 1.0, hover: 0, lifts: Map(), calloutKey: ""}
         restA := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(rest))
@@ -773,18 +777,10 @@ TestRoutePanel(checks) {
         rest.routeBtn := {sel: [0.0, 1.0], press: [0.0, 0.0], hot: [0.0, 0.0]}
         restB := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(rest))
         restItem := ComputeQuotaDeckLayout(rest).items[1], icon := QuotaDeckIconGeometry(rest, restItem)
-        centreDiff := 0
-        if icon {
-            y := Round(icon.cy + icon.size / 2)
-            while y <= Round(icon.cy + icon.size / 2) + S13(rect, 12) {
-                x := Round(icon.cx - 32)
-                while x <= Round(icon.cx + 32) {
-                    centreDiff += (TestPixelArgb(restA, x, y) != TestPixelArgb(restB, x, y)) ? 1 : 0
-                    x += 1
-                }
-                y += 1
-            }
-        }
+        centreDiff := DiffCount(restA, restB, Round(icon.cx - 32), Round(icon.cy + icon.size / 2),
+            Round(icon.cx + 32), Round(icon.cy + icon.size / 2) + 12, 1, 1)
+        balanceDiff := DiffCount(restA, restB, balance.x, balance.y, balance.x + balance.w - 1,
+            balance.y + balance.h - 1, 1, 1)
         ; A stale sample dims the ring and marks it with a dot instead of a text label.
         stale := rest.Clone(), stale.quota := q.Clone(), stale.quota.stale := true
         staleA := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(stale))
@@ -793,9 +789,9 @@ TestRoutePanel(checks) {
         dotDiff := (TestPixelArgb(staleA, dotX, dotY) != TestPixelArgb(staleB, dotX, dotY)) ? 1 : 0
         ringDiff := DiffCount(staleA, staleB, Round(restItem.cx - restItem.r), Round(restItem.cy - 4),
             Round(restItem.cx + restItem.r), Round(restItem.cy + 4), 4, 1)
-        Check(checks, buttonsDiff >= 20 && headerInk = 0 && centreDiff > 20 && dotDiff && ringDiff > 10,
-            "Route switch follows the hovered petal, wallet and stale mark sit on the ring (buttons " buttonsDiff
-            " header " headerInk " centre " centreDiff " dot " dotDiff " ring " ringDiff ")")
+        Check(checks, buttonsDiff >= 20 && headerInk = 0 && centreDiff = 0 && balanceDiff > 20 && dotDiff && ringDiff > 10,
+            "Route switch follows the hovered petal, balance stays off the ring (buttons " buttonsDiff
+            " header " headerInk " centre " centreDiff " balance " balanceDiff " dot " dotDiff " ring " ringDiff ")")
     } finally {
         DisposeCachedBitmap(&openai)
         DisposeCachedBitmap(&tangmao)
@@ -804,7 +800,6 @@ TestRoutePanel(checks) {
         DisposeCachedBitmap(&staleA)
         DisposeCachedBitmap(&staleB)
     }
-    S13(rect, px) => Max(1, Round(px))
 }
 
 TestQuotaDeck(checks) {
@@ -1205,11 +1200,25 @@ TestQuotaDeckCache(checks, q, layers, layout) {
             && TestPixelAlpha(probe.popCacheBmp, 410, 280) > 200,
             "A shown card keeps its sample and covers the larger panel after its anchor settles")
         probe.apps.Push({name: "Other", badge: ""}), probe.windows.Push(0)
+        settledA := probe.popT = 1 && !probe.popMotion && probe.popDisplay.hover = 1
         probe.UpdateQuotaPopover(2, 5100, 0, 0)
-        probe.UpdateQuotaPopover(2, 5600, 0, 0)
-        Check(checks, spyGui.hides = 0 && spyGui.shows = 0 && probe.popVisible && probe.popT = 1
-            && stale.serial = serial && probe.popDisplay.hover = 2,
-            "Switching to another card keeps the window live and preserves the sample")
+        switchAt := 5100 + probe.PopoverDwellMs(false)
+        probe.UpdateQuotaPopover(2, switchAt, 0, 0)
+        motion := probe.popMotion
+        beganB := motion && motion.from = 0 && motion.to = 1 && probe.popT = 0 && probe.popDisplay.hover = 2
+        first := second := 0
+        if beganB {
+            duration := ComputeAnimDurations(probe.settings).popOpenMs
+            probe.UpdateQuotaPopover(2, motion.start + duration / 8, 0, 0)
+            first := probe.popT
+            probe.UpdateQuotaPopover(2, motion.start + duration / 4, 0, 0)
+            second := probe.popT
+            probe.UpdateQuotaPopover(2, motion.start + duration, 0, 0)
+        }
+        Check(checks, settledA && beganB && 0 < first && first < second && second < 1
+            && probe.popT = 1 && !probe.popMotion && probe.popDisplay.hover = 2
+            && spyGui.hides = 0 && spyGui.shows = 0 && probe.popVisible && stale.serial = serial,
+            "Switching directly from a settled card unfolds the next card without showing, hiding or replacing the sample")
         probe.settingsWin := {visible: true, closing: false, curRect: {x: 100, y: 100, w: 620, h: 476}}
         probe.UpdateQuotaPopover(1, 3500, 200, 200)
         Check(checks, probe.popHover = 0 && probe.popMotion && probe.popMotion.to = 0,

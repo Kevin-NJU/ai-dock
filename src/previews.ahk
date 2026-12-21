@@ -357,7 +357,7 @@ RenderDeckPreviews(outDir) {
             frame := {rect: rect, full: rect, scale: 1, quota: q, icon: icons[i], badge: app.badge, name: app.name,
                 activeStatus: "active", surfaceDepth: 1, route: "openai", routeUi: routeUi, backdrop: cardStore,
                 nowMs: 1800, routeMix: 0.0,
-                tangmao: routeUi ? {ok: true, stale: false, balance: 281.99982021, unit: "USD", updatedAt: "10:30"} : 0,
+                tangmao: routeUi ? {ok: true, stale: false, balance: 12.34, unit: "USD", updatedAt: "10:30"} : 0,
                 routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
             for view in app.views {
                 frame.deck := {layers: layers, values: view[2], reveal: 1.0, hover: view[3]}
@@ -387,7 +387,7 @@ RenderDeckPreviews(outDir) {
                         selected := frame.Clone()
                         selected.route := "tangmao", selected.routeMix := 1.0
                         selected.routeBtn := {sel: [0.0, 1.0], press: [0.0, 0.0], hot: [0.0, 0.0]}
-                        RenderPopoverPolishPreview(selected, outDir, png, "codex-route", false)
+                        RenderPopoverPolishPreview(selected, outDir, png, "codex-tangmao-balance", false)
                     }
                     bmp := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(frame))
                     try Gp("SaveImageToFile", "Ptr", bmp, "WStr",

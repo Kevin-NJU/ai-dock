@@ -2850,6 +2850,7 @@ PaintGlassPopoverOverlay(frame, g) {
     layout := frame.HasOwnProp("deck") && frame.deck && frame.deck.layers.Length ? ComputeQuotaDeckLayout(frame) : 0
     PaintGlassQuotaDeck(frame, g, layout)
     PaintRouteButtons(frame, g, layout)
+    PaintTangmaoBalance(frame, g, layout)
 }
 
 OrderDeckLayers(items) {
@@ -2899,17 +2900,6 @@ PaintQuotaSideExtras(frame, g, layout) {
         ; A bare cell says nothing about what it drains, so the pack name sits under it.
         GlassText(g, extras.label, extras.x, extras.y + h + S(1), extras.w, S(13), S(10), 0,
             ScaleArgbAlpha(0xFFD3DBE5, 1.0), 1)
-        return
-    }
-    if frame.HasOwnProp("tangmao") && IsObject(frame.tangmao)
-        && NormalizeCodexRoute(frame.HasOwnProp("route") ? frame.route : "openai") = "tangmao" {
-        icon := QuotaDeckIconGeometry(frame, layout.items[1])
-        if icon {
-            balance := QuotaExtrasField(frame.tangmao, "balance")
-            text := IsNumber(balance) ? QuotaExtrasMoney(Number(balance), QuotaExtrasCurrencySymbol(QuotaExtrasText(QuotaExtrasField(frame.tangmao, "unit")))) : "--"
-            GlassText(g, text, icon.cx - S(32), icon.cy + icon.size / 2 + S(1), S(64), S(14), S(9.5), 1,
-                ScaleArgbAlpha(0xFFE2E8F0, icon.opacity), 1)
-        }
     }
 }
 
@@ -2945,7 +2935,10 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
     boxW := Max(boxW, Ceil(GlassTextWidth(g, valueText, valueSize, 1)) + pad)
     boxW := Max(boxW, Ceil(GlassTextWidth(g, resetText, resetSize, 0)) + pad)
     ; A long usage fraction shrinks a little rather than pushing the whole callout off the panel.
-    rightAvail := area.x + area.w - S(1) - (anchorX + arcOuter + gap)
+    rightX := anchorX + arcOuter + gap
+    if routeUi
+        rightX := QuotaRouteColumnX(frame, layout)
+    rightAvail := area.x + area.w - S(1) - rightX
     if rightAvail >= S(56) && boxW > rightAvail {
         ; Text width does not scale linearly with the font size, so the size is walked down until the
         ; value really fits the column instead of being scaled once and missing by a hair. The widest
@@ -3005,11 +2998,11 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
         }
         return true
     }
-    midY := anchorY - boxH / 2
+    midY := anchorY - (routeUi ? Ceil(boxH / (2 * S(4))) * S(4) : boxH / 2)
     ; The corners only clear the ring when the offset reaches the ring radius along the diagonal.
     corner := (arcOuter + S(6)) * 0.7071
     ; Side slots first, then the corners the round ring leaves empty.
-    for candidate in [[anchorX + arcOuter + gap, midY], [anchorX - arcOuter - gap - boxW, midY],
+    for candidate in [[rightX, midY], [anchorX - arcOuter - gap - boxW, midY],
         [anchorX - boxW / 2, anchorY + arcOuter + gap], [anchorX - boxW / 2, anchorY - arcOuter - gap - boxH],
         [anchorX + corner, anchorY - corner - boxH],
         [anchorX - corner - boxW, anchorY - corner - boxH],
@@ -3027,7 +3020,7 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
         return 0
     compactW := minW
     compactH := toggleH + updatedH
-    for candidate in [[anchorX + arcOuter + gap, anchorY - compactH / 2],
+    for candidate in [[rightX, anchorY - compactH / 2],
         [anchorX - arcOuter - gap - compactW, anchorY - compactH / 2],
         [anchorX - compactW / 2, anchorY + arcOuter + gap],
         [anchorX - compactW / 2, anchorY - arcOuter - gap - compactH]] {
@@ -6964,7 +6957,7 @@ class AIDock {
 
 
     UpdateQuotaPopover(hover, now, mx := unset, my := unset, settingsAnim := false) {
-        openingAt := 0
+        openingAt := 0, openingMotion := 0
         effectiveHover := ((hover <= 0 && hover != -2 && hover != -3) || this.dragging || !this.dockState.expanded || this.expandT < 0.85) ? 0 : hover
         if this.HasOwnProp("settingsWin") && this.settingsWin && this.settingsWin.visible && !this.settingsWin.closing
             && IsSet(mx) && IsSet(my) && DockContains(this.settingsWin.curRect, mx, my)
@@ -6988,8 +6981,8 @@ class AIDock {
                     this.popKey := "", this.popShapeKey := ""
                 }
             } else if now - this.popSince >= this.PopoverDwellMs(hasQuota) {
-                if !this.popVisible
-                    openingAt := NowMs()
+                ; Both a fresh open and a committed change of hover unfold the new card.
+                openingAt := NowMs()
                 if hasQuota && effectiveHover != -3
                     this.MaybeRefreshQuotaOnDemand(now)
                 this.popDisplay := this.BuildPopoverSnapshot(effectiveHover)
@@ -7000,9 +6993,9 @@ class AIDock {
                     ; Freeze one sample before showing the window.
                     dockHwnd := this.HasOwnProp("gui") && this.gui ? this.gui.Hwnd : 0
                     BackdropRefresh(this.BackdropStore("pop"), this.popDisplay.fullRect, now, 0, dockHwnd)
-                    this.popT := 0
-                    this.popMotion := {from: 0, to: 1, start: now}
                 }
+                this.popT := 0
+                this.popMotion := openingMotion := {from: 0, to: 1, start: now}
                 this.popKey := "", this.popShapeKey := ""
             }
         }
@@ -7116,15 +7109,13 @@ class AIDock {
         if routeLive
             this.lastRoutePaintAt := now
         if !this.popVisible {
-            motion := this.popMotion
             this.popGui.Show("NA x" canvas.x " y" canvas.y " w" canvas.w " h" canvas.h)
             this.popVisible := true
             this.EnsureTopmost(true, now)
-            ; The first presented frame is t=0. Sampling and cache preparation live outside
-            ; the animation clock, even if the backdrop capture failed.
-            if openingAt && this.popMotion = motion
-                motion.start := now + (NowMs() - openingAt)
         }
+        ; Sampling and preparation of the new card live outside the animation clock.
+        if openingAt && this.popMotion = openingMotion
+            openingMotion.start := now + (NowMs() - openingAt)
         this.popKey := key, this.popShapeKey := shapeKey
     }
 
