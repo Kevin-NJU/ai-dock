@@ -3296,6 +3296,26 @@ TestSettingsAndUi(checks, apps, wa, process) {
         FreeBackdrop(glassStore)
         scene.Dispose()
     }
+    ; Over a light page the tint thickens on its own, so the glass stays dark enough for white
+    ; text; over a dark page the material keeps the translucency the Frost setting asks for.
+    PageFill(color, g) => GlassShape(g, 0, 0, 620, 476, 0, color)
+    for , sample in [{name: "white", color: 0xFFFFFFFF, most: 96}, {name: "dark", color: 0xFF141414, least: 18, most: 44}] {
+        pageScene := LayeredSurface(), pageStore := NewBackdrop()
+        try {
+            pageScene.RenderToSelf(620, 476, PageFill.Bind(sample.color))
+            BackdropCapture(pageStore, {x: 0, y: 0, w: 620, h: 476}, pageScene.dc)
+            pageFrame := sf0.Clone(), pageFrame.backdrop := pageStore, pageFrame.hintKey := "", pageFrame.hoverKey := ""
+            pageBmp := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(pageFrame))
+            try {
+                red := (TestPixelArgb(pageBmp, 300, 250) >> 16) & 255
+                Check(checks, red <= sample.most && (!sample.HasOwnProp("least") || red >= sample.least),
+                    "Glass over a " sample.name " page keeps white text readable, red=" red)
+            } finally DisposeCachedBitmap(&pageBmp)
+        } finally {
+            FreeBackdrop(pageStore)
+            pageScene.Dispose()
+        }
+    }
     fxA := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1000)
     fxMid := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1090)
     fxB := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1400)

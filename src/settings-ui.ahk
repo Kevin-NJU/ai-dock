@@ -262,7 +262,7 @@ SettingsHints() {
         "edge", "Which screen edge the dock sits on. Move the pointer near that edge to open it.",
         "magEnabled", "Enlarge the icon under the pointer. Off keeps every icon the same size.",
         "magMaxScale", "How large the icon under the pointer grows. A higher value makes a taller wave.",
-        "glassTint", "How dark the centre of the glass is. Lower shows more of the wallpaper, higher hides it.",
+        "glassTint", "How dark the glass is. Lower shows more of the wallpaper, higher hides it. Over a light page the glass darkens on its own to keep its text readable.",
         "surfaceDepth", "Liquid is flat and calm. Sculpted adds a stronger highlight and a shadow.",
         "breathLevel", "A slow stretch of the collapsed dock while an app is working. Vivid moves more than Subtle.",
         "showTelemetryPill", "Show the context and quota bars inside the dock while it is collapsed.",
@@ -802,7 +802,7 @@ PaintSettingsFigure(g, key, x, y, w, h, frame) {
             }
             GlassText(g, "x" Format("{:.2f}", zoom), x + w - 60, y + h - 20, 50, 16, 10, 1, white, 2)
         case "glassTint":
-            SettingsFigureFrost(g, x + 34, y + 20, w - 68, h - 40, 14, GlassCoreTint(s.glassTint), 10)
+            SettingsFigureFrost(g, x + 34, y + 20, w - 68, h - 40, 14, GlassCoreTint(s.glassTint), 1)
         case "surfaceDepth":
             for mode in [0, 1] {
                 px := x + 18 + mode * 92, py := cy - 24

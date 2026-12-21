@@ -4468,6 +4468,22 @@ BackdropCapture(store, rect, sourceDC := 0) {
             store.captured := false
             return false
         }
+        ; Mean brightness of the sample, read on a sparse grid: the tint thickens over light
+        ; content so white text keeps its contrast.
+        sum := 0.0, count := 0
+        stepX := Max(1, w // 48), stepY := Max(1, h // 48)
+        sy := 0
+        while sy < h {
+            row := sy * store.sharp.stride, sx := 0
+            while sx < w {
+                sum += 0.2126 * NumGet(store.sharp.bits, row + sx * 3 + 2, "UChar")
+                    + 0.7152 * NumGet(store.sharp.bits, row + sx * 3 + 1, "UChar")
+                    + 0.0722 * NumGet(store.sharp.bits, row + sx * 3, "UChar")
+                count += 1, sx += stepX
+            }
+            sy += stepY
+        }
+        store.luma := count ? sum / count / 255 : 0.2
         t1 := QpcMs()
         BlurGlassSample(store.small, store.big)
         t2 := QpcMs()
@@ -4773,8 +4789,13 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     ; Outside the outline the mask is empty and the compositor writes zero, so the glass can be
     ; copied over the outline's box without clipping.
     core := Min(1.0, Max(0.0, opts.HasOwnProp("core") ? opts.core : 0.94))
-    core *= Min(1.0, Max(0.0, opts.HasOwnProp("alpha") ? opts.alpha : 1.0))
+    fill := Min(1.0, Max(0.0, opts.HasOwnProp("alpha") ? opts.alpha : 1.0))
+    core *= fill
     tint := Min(1.0, Max(0.0, opts.HasOwnProp("tint") ? opts.tint : 0.62))
+    ; Over light content the tint thickens so white text keeps its contrast; over dark content the
+    ; material stays as translucent as the Frost setting asks.
+    luma := store.HasOwnProp("luma") ? store.luma : 0.2
+    tint := Min(0.85, tint + Max(0, luma - 0.4) * 0.4)
     t0 := FrameLogOn() ? QpcMs() : 0
     ; A one pixel band softens only the anti-aliased edge; the material is the same everywhere
     ; else inside the outline.
@@ -4798,12 +4819,16 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
             "Float", ox + sx, "Float", oy + sy, "Float", sw, "Float", sh,
             "Float", sx, "Float", sy, "Float", sw, "Float", sh, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
     } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
-    ; A hairline of light along the outline tells the material apart from whatever is behind it.
+    ; A hairline of light runs just inside the outline, one device pixel wide whatever the scale,
+    ; and fades with the material. A cropped sample has no glass along its cropped edge, so it
+    ; gets no rim either.
     rim := opts.HasOwnProp("rim") ? opts.rim : 0x30
-    if rim > 0 {
+    if rim > 0 && !(clipL || clipT || clipR || clipB) {
         pen := 0
         try {
-            Gp("CreatePen1", "UInt", (Round(rim) << 24) | 0xFFFFFF, "Float", 1, "Int", 2, "Ptr*", &pen)
+            scale := Max(0.01, Sqrt(Abs(m11 * m22 - m12 * m21)))
+            Gp("CreatePen1", "UInt", (Round(rim * fill) << 24) | 0xFFFFFF, "Float", 1 / scale, "Int", 2, "Ptr*", &pen)
+            Gp("SetPenMode", "Ptr", pen, "Int", 1)
             Gp("DrawPath", "Ptr", g, "Ptr", pen, "Ptr", path)
         } finally {
             if pen
