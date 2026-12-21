@@ -423,7 +423,7 @@ CoachStatusState(coach) {
         case "ok":
             return {key: "ok", label: "In sync", color: 0xFF34D399}
         default:
-            return {key: "offline", label: "Offline", color: 0xFF94A3B8}
+            return {key: "offline", label: "Offline", color: 0xFFC3CDDA}
     }
 }
 
@@ -435,7 +435,7 @@ MemoryStatusState(mem) {
     else if mem.pending > 0
         key := "pending", label := mem.pending " handoffs waiting", color := 0xFFFBBF24
     else if !mem.ok
-        key := "offline", label := "Offline", color := 0xFF94A3B8
+        key := "offline", label := "Offline", color := 0xFFC3CDDA
     else
         key := "idle", label := "Online", color := 0xFF38BDF8
     return {key: key, label: label, color: color, badgeText: mem.HasOwnProp(key) ? String(mem.%key%) : "",
@@ -3138,12 +3138,12 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
         GlassText(g, box.labelText, x, y, box.w, box.labelH, box.labelSize, 1, ScaleArgbAlpha(0xFFE2E8F0, alpha))
         GlassText(g, box.valueText, x, y + box.labelH, box.w, box.valueH, box.valueSize, 1, ScaleArgbAlpha(0xFFFFFFFF, alpha))
         GlassText(g, box.resetText, x, y + box.labelH + box.valueH, box.w, box.resetH, box.resetSize, 0,
-            ScaleArgbAlpha(0xFFB6C2D4, alpha))
+            ScaleArgbAlpha(0xFFD6DDE7, alpha))
     }
     if frame.HasOwnProp("routeUi") && frame.routeUi {
         q := frame.HasOwnProp("quota") ? frame.quota : 0
         updated := "Updated " TelemetryUiText(q ? q.updatedAt : "", "--")
-        GlassText(g, updated, x, y + box.h - S(14), box.w, S(14), S(9), 0, ScaleArgbAlpha(0xFF8A97A8, alpha))
+        GlassText(g, updated, x, y + box.h - S(14), box.w, S(14), S(9), 0, ScaleArgbAlpha(0xFFCBD4E0, alpha))
     }
 }
 
@@ -4996,7 +4996,7 @@ MemoryAgentStatusColor(status) {
         return 0xFFFBBF24
     if key = "failed" || key = "error"
         return 0xFFF87171
-    return 0xFF94A3B8
+    return 0xFFC3CDDA
 }
 
 ; One count with a bar that shows its share of the largest count.
@@ -5004,7 +5004,7 @@ PaintMemoryStatTile(g, x, y, w, value, label, color, frac, scale) {
     S(px) => Max(1, Round(px * scale))
     valueSize := Min(S(18), S(18) * (w - S(4)) / Max(1, GlassTextWidth(g, value, S(18), 1)))
     GlassText(g, value, x, y, w, S(24), valueSize, 1, 0xFFF4F8FD, 1)
-    GlassText(g, label, x, y + S(25), w, S(13), S(8.5), 0, 0xFF94A3B8, 1)
+    GlassText(g, label, x, y + S(25), w, S(13), S(8.5), 0, 0xFFC3CDDA, 1)
     GlassShape(g, x, y + S(43), w, S(3), S(1.5), 0x2EFFFFFF)
     fill := Round(w * Min(1.0, Max(0.0, frac)))
     if fill > S(2)
@@ -5014,7 +5014,7 @@ PaintMemoryStatTile(g, x, y, w, value, label, color, frac, scale) {
 PaintMemoryPopover(frame, g) {
     S(px) => Round(px * frame.scale)
     mem := frame.memoryDetail, state := MemoryStatusState(mem), depth := SurfaceDepthMode(frame)
-    muted := 0xFF94A3B8, light := 0xFFCBD5E1
+    muted := 0xFFC3CDDA, light := 0xFFCBD5E1
     ; The state of the hub: one line and a dot at the top right.
     GlassText(g, state.label, S(14), S(6), S(280), S(18), S(10.5), 1, state.color, 2)
     PaintSculptedDot(g, S(303), S(15), S(3), state.color, frame.scale, depth)
@@ -5176,7 +5176,7 @@ PaintContextIsland(frame, g) {
     PaintIslandShell(frame, g, SurfaceGlowPalette("context", tier))
     if r.vertical {
         PaintSculptedDot(g, S(15), S(18), S(3), color, frame.scale, depth)
-        GlassText(g, "CTX", S(22), S(10), S(31), S(16), S(9.5), 1, 0xFF94A3B8)
+        GlassText(g, "CTX", S(22), S(10), S(31), S(16), S(9.5), 1, 0xFFC3CDDA)
         GlassText(g, frame.badge, S(54), S(10), S(26), S(16), S(9.5), 1, 0xFFCBD5E1, 2)
         GlassText(g, pct, S(8), S(26), S(76), S(24), S(18.5), 1, tier >= 1 ? color : 0xFFFFFFFF, 1)
         GlassText(g, model, S(7), S(50), S(78), S(15), S(9.5), 0, 0xFFCBD5E1, 1)
@@ -5184,13 +5184,13 @@ PaintContextIsland(frame, g) {
         meterW := S(68), ctxY := S(68), ctxH := S(5), quotaY := S(105), rowY := S(87)
     } else {
         PaintSculptedDot(g, S(15), S(16), S(3), color, frame.scale, depth)
-        GlassText(g, "CTX " Chr(183) " " frame.badge, S(22), S(8), S(53), S(16), S(9.5), 1, 0xFF94A3B8)
+        GlassText(g, "CTX " Chr(183) " " frame.badge, S(22), S(8), S(53), S(16), S(9.5), 1, 0xFFC3CDDA)
         GlassText(g, model, S(75), S(8), S(53), S(16), S(9.5), 0, 0xFFCBD5E1, 2)
         GlassText(g, pct, S(12), S(27), S(55), S(21), S(17), 1, tier >= 1 ? color : 0xFFFFFFFF)
         GlassText(g, ctx.ok ? ContextTierLabel(tier) : "--", S(67), S(27), S(61), S(21), S(9.5), 1, color, 2)
         meterW := S(116), ctxY := S(50), ctxH := S(4.5), quotaY := S(75), rowY := S(60)
     }
-    GlassText(g, "Quota", S(12), rowY, meterW / 2, S(15), S(9.5), 0, 0xFF94A3B8)
+    GlassText(g, "Quota", S(12), rowY, meterW / 2, S(15), S(9.5), 0, 0xFFC3CDDA)
     GlassText(g, quota, S(12) + meterW / 2, rowY, meterW / 2, S(15), S(9.5), 1, 0xFFFFFFFF, 2)
     QuotaMeter(g, S(12), ctxY, meterW, ctxH, ctx.ok ? ctx.pct : 0, 0x28FFFFFF, color, depth)
     quotaPct := q && q.ok ? q.pct : 0
@@ -5239,10 +5239,10 @@ PaintContextPopover(frame, g) {
     y := full.h - S(24)
     updated := TelemetryUiText(ctx.updatedAt) != "" ? TelemetryUiText(ctx.updatedAt) : q && q.ok ? TelemetryUiText(q.updatedAt) : ""
     if updated != ""
-        GlassText(g, "Updated " updated, S(14), y, S(143), S(20), S(10), 0, 0xFFA8B3C5)
+        GlassText(g, "Updated " updated, S(14), y, S(143), S(20), S(10), 0, 0xFFCBD4E0)
     warnK := frame.HasOwnProp("warnTokensK") ? frame.warnTokensK : 150
     critK := frame.HasOwnProp("critTokensK") ? frame.critTokensK : 250
-    GlassText(g, hasTime ? "Time left" : "Thresholds " warnK "k / " critK "k", S(157), y, S(145), S(20), S(10), 0, 0xFFA8B3C5, 2)
+    GlassText(g, hasTime ? "Time left" : "Thresholds " warnK "k / " critK "k", S(157), y, S(145), S(20), S(10), 0, 0xFFCBD4E0, 2)
 }
 
 

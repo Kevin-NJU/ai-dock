@@ -455,7 +455,7 @@ PaintSettingsGlass(frame, g) {
     depth := SurfaceDepthMode(frame)
     Gp("ResetWorldTransform", "Ptr", g)
     Gp("ScaleWorldTransform", "Ptr", g, "Float", layout.scale, "Float", layout.scale, "Int", 0)
-    white := 0xFFF2F6FB, muted := 0xFFA6B2C4
+    white := 0xFFF2F6FB, muted := 0xFFCBD4E0
     hintKey := frame.HasOwnProp("hintKey") ? frame.hintKey : ""
     glassTint := frame.HasOwnProp("glassTint") ? frame.glassTint : 100
     panelPath := CreateRoundedRectPath(1, 1, 618, 474, 24)
@@ -585,7 +585,7 @@ PaintSettingsSegmented(g, grp, fx, pressKey, pressValue, HoverAmount) {
         c := cell.c, hv := HoverAmount(c.key)
         if hv > 0.01 && !c.selected
             GlassShape(g, c.x + 2, c.y + 2, c.w - 4, c.h - 4, (h - 4) / 2, (Round(0x0C + 0x12 * hv) << 24) | 0xFFFFFF)
-        ink := c.locked ? 0x50FFFFFF : LerpArgb(0xFFB4BFCE, white, Max(c.selected ? 1.0 : 0.0, hv))
+        ink := c.locked ? 0x50FFFFFF : LerpArgb(0xFFD3DBE5, white, Max(c.selected ? 1.0 : 0.0, hv))
         GlassText(g, c.label, c.x, c.y + (c.selected ? 0.6 * pressed : 0), c.w, c.h, w <= 46 ? 10.5 : 11.5, 1, ink, 1)
     }
 }
@@ -765,7 +765,7 @@ SettingsFigureFrost(g, x, y, w, h, r, coreAlpha, band, layers := 8) {
 
 PaintSettingsFigure(g, key, x, y, w, h, frame) {
     s := frame.HasOwnProp("settings") && IsObject(frame.settings) ? frame.settings : DefaultSettings()
-    white := 0xFFF2F6FB, muted := 0xFF7C8899
+    white := 0xFFF2F6FB, muted := 0xFFB4BECC
     cx := x + w / 2, cy := y + h / 2
     SettingsFigureScene(g, x, y, w, h)
     switch key {

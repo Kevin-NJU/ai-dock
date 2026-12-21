@@ -511,9 +511,9 @@ PaintQuotaDeckReadout(g, item, frontAlpha) {
             if measured > 0.56 * r
                 detailSize := Max(0.088, detailSize * (0.56 * r / measured))
             TextLine(detail, x, 0.27, 0.56, 0.15, detailSize, 0xFFCBD5E1)
-            TextLine(reset, x, 0.40, 0.55, 0.16, 0.112, 0xFFB3C0D2)
+            TextLine(reset, x, 0.40, 0.55, 0.16, 0.112, 0xFFD3DBE5)
         } else
-            TextLine(reset, x, 0.30, 0.62, 0.16, 0.104, 0xFFB3C0D2)
+            TextLine(reset, x, 0.30, 0.62, 0.16, 0.104, 0xFFD3DBE5)
     }
 }
 
@@ -678,7 +678,7 @@ PaintRouteButton(frame, g, rect, label, accent, selected, down, hot, depth) {
         top := LerpArgb(0xE82C3646, 0xF05A7190, hot), bot := LerpArgb(0xE81E2634, 0xEB2B405C, hot)
     PaintRaisedPill(g, rect.x, rect.y, rect.w, faceH, r, top, bot, 0x00FFFFFF, frame.scale, depth, down > 0.5)
     PaintFaceInnerShadow(g, rect.x, rect.y, rect.w, faceH, r, 0.34 * down)
-    textColor := selected ? 0xFFFFFFFF : down > 0.5 ? 0xFFE2E8F0 : LerpArgb(0xFF94A3B8, 0xFFFFFFFF, hot)
+    textColor := selected ? 0xFFFFFFFF : down > 0.5 ? 0xFFE2E8F0 : LerpArgb(0xFFC3CDDA, 0xFFFFFFFF, hot)
     GlassText(g, label, rect.x, rect.y, rect.w, rect.h, S(9), 1, textColor, 1)
 }
 
