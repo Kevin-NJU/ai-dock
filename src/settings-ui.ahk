@@ -2,7 +2,7 @@
 SettingRanges() {
     static ranges := Map("magMaxScale", [1.15, 1.65, 2], "magLift", [0, 22, 0],
         "magRadius", [1.10, 2.20, 2], "glassOpacity", [55, 100, 0], "glassTint", [60, 140, 0], "surfaceDepth", [0, 1, 0],
-        "breathLevel", [0, 2, 0], "breathScale", [0, 100, 0], "edgeFade", [40, 180, 0],
+        "breathLevel", [0, 2, 0], "breathScale", [0, 100, 0],
         "expandMs", [150, 800, 0], "collapseMs", [150, 800, 0], "jellyBounce", [0, 100, 0], "controlMotion", [0, 2, 0],
         "hideDelayMs", [100, 1200, 0], "popoverDelayMs", [0, 500, 0],
         "quotaRefreshSec", [30, 300, 0], "contextRefreshSec", [2, 30, 0],
@@ -66,7 +66,7 @@ CodexRouteKeyAvailable(refresh := false) {
 DefaultSettings(fallbackEdge := "left") {
     edge := RegExMatch(fallbackEdge, "i)^(left|right|top|bottom)$") ? StrLower(fallbackEdge) : "left"
     return {edge: edge, magEnabled: true, magMaxScale: 1.44, magLift: 13, magRadius: 1.65,
-        glassOpacity: 88, glassTint: 100, surfaceDepth: 0, breathLevel: 1, breathScale: 40, edgeFade: 100, hideDelayMs: 400, popoverDelayMs: 300,
+        glassOpacity: 88, glassTint: 100, surfaceDepth: 0, breathLevel: 1, breathScale: 40, hideDelayMs: 400, popoverDelayMs: 300,
         expandMs: 420, collapseMs: 280, jellyBounce: 40, controlMotion: 2, controlMorph: true,
         showTelemetryPill: true, showSecondIsland: true, quotaRefreshSec: 60, contextRefreshSec: 5,
         codexCliRoute: "openai",
@@ -216,7 +216,6 @@ SettingsMainRows() {
         ["magEnabled", "Fisheye Magnification"],
         ["magMaxScale", "Peak Zoom", "x"],
         ["glassTint", "Glass Frost", "%"],
-        ["edgeFade", "Edge Fade", "%"],
         ["surfaceDepth", "Surface Depth", ["Liquid", "Sculpted"]],
         ["breathLevel", "Collapsed Breathing", ["Off", "Subtle", "Vivid"]],
         ["showTelemetryPill", "Quota Bars When Collapsed"],
@@ -264,7 +263,6 @@ SettingsHints() {
         "magEnabled", "Enlarge the icon under the pointer. Off keeps every icon the same size.",
         "magMaxScale", "How large the icon under the pointer grows. A higher value makes a taller wave.",
         "glassTint", "How dark the centre of the glass is. Lower shows more of the wallpaper, higher hides it.",
-        "edgeFade", "How far the glass fades out towards its edge. Lower keeps a firm edge, higher melts into the wallpaper.",
         "surfaceDepth", "Liquid is flat and calm. Sculpted adds a stronger highlight and a shadow.",
         "breathLevel", "A slow stretch of the collapsed dock while an app is working. Vivid moves more than Subtle.",
         "showTelemetryPill", "Show the context and quota bars inside the dock while it is collapsed.",
@@ -334,9 +332,9 @@ BuildSettingsLayout(page, settings, appData, scale) {
                 AddSegments(key, 564, y + 4, row[3].Length = 2 ? 72 : 62, 26, row[3])
             else
                 AddSlider(key, 316, y + 17, 180, row[3], 58, 26, key = "magMaxScale" && !settings.magEnabled)
-            y += 34
+            y += 38
         }
-        layout.rowStep := 34, layout.rowStepScale := 1
+        layout.rowStep := 38, layout.rowStepScale := 1
         return layout
     }
     Add("back", "nav", 56, 61, 62, 26, "‹ Back")
@@ -460,12 +458,10 @@ PaintSettingsGlass(frame, g) {
     white := 0xFFF2F6FB, muted := 0xFFA6B2C4
     hintKey := frame.HasOwnProp("hintKey") ? frame.hintKey : ""
     glassTint := frame.HasOwnProp("glassTint") ? frame.glassTint : 100
-    fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
     panelPath := CreateRoundedRectPath(1, 1, 618, 474, 24)
     try {
         if !PaintGradientGlass(g, frame, panelPath, 1, 1, 618, 474,
-            {tint: GlassCoreTint(glassTint), top: depth ? 0x272F3D : 0x1A1F2A, bot: depth ? 0x080B11 : 0x11151E, origin: {x: 0, y: 0},
-            band: GlassBandPx(618 * layout.scale, 474 * layout.scale, layout.scale, fade)}) {
+            {tint: GlassCoreTint(glassTint), top: depth ? 0x272F3D : 0x1A1F2A, bot: depth ? 0x080B11 : 0x11151E, origin: {x: 0, y: 0}}) {
             ; Without a sample of what is behind it the panel falls back to the neutral plate.
             op := Min(1.0, Max(0.55, (frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88) / 100.0)) * glassTint / 100.0
             PaintPanelBackdrop(g, frame, panelPath, 1, 1, 618, 474, 1.0, {x: 0, y: 0})
@@ -807,9 +803,6 @@ PaintSettingsFigure(g, key, x, y, w, h, frame) {
             GlassText(g, "x" Format("{:.2f}", zoom), x + w - 60, y + h - 20, 50, 16, 10, 1, white, 2)
         case "glassTint":
             SettingsFigureFrost(g, x + 34, y + 20, w - 68, h - 40, 14, GlassCoreTint(s.glassTint), 10)
-        case "edgeFade":
-            SettingsFigureFrost(g, x + 34, y + 20, w - 68, h - 40, 14, 0.9,
-                3 + (Min(180, Max(40, s.edgeFade)) - 40) / 140 * 24)
         case "surfaceDepth":
             for mode in [0, 1] {
                 px := x + 18 + mode * 92, py := cy - 24
@@ -912,10 +905,8 @@ PaintContextMenuGlass(frame, g) {
     w := layout.w - 2, h := layout.h - 2
     menuPath := CreateRoundedRectPath(1, 1, w, h, 16)
     try {
-        fade := frame.HasOwnProp("edgeFade") ? frame.edgeFade : 100
         if !PaintGradientGlass(g, frame, menuPath, 1, 1, w, h,
-            {tint: GlassCoreTint(GlassTintPct), top: depth ? 0x3A455C : 0x2A3346, bot: depth ? 0x161B27 : 0x1A2030, origin: {x: 0, y: 0},
-            band: GlassBandPx(w * layout.scale, h * layout.scale, layout.scale, fade)}) {
+            {tint: GlassCoreTint(GlassTintPct), top: depth ? 0x3A455C : 0x2A3346, bot: depth ? 0x161B27 : 0x1A2030, origin: {x: 0, y: 0}}) {
             PaintGlassPath(g, menuPath, 1, 1, w, h, Argb(Round(236 * op), depth ? "3A455C" : "2A3346"), 0, 1,
                 Argb(Round(244 * op), depth ? "161B27" : "111622"))
         }
@@ -1001,16 +992,15 @@ class DockContextMenu {
         }
         sticky := this.owner.dockState.stickyOpen, opacity := this.owner.settings.glassOpacity
         depth := SurfaceDepthMode(this.owner.settings)
-        fade := this.owner.settings.edgeFade
         ; One sample of what is behind the menu, taken before the window is first shown.
         BackdropRefresh(this.backdrop, this.fullRect, NowMs(), 0, this.gui.Hwnd)
-        key := this.scale "|" sticky "|" opacity "|" depth "|" fade "|" this.backdrop.serial
+        key := this.scale "|" sticky "|" opacity "|" depth "|" this.backdrop.serial
             . "|" this.owner.settings.glassTint "|" this.hoverKey "|" this.pressKey
         if this.cacheBmp && this.cacheKey = key
             return false
         this.layout := BuildContextMenuLayout(sticky, this.scale)
         frame := {layout: this.layout, hoverKey: this.hoverKey, pressKey: this.pressKey, glassOpacity: opacity,
-            edgeFade: fade, backdrop: this.backdrop, surfaceDepth: depth}
+            backdrop: this.backdrop, surfaceDepth: depth}
         this.cache.RenderToSelf(this.fullRect.w, this.fullRect.h, PaintContextMenuGlass.Bind(frame))
         this.cacheBmp := this.cache.image
         this.cacheKey := key
@@ -1861,7 +1851,7 @@ class SettingsWindow {
         return {layout: this.layout, hoverKey: this.hoverKey, status: this.status,
             editKey: this.editKey, editText: this.editText, editSelectAll: this.editSelectAll, caretOn: this.caretOn,
             captureKey: this.captureKey, fx: fx, glassOpacity: this.settings.glassOpacity, glassTint: this.settings.glassTint,
-            edgeFade: this.settings.edgeFade, hintKey: this.hintKey, settings: this.settings,
+            hintKey: this.hintKey, settings: this.settings,
             icons: this.owner.allIcons, badge: this.badge, surfaceDepth: SurfaceDepthMode(this.settings),
             backdrop: this.HasOwnProp("backdrop") ? this.backdrop : 0}
     }

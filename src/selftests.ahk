@@ -570,10 +570,8 @@ TestMemoryGlass(checks, count, wa, process) {
                 pop := snap.fullRect
                 snap.full := snap.rect := pop, snap.glowMs := 800, snap.glowStrength := 1
                 expectedHeight := (MemoryHasDispatch(data) ? 196 : 174) + (data.coach.ok ? 116 : 0)
-                room := GlassContentInset(316 * probe.scale, expectedHeight * probe.scale, probe.scale,
-                    probe.EdgeFadeSetting())
-                Check(checks, pop.w = Round(316 * probe.scale) + 2 * room && pop.h = Round(expectedHeight * probe.scale) + 2 * room
-                    && snap.inset = room && DrawDockDib(pop, PaintQuotaPopover.Bind(snap)),
+                Check(checks, pop.w = 316 && pop.h = expectedHeight
+                    && DrawDockDib(pop, PaintQuotaPopover.Bind(snap)),
                     "Memory popover glow " edge " " data.ok " " CoachStatusState(data.coach).key)
                 frame := {rect: r, memory: data, scale: 1, hover: true, icon: data.ok ? probe.memIcon : 0, surfaceDepth: 0}
                 liquid := sculpted := lit := 0
@@ -643,24 +641,6 @@ TestRoutePanel(checks) {
     Check(checks, IsObject(box) && box.toggleH > 0 && box.h > box.labelH + box.valueH + box.resetH
         && !RouteTrackRect(base, layout) && !RouteButtonRects(base).Length,
         "Codex petal callout leaves room for the route switch")
-    ; The card grows by the room its glass fades out in, so the extracted ring and its callout
-    ; stay on the full frost at every edge fade.
-    for fade in [40, 100, 180] {
-        card := SizePopoverCard(rect.w, rect.h, 1, fade)
-        band := GlassBandPx(Round(card.w), Round(card.h), 1, fade)
-        Check(checks, card.inset >= band && Round(card.w) > rect.w && Round(card.h) > rect.h
-            && card.inset = GlassContentInset(rect.w, rect.h, 1, fade),
-            "The card keeps room for its fade band " fade)
-        roomy := base.Clone(), roomy.full := roomy.rect := {x: 0, y: 0, w: Round(card.w), h: Round(card.h)}
-        roomy.inset := card.inset
-        roomyLayout := ComputeQuotaDeckLayout(roomy), ring := roomyLayout.items[1]
-        roomyBox := QuotaCalloutBox(0, roomy, roomyLayout, ring, 1)
-        Check(checks, ring.cx - ring.r >= band && roomy.full.w - (ring.cx + ring.r) >= band
-            && ring.cy - ring.r >= band && roomy.full.h - (ring.cy + ring.r) >= band
-            && roomyBox.x >= band && Abs(roomyLayout.area.w - layout.area.w) <= 1
-            && Abs(roomyLayout.area.h - layout.area.h) <= 1,
-            "The ring and its callout sit on the full frost " fade)
-    }
     layout.calloutBox := box
     buttons := RouteButtonRects(base, layout)
     track := RouteTrackRect(base, layout)
@@ -1072,15 +1052,12 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         Check(checks, probe.PopoverSnapshotKey(1) = stableSnapshotKey,
             "Quota timestamp changes leave an unchanged content snapshot key identical")
         probe.UpdateQuotaPopover(1, 1300, 0, 0)
-        ; The card the snapshot was sized with: its content sits inside the room kept for the fade.
-        card := {rect: rect, full: rect, scale: 1, deck: snapshot.deck, quota: q, inset: snapshot.inset}
-        layout := ComputeQuotaDeckLayout(card)
         icon := layout.items[1], p := layout.items[2].pill
         probe.UpdateQuotaPopover(1, 1332, rect.x + p.x + 5, rect.y + p.y + 9)
         staticPixel := TestPixelArgb(cache.image, icon.cx, icon.cy)
         probe.UpdateQuotaPopover(1, 1472, rect.x + p.x + 5, rect.y + p.y + 9)
         live := ComputeQuotaDeckLayout({rect: {x: 0, y: 0, w: rect.w, h: rect.h}, full: {x: 0, y: 0, w: rect.w, h: rect.h},
-            scale: 1, deck: snapshot.deck, quota: q, inset: snapshot.inset}).items[1]
+            scale: 1, deck: snapshot.deck, quota: q}).items[1]
         px := Round(live.cx - (live.coreR - 9) * live.xf.m21), py := Round(live.cy - (live.coreR - 9) * live.xf.m22)
         Check(checks, cache.renders = 1 && probe.popCacheKey = key && probe.popDisplay = snapshot
             && probe.deckActive && !surface.lastBmp && TestPixelArgb(cache.image, icon.cx, icon.cy) = staticPixel
@@ -1169,13 +1146,9 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         probe.UpdateQuotaPopover(1, 3400, 0, 0)
         status := probe.popDisplay.fullRect
         ; A quota with lines but no layers is not a deck: it shows the plain status card, not an
-        ; empty shell. Each card grows by the room its own glass fades out in.
-        fade := probe.EdgeFadeSetting()
-        deckSize := SizePopoverCard(440, 300, 1, fade), statusSize := SizePopoverCard(164, 40, 1, fade)
-        Check(checks, rect.w = Round(deckSize.w) && rect.h = Round(deckSize.h)
-            && compact.w = Round(statusSize.w) && compact.h = Round(statusSize.h)
-            && status.w = Round(statusSize.w) && status.h = Round(statusSize.h)
-            && compact.w > 164 && compact.h > 40, "Deck and status snapshots size independently")
+        ; empty shell.
+        Check(checks, rect.w = 440 && rect.h = 300 && compact.w = 164 && compact.h = 40
+            && status.w = 164 && status.h = 40, "Deck and status snapshots size independently")
         ; A card that changes its size while it is shown would capture its own window with the new
         ; sample, so it hides for the capture, drops the sample of the old size and is shown again
         ; by the same paint.
@@ -1190,7 +1163,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         probe.UpdateQuotaPopover(1, 3450, 0, 0)
         probe.UpdateQuotaPopover(1, 5000, 0, 0)
         Check(checks, spyGui.hides = 1 && spyGui.shows = 1 && probe.popVisible && !stale.captured
-            && probe.popDisplay.fullRect.w = Round(deckSize.w) && probe.popDisplay.inset = deckSize.inset,
+            && probe.popDisplay.fullRect.w = 440,
             "A card that resized while shown hides for its new sample and is shown again")
         probe.settingsWin := {visible: true, closing: false, curRect: {x: 100, y: 100, w: 620, h: 476}}
         probe.UpdateQuotaPopover(1, 3500, 200, 200)
@@ -1699,10 +1672,8 @@ TestTelemetryGlow(checks, wa, ctx, q, process) {
         probe.memoryCache.latestJobTitle := "Test", probe.memCacheMtime := "changed"
         probe.UpdateMemoryIsland(1100, 0, 0)
         probe.UpdateQuotaPopover(-3, 1100, 0, 0)
-        room := GlassContentInset(316, 196, probe.scale, probe.EdgeFadeSetting())
-        Check(checks, probe.popDisplay.fullRect.h = Round(196 * probe.scale) + 2 * room
-            && probe.popDisplay.activeStatus = "running" && probe.popCache.h = Round(196 * probe.scale) + 2 * room,
-            "Memory live dispatch resizes preview")
+        Check(checks, probe.popDisplay.fullRect.h = 196 && probe.popDisplay.activeStatus = "running"
+            && probe.popCache.h = 196, "Memory live dispatch resizes preview")
     } finally {
         probe.ReleaseTelemetryCaches()
         probe.ReleasePopCache()
@@ -1927,7 +1898,7 @@ TestContextGlass(checks, appCount, wa, quotas, process) {
                     try {
                         scene.RenderToSelf(canvas.w, canvas.h, (g) => GlassShape(g, 0, 0, canvas.w, canvas.h, 0, 0xFF10141C))
                         BackdropCapture(store, canvas, scene.dc)
-                        pf := pillFrame.Clone(), pf.backdrop := store, pf.edgeFade := 100, pf.surfaceDepth := 0
+                        pf := pillFrame.Clone(), pf.backdrop := store, pf.surfaceDepth := 0
                         trail.pillFrame := pf
                         DrawDockDib(canvas, PaintCollapsedPillTrail.Bind(trail))
                         baseline := GdiCount()
@@ -3195,13 +3166,13 @@ TestSettingsAndUi(checks, apps, wa, process) {
     for page in SettingsPages() {
         layout := BuildSettingsLayout(page, s, data, owner.scale)
         frame := {layout: layout, badge: win.badge, icons: owner.allIcons, hoverKey: "close", status: "Saved",
-            glassTint: s.glassTint, edgeFade: s.edgeFade, settings: s}
+            glassTint: s.glassTint, settings: s}
         if page = "Appearance" {
-            Check(checks, layout.rows.Length = 9 && layout.rowStep = 34 && layout.rows[1].label = "Dock Edge"
-                && layout.rows[4].label = "Glass Frost" && layout.rows[5].label = "Edge Fade"
-                && layout.rows[9].label = "Context Island When Open"
+            Check(checks, layout.rows.Length = 8 && layout.rowStep = 38 && layout.rows[1].label = "Dock Edge"
+                && layout.rows[4].label = "Glass Frost" && layout.rows[5].label = "Surface Depth"
+                && layout.rows[8].label = "Context Island When Open"
                 && !layout.controls.Has("expandMs") && !layout.controls.Has("borderGlow") && !layout.controls.Has("glowNeon"),
-                "Nine appearance rows keep only the settings that change the look")
+                "Eight appearance rows keep only the settings that change the look")
             hints := true
             for row in layout.rows
                 hints := hints && layout.controls.Has("hint." row.key) && SettingsHints().Has(row.key)
@@ -3237,10 +3208,6 @@ TestSettingsAndUi(checks, apps, wa, process) {
         win.surface.PresentPainted(win.rect, PaintSettingsGlass.Bind(frame), win.gui.Hwnd)
     }
     Check(checks, SettingsWrap("one two three four five six", 9).Length = 4, "Hint text wraps to the card width")
-    Check(checks, GlassBandPx(618, 476, 1, 40) < GlassBandPx(618, 476, 1, 100)
-        && GlassBandPx(618, 476, 1, 100) < GlassBandPx(618, 476, 1, 180)
-        && Abs(GlassBandPx(632, 580, 2, 100) - 2 * GlassBandPx(316, 290, 1, 100)) < 0.001
-        && GlassBandPx(60, 60, 1, 100) < GlassBandPx(316, 290, 1, 100), "Glass band follows the edge fade, the scale and the short side")
     paintBase := GdiCount()
     clean := LayeredSurface(), interrupted := LayeredSurface()
     try {
@@ -3265,7 +3232,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
     depthBase := GdiCount()
     sLayout := BuildSettingsLayout("Appearance", s, data, 1)
     sf0 := {layout: sLayout, badge: win.badge, icons: owner.allIcons, hoverKey: "nav.More", status: "Saved", surfaceDepth: 0,
-        glassTint: s.glassTint, edgeFade: s.edgeFade, settings: s}
+        glassTint: s.glassTint, settings: s}
     sf1 := sf0.Clone(), sf1.surfaceDepth := 1
     sb0 := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf0))
     sb1 := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sf1))
@@ -3297,7 +3264,8 @@ TestSettingsAndUi(checks, apps, wa, process) {
             DisposeCachedBitmap(&plain)
         }
     } finally FreeBackdrop(probeStore)
-    ; With a real sample the glass is transparent at the outline and reaches full frost one band in.
+    ; With a real sample the material is the same everywhere inside the outline: only the
+    ; anti-aliased edge is softer, and a hairline of light runs along it.
     scene := LayeredSurface(), glassStore := NewBackdrop()
     try {
         scene.RenderToSelf(620, 476, (g) => (GlassShape(g, 0, 0, 310, 476, 0, 0xFFFF00FF),
@@ -3307,28 +3275,22 @@ TestSettingsAndUi(checks, apps, wa, process) {
         gradient := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(sg))
         try {
             if GlassGradientFunction() {
-                a2 := TestPixelAlpha(gradient, 300, 2), a14 := TestPixelAlpha(gradient, 300, 14)
-                a30 := TestPixelAlpha(gradient, 300, 30), a60 := TestPixelAlpha(gradient, 300, 60)
-                aCore := TestPixelAlpha(gradient, 300, 250)
-                band := GlassBandPx(618, 476, 1, s.edgeFade)
-                Check(checks, a2 <= 2 && a2 < a14 && a14 < a30 && a30 < a60 && aCore = Round(255 * 0.985)
-                    && TestPixelAlpha(gradient, 0, 0) = 0 && TestPixelAlpha(gradient, 310, 474) <= 2,
-                    "Settings glass fades from a clear outline to a frosted core")
-                u := 13.5 / band
-                want14 := Round(255 * 0.985 * u * u * (3 - 2 * u))
-                Check(checks, Abs(a14 - want14) <= 5, "Settings glass follows the smoothstep falloff " a14 " vs " want14)
-                ; The core is blurred: the stripe boundary at x=310 spreads into both sides, while a
-                ; column far from it stays pure.
+                a1 := TestPixelAlpha(gradient, 300, 1), a2 := TestPixelAlpha(gradient, 300, 2)
+                a30 := TestPixelAlpha(gradient, 300, 30), aCore := TestPixelAlpha(gradient, 300, 250)
+                Check(checks, a1 > 0 && a1 < a2 && a2 = Round(255 * 0.94) && a30 = aCore
+                    && aCore = Round(255 * 0.94) && TestPixelAlpha(gradient, 0, 0) = 0,
+                    "Settings glass is one even material inside a crisp outline " a1 " " a2 " " a30 " " aCore)
+                ; The rim is a hairline of light on the outline itself, and nothing outside it.
+                rim := TestPixelArgb(gradient, 300, 1), below := TestPixelArgb(gradient, 300, 3)
+                Check(checks, ((rim >> 16) & 255) > ((below >> 16) & 255) + 12,
+                    "A hairline of light runs along the outline of the glass")
+                ; The material is blurred: the stripe boundary at x=310 spreads into both sides,
+                ; while a column far from it stays pure.
                 redNear := (TestPixelArgb(gradient, 100, 250) >> 16) & 255, redFar := (TestPixelArgb(gradient, 309, 250) >> 16) & 255
-                Check(checks, redNear > redFar + 24, "Settings glass blurs the backdrop in its core " redNear " vs " redFar)
-                fadeOut := sf0.Clone(), fadeOut.backdrop := glassStore, fadeOut.hintKey := "", fadeOut.hoverKey := ""
-                fadeOut.edgeFade := 40
-                narrow := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(fadeOut))
-                try Check(checks, TestPixelAlpha(narrow, 300, 14) > a14, "A smaller edge fade reaches full frost sooner")
-                finally DisposeCachedBitmap(&narrow)
+                Check(checks, redNear > redFar + 24, "Settings glass blurs the backdrop " redNear " vs " redFar)
             } else
                 Check(checks, TestPixelAlpha(gradient, 300, 2) = 255,
-                    "Gradient glass module absent, the panel keeps the flat plate")
+                    "Glass module absent, the panel keeps the flat plate")
         } finally DisposeCachedBitmap(&gradient)
     } finally {
         FreeBackdrop(glassStore)
@@ -3366,18 +3328,20 @@ TestSettingsAndUi(checks, apps, wa, process) {
             FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map(), knob: Map(), thumb: Map(), pressKey: "magEnabled", press: 1.0})))
         fxMorph := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(
             FxSampleFrame(sLayout, win.badge, owner.allIcons, {seg: Map("edge", 1.0), knob: Map(), thumb: Map(), morph: Map("edge", 1.0), pressKey: "", press: 0.0})))
+        ; Sample points inside the magnification toggle, read from the layout.
+        tg := sLayout.controls["magEnabled"], tgY := tg.y + tg.h / 2
         Check(checks, TestPixelArgb(fxBmp, 340, 121) = TestPixelArgb(fxBase, 340, 121)
-            && TestPixelArgb(fxBmp, 544, 155) = TestPixelArgb(fxBase, 544, 155)
+            && TestPixelArgb(fxBmp, tg.x + 20, tgY) = TestPixelArgb(fxBase, tg.x + 20, tgY)
             && TestPixelArgb(fxCalm, 340, 121) = TestPixelArgb(fxBase, 340, 121)
             && TestPixelArgb(fxCalm, 450, 121) = TestPixelArgb(fxBase, 450, 121),
             "Idle settings render matches settled fx")
         Check(checks, TestPixelArgb(fxSlide, 450, 121) != TestPixelArgb(fxBase, 450, 121)
             && TestPixelArgb(fxSlide, 340, 121) = TestPixelArgb(fxBase, 340, 121),
             "Segment thumb slides off its settled cell")
-        Check(checks, TestPixelArgb(fxKnob, 532, 155) != TestPixelArgb(fxBase, 532, 155)
-            && TestPixelArgb(fxKnob, 556, 155) != TestPixelArgb(fxBase, 556, 155),
+        Check(checks, TestPixelArgb(fxKnob, tg.x + 8, tgY) != TestPixelArgb(fxBase, tg.x + 8, tgY)
+            && TestPixelArgb(fxKnob, tg.x + 32, tgY) != TestPixelArgb(fxBase, tg.x + 32, tgY),
             "Toggle knob animates independently of the stored value")
-        Check(checks, TestPixelArgb(fxSquash, 544, 144) != TestPixelArgb(fxBase, 544, 144),
+        Check(checks, TestPixelArgb(fxSquash, tg.x + 20, tg.y) != TestPixelArgb(fxBase, tg.x + 20, tg.y),
             "Press feedback compresses the toggle")
         morphDiff := false
         for px in [400, 409, 430]
@@ -3745,11 +3709,11 @@ TestSettingsAndUi(checks, apps, wa, process) {
         ; A live slider preview prefers the owner's light path when it offers one.
         lightCalls := 0
         owner.DefineProp("ApplySettingsLive", {Call: (self, copy) => (self.settings := copy, lightCalls += 1, 0)})
-        win.captureKey := "edgeFade"
+        win.captureKey := "magMaxScale"
         win.Slide(310 * win.scale)
         owner.DeleteProp("ApplySettingsLive")
         win.Flush()
-        Check(checks, lightCalls = 1 && owner.settings.edgeFade = 40 && win.settings.edgeFade = 40,
+        Check(checks, lightCalls = 1 && owner.settings.magMaxScale = 1.15 && win.settings.magMaxScale = 1.15,
             "Live slider uses the owner light path")
         ; A wheel notch or a click on the rail never produces a drag release, so it has to reach the
         ; full apply on its own or the tint global stays behind the preview.
@@ -3859,7 +3823,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
         Check(checks, win.fxShape["glassTint"] > 1.5, "Slider velocity strengthens morph")
         ; The value mapping has to agree with the knob the panel actually draws.
         knobOk := true
-        for key in ["magMaxScale", "glassTint", "edgeFade"] {
+        for key in ["magMaxScale", "glassTint"] {
             c := win.layout.controls[key]
             for pos in [0, 0.25, 0.5, 0.75, 1] {
                 knobX := (c.x + 10 + pos * (c.w - 20)) * win.scale

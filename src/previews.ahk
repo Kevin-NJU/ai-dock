@@ -208,7 +208,7 @@ RenderSettingsPreviews(outDir) {
         BackdropCapture(store, {x: 0, y: 0, w: Round(620 * scale), h: Round(476 * scale)}, scene.dc)
         MakeFrame(page, settings, appData, hintKey := "") => {layout: BuildSettingsLayout(page, settings, appData, scale),
             badge: badgeIcons[1], icons: iconMap, hoverKey: "", status: "Saved", surfaceDepth: settings.surfaceDepth,
-            glassOpacity: settings.glassOpacity, glassTint: settings.glassTint, edgeFade: settings.edgeFade,
+            glassOpacity: settings.glassOpacity, glassTint: settings.glassTint,
             settings: settings, hintKey: hintKey, backdrop: store, fx: EmptyFx()}
         liquid := DefaultSettings()
         SavePreview("01-appearance-rest", MakeFrame("Appearance", liquid, ResolveEffectiveApps(apps, liquid)))
@@ -220,10 +220,6 @@ RenderSettingsPreviews(outDir) {
         frostHint := MakeFrame("Appearance", frost, ResolveEffectiveApps(apps, frost), "glassTint")
         frostHint.hoverKey := "glassTint"
         SavePreview("03-appearance-hint-glass-frost", frostHint)
-
-        fade := CloneSettings(liquid), fade.edgeFade := 180, fade.surfaceDepth := 1
-        fadeHint := MakeFrame("Appearance", fade, ResolveEffectiveApps(apps, fade), "edgeFade")
-        SavePreview("04-appearance-hint-edge-fade", fadeHint)
 
         breath := CloneSettings(liquid)
         breathHint := MakeFrame("Appearance", breath, ResolveEffectiveApps(apps, breath), "breathLevel")
@@ -239,7 +235,7 @@ RenderSettingsPreviews(outDir) {
         try {
             menuScene.RenderToSelf(menuLayout.w, menuLayout.h, (g) => GlassShape(g, 0, 0, menuLayout.w, menuLayout.h, 0, 0xFF10141C))
             BackdropCapture(menuStore, {x: 0, y: 0, w: menuLayout.w, h: menuLayout.h}, menuScene.dc)
-            menuFrame := {layout: menuLayout, hoverKey: "refresh", surfaceDepth: 1, glassOpacity: 88, edgeFade: 100, backdrop: menuStore}
+            menuFrame := {layout: menuLayout, hoverKey: "refresh", surfaceDepth: 1, glassOpacity: 88, backdrop: menuStore}
             menuBmp := RenderToCachedBitmap(menuLayout.w, menuLayout.h, PaintContextMenuGlass.Bind(menuFrame))
             try Gp("SaveImageToFile", "Ptr", menuBmp, "WStr", outDir "\09-context-menu.png", "Ptr", png, "Ptr", 0)
             finally DisposeCachedBitmap(&menuBmp)
@@ -322,11 +318,10 @@ RenderDeckPreviews(outDir) {
             q := {ok: true, stale: false, header: header, updatedAt: "10:30", lines: app.lines}
             layers := OrderQuotaLayers(app.name, QuotaLayerDefinitions(app.name, q), {orders: Map(), maxSeq: 0}, A_Now)
             routeUi := app.name = "Codex"
-            deckW := QuotaDeckWidth(layers.Length, routeUi), deckH := QuotaDeckHeight(layers.Length)
-            sized := SizePopoverCard(deckW, deckH + 2 * QuotaDeckPadPx(), 1, 100)
-            rect := {x: 0, y: 0, w: Round(sized.w), h: Round(sized.h)}
+            rect := {x: 0, y: 0, w: QuotaDeckWidth(layers.Length, routeUi), h: QuotaDeckHeight(layers.Length)
+                + 2 * QuotaDeckPadPx()}
             frame := {rect: rect, full: rect, scale: 1, quota: q, icon: icons[i], badge: app.badge, name: app.name,
-                activeStatus: "active", surfaceDepth: 1, route: "openai", routeUi: routeUi, inset: sized.inset,
+                activeStatus: "active", surfaceDepth: 1, route: "openai", routeUi: routeUi,
                 nowMs: 1800, routeMix: 0.0,
                 tangmao: routeUi ? {ok: true, stale: false, balance: 281.99982021, unit: "USD", updatedAt: "10:30"} : 0,
                 routeBtn: {sel: [1.0, 0.0], press: [0.0, 0.0], hot: [0.0, 0.0]}}
@@ -359,10 +354,7 @@ RenderDeckPreviews(outDir) {
                 hd := frame.Clone()
                 hd.scale := 2
                 hd.deck := frame.deck.Clone()
-                ; The card at 200% keeps the room its own glass needs at that scale.
-                hdSize := SizePopoverCard(deckW, deckH + 2 * QuotaDeckPadPx(), 2, 100)
-                hd.inset := hdSize.inset
-                hd.rect := hd.full := {x: 0, y: 0, w: Round(hdSize.w * 2), h: Round(hdSize.h * 2)}
+                hd.rect := hd.full := {x: 0, y: 0, w: rect.w*2, h: rect.h*2}
                 bmp := RenderToCachedBitmap(hd.rect.w, hd.rect.h, PaintQuotaPopover.Bind(hd))
                 try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\codex-rest-200.png", "Ptr", png, "Ptr", 0)
                 finally DisposeCachedBitmap(&bmp)
