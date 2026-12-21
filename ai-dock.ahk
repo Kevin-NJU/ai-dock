@@ -5159,65 +5159,6 @@ GlassDisc(g, cx, cy, radius, color) {
 }
 
 
-; GdipSetPathGradientPresetBlend takes ARGB colours, not weights; the weights go to
-; GdipSetPathGradientBlend.
-GlassSoftDiscRaw(g, cx, cy, rx, ry, color, shape := "falloff") {
-    a := (color >> 24) & 255, rgb := color & 0xFFFFFF
-    if a <= 0 || rx <= 0 || ry <= 0
-        return
-    ; Blend weights run from the centre colour to the surround colour, so the rim swaps them.
-    curve := shape = "rim" ? [[0.0, 0.0], [0.26, 0.0], [0.56, 0.11], [0.82, 0.46], [1.0, 1.0]]
-        : [[0.0, 0.0], [0.34, 0.38], [0.68, 0.78], [1.0, 1.0]]
-    centre := shape = "rim" ? rgb : color, edge := shape = "rim" ? color : rgb
-    path := brush := 0
-    try {
-        Gp("CreatePath", "Int", 0, "Ptr*", &path)
-        Gp("AddPathEllipse", "Ptr", path, "Float", cx - rx, "Float", cy - ry, "Float", 2 * rx, "Float", 2 * ry)
-        Gp("CreatePathGradientFromPath", "Ptr", path, "Ptr*", &brush)
-        Gp("SetPathGradientCenterColor", "Ptr", brush, "UInt", centre)
-        surround := Buffer(4)
-        NumPut("UInt", edge, surround)
-        cnt := 1
-        Gp("SetPathGradientSurroundColorsWithCount", "Ptr", brush, "Ptr", surround, "Int*", &cnt)
-        blend := Buffer(curve.Length * 4), offsets := Buffer(curve.Length * 4)
-        for i, stop in curve {
-            NumPut("Float", stop[2], blend, (i - 1) * 4)
-            NumPut("Float", stop[1], offsets, (i - 1) * 4)
-        }
-        Gp("SetPathGradientBlend", "Ptr", brush, "Ptr", blend, "Ptr", offsets, "Int", curve.Length)
-        Gp("FillPath", "Ptr", g, "Ptr", brush, "Ptr", path)
-    } finally {
-        status := 0
-        if brush
-            status |= DllCall("gdiplus\GdipDeleteBrush", "Ptr", brush)
-        if path
-            status |= DllCall("gdiplus\GdipDeletePath", "Ptr", path)
-        if status
-            throw Error("GDI+ soft disc cleanup failed",, status)
-    }
-}
-
-; A tinted sprite would need a per-pixel colour matrix, which costs more than the gradient it
-; replaces, so the falloff is drawn directly.
-GlassSoftDisc(g, cx, cy, rx, ry, color, shape := "falloff") {
-    GlassSoftDiscRaw(g, cx, cy, rx, ry, color, shape)
-}
-
-GlassRimRing(g, cx, cy, radius, strokeW, colors, positions) {
-    path := 0
-    try {
-        Gp("CreatePath", "Int", 0, "Ptr*", &path)
-        Gp("AddPathEllipse", "Ptr", path, "Float", cx - radius, "Float", cy - radius,
-            "Float", 2 * radius, "Float", 2 * radius)
-        PaintPresetGradientStroke(g, path, {x: cx - radius, y: cy - radius, w: 2 * radius, h: 2 * radius},
-            strokeW, colors, positions)
-    } finally {
-        if path
-            Gp("DeletePath", "Ptr", path)
-    }
-}
-
-
 SurfaceDepthMode(frameOrDepth) => IsObject(frameOrDepth)
     ? (frameOrDepth.HasOwnProp("surfaceDepth") && frameOrDepth.surfaceDepth ? 1 : 0)
     : (frameOrDepth ? 1 : 0)

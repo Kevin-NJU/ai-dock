@@ -145,8 +145,6 @@ BenchUnfoldShots(outDir) {
             h: Round((QuotaDeckHeight(layers.Length) + 2 * QuotaDeckPadPx()) * scale)}
         backdrop := NewBackdrop(), scene := LayeredSurface(), cache := LayeredSurface(), surface := LayeredSurface()
         hidden := Gui("-Caption +ToolWindow +E0x80000 +E0x08000000")
-        ; The frame starts above the card, towards the dock, so the shot keeps room for it.
-        top := Round(14 * scale) + 8
         try {
             scene.RenderToSelf(rect.w, rect.h, GlassTextFixture.Bind(false, rect.w, rect.h))
             if !BackdropCapture(backdrop, rect, scene.dc)
@@ -187,11 +185,6 @@ PaintUnfoldCanvasShot(scene, surface, rect, canvas, g) {
     Gp("DrawImageRectI", "Ptr", g, "Ptr", scene.image, "Int", rect.x - canvas.x, "Int", rect.y - canvas.y,
         "Int", rect.w, "Int", rect.h)
     Gp("DrawImageRectI", "Ptr", g, "Ptr", surface.image, "Int", 0, "Int", 0, "Int", canvas.w, "Int", canvas.h)
-}
-
-PaintUnfoldShot(scene, surface, cur, rect, top, g) {
-    Gp("DrawImageRectI", "Ptr", g, "Ptr", scene.image, "Int", 0, "Int", top, "Int", rect.w, "Int", rect.h)
-    Gp("DrawImageRectI", "Ptr", g, "Ptr", surface.image, "Int", cur.x, "Int", cur.y + top, "Int", cur.w, "Int", cur.h)
 }
 
 BenchTemp() {
