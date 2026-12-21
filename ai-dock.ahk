@@ -4798,14 +4798,18 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     tint := Min(0.85, tint + Max(0, luma - 0.4) * 0.4)
     t0 := FrameLogOn() ? QpcMs() : 0
     ; A one pixel band softens only the anti-aliased edge; the material is the same everywhere
-    ; else inside the outline.
+    ; else inside the outline. The rim is laid on by the compositor, one device pixel wide along
+    ; the inside of the outline whatever the scale, so it always stays within the fill. A cropped
+    ; sample has no glass along its cropped edge, so it gets no rim either.
+    rim := (clipL || clipT || clipR || clipB) ? 0
+        : (opts.HasOwnProp("rim") ? opts.rim : (frame.HasOwnProp("rim") ? frame.rim : 0x30))
     ok := DllCall(fn, "Ptr", store.sharp.bits + sy * store.sharp.stride + sx * 3, "Int", store.sharp.stride,
         "Ptr", store.big.bits + sy * store.big.stride + sx * 3, "Int", store.big.stride,
         "Ptr", mask.bits + (sy * store.w + sx) * 4, "Int", store.w,
         "Ptr", store.grad.bits + (sy * store.w + sx) * 4, "Int", store.w,
         "Int", sw, "Int", sh, "Float", 1.0, "Float", 1.0, "Float", core, "Float", tint,
         "UInt", opts.HasOwnProp("top") ? opts.top : 0x1A1E27, "UInt", opts.HasOwnProp("bot") ? opts.bot : 0x0C1018,
-        "Int")
+        "Float", Min(1.0, Max(0.0, rim / 255.0)), "Int")
     ProfEnd("gradientGlass", t0)
     if !ok
         return false
@@ -4819,22 +4823,6 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
             "Float", ox + sx, "Float", oy + sy, "Float", sw, "Float", sh,
             "Float", sx, "Float", sy, "Float", sw, "Float", sh, "Int", 2, "Ptr", 0, "Ptr", 0, "Ptr", 0)
     } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
-    ; A hairline of light runs just inside the outline, one device pixel wide whatever the scale,
-    ; and fades with the material. A cropped sample has no glass along its cropped edge, so it
-    ; gets no rim either.
-    rim := opts.HasOwnProp("rim") ? opts.rim : 0x30
-    if rim > 0 && !(clipL || clipT || clipR || clipB) {
-        pen := 0
-        try {
-            scale := Max(0.01, Sqrt(Abs(m11 * m22 - m12 * m21)))
-            Gp("CreatePen1", "UInt", (Round(rim * fill) << 24) | 0xFFFFFF, "Float", 1 / scale, "Int", 2, "Ptr*", &pen)
-            Gp("SetPenMode", "Ptr", pen, "Int", 1)
-            Gp("DrawPath", "Ptr", g, "Ptr", pen, "Ptr", path)
-        } finally {
-            if pen
-                Gp("DeletePen", "Ptr", pen)
-        }
-    }
     return true
 }
 

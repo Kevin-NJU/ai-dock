@@ -363,6 +363,7 @@ struct GlassFalloff {
     float blurBand;
     float coreAlpha;
     float tintAlpha;
+    float rim;
     int coreSquared;
 };
 
@@ -402,6 +403,21 @@ void glassCompositeScalar(const uint8_t* sharp, const uint8_t* blur, const uint3
             float color = sharp[offset] + (blur[offset] - sharp[offset]) * mb;
             color += (tint[channel] - color) * (falloff.tintAlpha * m);
             pixel |= glassRound(color * opacity) << (8 * channel);
+        }
+        if (falloff.rim > 0.f) {
+            // One device pixel of light along the inside of the outline, full at the outline
+            // and gone one pixel in. It follows the fill, so it fades with the material.
+            const float edge = 1.f - std::clamp(distance, 0.f, 1.f);
+            const float rim = falloff.rim * falloff.coreAlpha * edge * (float(coverage) / 255.f);
+            if (rim > 0.f) {
+                const float underAlpha = float(pixel >> 24);
+                uint32_t lit = glassRound(255.f * rim + underAlpha * (1.f - rim)) << 24;
+                for (int channel = 0; channel < 3; ++channel) {
+                    const float under = float((pixel >> (8 * channel)) & 255);
+                    lit |= glassRound(255.f * rim + under * (1.f - rim)) << (8 * channel);
+                }
+                pixel = lit;
+            }
         }
         dst[x] = pixel;
     }
@@ -443,6 +459,7 @@ void glassComposite4(const uint8_t* sharp, const uint8_t* blur, const uint32_t* 
     const auto tintB = _mm_set1_ps(tint[0]);
     const auto tintG = _mm_set1_ps(tint[1]);
     const auto tintR = _mm_set1_ps(tint[2]);
+    const auto rimAlpha = _mm_set1_ps(falloff.rim * falloff.coreAlpha);
     // Rounded panels often share one distance across much of a scanline. Reuse the centre's
     // weights for fully covered blocks at that distance or deeper in the core.
     const int centreSquared = squared[width / 2];
@@ -456,6 +473,10 @@ void glassComposite4(const uint8_t* sharp, const uint8_t* blur, const uint32_t* 
     const auto uniformTint = _mm_set1_ps(falloff.tintAlpha * centreOpacityWeight);
     const auto uniformBlur = _mm_set1_ps(centreBlurWeight);
     const auto columnAlpha = _mm_set1_epi32(glassRound(255.f * centreOpacity) << 24);
+    // The rim of a uniform block is uniform too: it is lit where the block sits on the outline.
+    const float centreRim = falloff.rim * falloff.coreAlpha * (1.f - std::clamp(centreDistance, 0.f, 1.f));
+    const auto uniformRim = _mm_set1_ps(centreRim);
+    const auto columnAlphaLit = _mm_set1_epi32(glassRound(255.f * (centreOpacity + (1.f - centreOpacity) * centreRim)) << 24);
     const auto full = _mm_set1_epi32(255);
     int x = 0;
     for (; x + 4 <= width; x += 4) {
@@ -490,7 +511,21 @@ void glassComposite4(const uint8_t* sharp, const uint8_t* blur, const uint32_t* 
                 const auto r2 = glassChannel4(originalR, blurredR, uniformBlur, tintR, uniformTint, uniformOpacity);
                 pixel = _mm_or_si128(_mm_or_si128(b2, _mm_slli_epi32(g2, 8)), _mm_slli_epi32(r2, 16));
             }
-            _mm_storeu_si128(output, _mm_or_si128(columnAlpha, pixel));
+            if (centreRim > 0.f) {
+                const auto under = _mm_sub_ps(one, uniformRim);
+                auto lit = [&](const __m128i& channel) {
+                    return glassRound4(_mm_add_ps(_mm_mul_ps(uniformRim, maxByte),
+                        _mm_mul_ps(_mm_cvtepi32_ps(channel), under)));
+                };
+                const auto byteMask = _mm_set1_epi32(0xFF);
+                pixel = _mm_or_si128(columnAlphaLit,
+                    _mm_or_si128(_mm_or_si128(lit(_mm_and_si128(pixel, byteMask)),
+                        _mm_slli_epi32(lit(_mm_and_si128(_mm_srli_epi32(pixel, 8), byteMask)), 8)),
+                        _mm_slli_epi32(lit(_mm_and_si128(_mm_srli_epi32(pixel, 16), byteMask)), 16)));
+            } else {
+                pixel = _mm_or_si128(columnAlpha, pixel);
+            }
+            _mm_storeu_si128(output, pixel);
             continue;
         }
         const auto covOffset = _mm_mul_ps(_mm_cvtepi32_ps(_mm_sub_epi32(cov, _mm_set1_epi32(128))),
@@ -511,8 +546,22 @@ void glassComposite4(const uint8_t* sharp, const uint8_t* blur, const uint32_t* 
         const auto green = glassChannel4(originalG, blurredG, mb, tintG, tintAmount, opacity);
         const auto red = glassChannel4(originalR, blurredR, mb, tintR, tintAmount, opacity);
         const auto pixelAlpha = _mm_slli_epi32(glassRound4(_mm_mul_ps(maxByte, opacity)), 24);
-        const auto pixel = _mm_or_si128(pixelAlpha,
+        auto pixel = _mm_or_si128(pixelAlpha,
             _mm_or_si128(_mm_or_si128(blue, _mm_slli_epi32(green, 8)), _mm_slli_epi32(red, 16)));
+        if (falloff.rim > 0.f) {
+            // One device pixel of light along the inside of the outline, laid over the glass.
+            const auto edge = _mm_sub_ps(one, _mm_min_ps(one, distance));
+            const auto rim = _mm_mul_ps(_mm_mul_ps(rimAlpha, edge), _mm_div_ps(_mm_cvtepi32_ps(cov), maxByte));
+            const auto under = _mm_sub_ps(one, rim);
+            const auto underAlpha = glassRound4(_mm_mul_ps(maxByte, opacity));
+            auto lit = [&](const __m128i& channel) {
+                return glassRound4(_mm_add_ps(_mm_mul_ps(rim, maxByte),
+                    _mm_mul_ps(_mm_cvtepi32_ps(channel), under)));
+            };
+            pixel = _mm_or_si128(_mm_slli_epi32(glassRound4(_mm_add_ps(_mm_mul_ps(rim, maxByte),
+                _mm_mul_ps(_mm_cvtepi32_ps(underAlpha), under))), 24),
+                _mm_or_si128(_mm_or_si128(lit(blue), _mm_slli_epi32(lit(green), 8)), _mm_slli_epi32(lit(red), 16)));
+        }
         const auto inside = _mm_srai_epi32(maskPixels, 31);
         _mm_storeu_si128(output, _mm_and_si128(pixel, inside));
     }
@@ -524,7 +573,7 @@ extern "C" __declspec(dllexport) int GradientGlass(
     const uint8_t* sharp, int sharpStride, const uint8_t* blur, int blurStride,
     const uint32_t* mask, int maskStride, uint32_t* dst, int dstStride,
     int w, int h, float band, float blurBias, float coreAlpha, float tintAlpha,
-    unsigned tintTop, unsigned tintBot) noexcept {
+    unsigned tintTop, unsigned tintBot, float rimAlpha) noexcept {
     if (!sharp || !blur || !mask || !dst || w < 1 || h < 1 || w > 16384 || h > 16384 ||
         w * h > 16000000 || sharpStride < 3 * w || blurStride < 3 * w ||
         maskStride < w || dstStride < w) return 0;
@@ -534,10 +583,11 @@ extern "C" __declspec(dllexport) int GradientGlass(
     blurBias = std::min(std::max(0.05f, blurBias), 4.f);
     coreAlpha = std::min(std::max(0.f, coreAlpha), 1.f);
     tintAlpha = std::min(std::max(0.f, tintAlpha), 1.f);
+    rimAlpha = std::min(std::max(0.f, rimAlpha), 1.f);
     // The frost can rise later than the opacity (blurBias above one), so the distances that
     // saturate both smoothsteps reach one frost band in, and cap has to cover that too.
     const double frostRadius = double(band) * std::max(1.f, blurBias) + 0.5;
-    const GlassFalloff falloff{band, band * blurBias, coreAlpha, tintAlpha,
+    const GlassFalloff falloff{band, band * blurBias, coreAlpha, tintAlpha, rimAlpha,
                                int(std::ceil(frostRadius * frostRadius))};
     const int cap = int(std::ceil(frostRadius + 0.5));
     int transparentReach = 0;

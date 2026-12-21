@@ -1237,6 +1237,34 @@ TestPixelArgb(bmp, x, y) {
     return pixel
 }
 
+; The top edge pixel at x = 280 of a rimmed card `w` pixels wide: with a width one past a block
+; of four it is the last pixel of the row, otherwise it is a lane of a block of four.
+GlassRimPathPixel(w, rim := 0x30) {
+    h := 60
+    sharp := NewBackdropDib(w, h, 24), mask := NewBackdropDib(w, h, 32), grad := NewBackdropDib(w, h, 32)
+    result := 0
+    try {
+        Loop h * w {
+            index := A_Index - 1, x := Mod(index, w), y := index // w
+            NumPut("UChar", 200, "UChar", 200, "UChar", 200, sharp.bits, index * 3)
+            NumPut("UInt", (x >= 1 && x <= 290 && y >= 1 && y <= h - 2) ? 0xFFFFFFFF : 0, mask.bits, index * 4)
+            NumPut("UInt", 0, grad.bits, index * 4)
+        }
+        fn := GlassGradientFunction()
+        if !fn || !DllCall(fn, "Ptr", sharp.bits, "Int", sharp.stride, "Ptr", sharp.bits, "Int", sharp.stride,
+            "Ptr", mask.bits, "Int", w, "Ptr", grad.bits, "Int", w, "Int", w, "Int", h,
+            "Float", 1.0, "Float", 1.0, "Float", 0.94, "Float", 0.62, "UInt", 0x1B202B, "UInt", 0x111520,
+            "Float", Min(1.0, Max(0.0, rim / 255.0)), "Int")
+            return 0
+        result := NumGet(grad.bits, (w + 280) * 4, "UInt")
+    } finally {
+        FreeBackdropDib(sharp)
+        FreeBackdropDib(mask)
+        FreeBackdropDib(grad)
+    }
+    return result
+}
+
 TestUnfoldingGlass(checks, process) {
     GdiCount() => DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     before := GdiCount()
@@ -3280,10 +3308,24 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 Check(checks, a1 > 0 && a1 < a2 && a2 = Round(255 * 0.94) && a30 = aCore
                     && aCore = Round(255 * 0.94) && TestPixelAlpha(gradient, 0, 0) = 0,
                     "Settings glass is one even material inside a crisp outline " a1 " " a2 " " a30 " " aCore)
-                ; The rim is a hairline of light on the outline itself, and nothing outside it.
-                rim := TestPixelArgb(gradient, 300, 1), below := TestPixelArgb(gradient, 300, 3)
-                Check(checks, ((rim >> 16) & 255) > ((below >> 16) & 255) + 12,
-                    "A hairline of light runs along the outline of the glass")
+                ; The rim is one pixel of light along the inside of the outline: the edge is
+                ; brighter with it than without it, the material further in is untouched, and
+                ; nothing appears outside the outline.
+                plain := sf0.Clone(), plain.backdrop := glassStore, plain.hintKey := "", plain.hoverKey := ""
+                plain.rim := 0
+                unrimmed := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(plain))
+                try {
+                    edgeWith := (TestPixelArgb(gradient, 300, 1) >> 16) & 255
+                    edgeWithout := (TestPixelArgb(unrimmed, 300, 1) >> 16) & 255
+                    Check(checks, edgeWith > edgeWithout + 6 && TestPixelArgb(gradient, 300, 30) = TestPixelArgb(unrimmed, 300, 30)
+                        && TestPixelAlpha(gradient, 300, 0) = 0 && TestPixelAlpha(gradient, 0, 0) = 0,
+                        "A one pixel line of light runs along the inside of the outline " edgeWith " vs " edgeWithout)
+                } finally DisposeCachedBitmap(&unrimmed)
+                ; The compositor fills four pixels at a time and finishes a row one pixel at a
+                ; time; both must draw the same rim on the same pixel.
+                Check(checks, GlassRimPathPixel(281) = GlassRimPathPixel(284)
+                    && ((GlassRimPathPixel(281) >> 24) & 255) > ((GlassRimPathPixel(281, 0) >> 24) & 255),
+                    "The compositor draws the same rim on its fast path and its pixel tail")
                 ; The material is blurred: the stripe boundary at x=310 spreads into both sides,
                 ; while a column far from it stays pure.
                 redNear := (TestPixelArgb(gradient, 100, 250) >> 16) & 255, redFar := (TestPixelArgb(gradient, 309, 250) >> 16) & 255
