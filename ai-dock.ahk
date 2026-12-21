@@ -7311,7 +7311,9 @@ class AIDock {
             resized := true
         }
         try {
-            if BackdropRefresh(popBackdrop, disp.fullRect, now) {
+            ; A sample is only taken while the card is hidden or while the store is still valid: a
+            ; capture with the card visible would see the card itself and crop or reject it.
+            if (!this.popVisible || popBackdrop.captured) && BackdropRefresh(popBackdrop, disp.fullRect, now) {
                 this.popCacheKey := ""
                 ; Only the first sample of a card starts its unfold; one taken for a new size
                 ; leaves the motion where it is.

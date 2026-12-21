@@ -1188,7 +1188,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         probe.DefineProp("EnsureTopmost", {Call: (self, p*) => 0})
         probe.quotas["Antigravity"] := q, probe.quotaMtime := "back-to-deck"
         probe.UpdateQuotaPopover(1, 3450, 0, 0)
-        probe.UpdateQuotaPopover(1, 3466, 0, 0)
+        probe.UpdateQuotaPopover(1, 5000, 0, 0)
         Check(checks, spyGui.hides = 1 && spyGui.shows = 1 && probe.popVisible && !stale.captured
             && probe.popDisplay.fullRect.w = Round(deckSize.w) && probe.popDisplay.inset = deckSize.inset,
             "A card that resized while shown hides for its new sample and is shown again")
