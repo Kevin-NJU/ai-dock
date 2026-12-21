@@ -2380,18 +2380,20 @@ HighlightDockIcon(bitmap, pad, size) {
     } finally Gp("BitmapUnlockBits", "Ptr", bitmap, "Ptr", data)
 }
 
-PaintIconShadow(mask, side, pad, g) {
-    ; Eight black samples on two concentric crosses. Combined opaque alpha is ~96/255.
+PaintIconSilhouette(mask, side, pad, ambient, g) {
+    ; Soften the icon silhouette at bake time for both the shadow and the cool reflected light.
     attr := 0, matrix := Buffer(100, 0)
     NumPut("Float", 1, matrix, 96)
+    if ambient
+        NumPut("Float", 0.57, "Float", 0.67, "Float", 0.82, matrix, 80)
     Gp("CreateImageAttributes", "Ptr*", &attr)
     try {
         Gp("SetInterpolationMode", "Ptr", g, "Int", 3)
         Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
-        for weight in [0.075, 0.039] {
+        for weight in (ambient ? [0.062, 0.04] : [0.075, 0.039]) {
             NumPut("Float", weight, matrix, 72)
             Gp("SetImageAttributesColorMatrix", "Ptr", attr, "Int", 0, "Int", 1, "Ptr", matrix, "Ptr", 0, "Int", 0)
-            d := pad * (A_Index = 1 ? 0.24 : 0.48)
+            d := pad * (ambient ? 1.35 : 1.0) * (A_Index = 1 ? 0.24 : 0.48)
             offsets := A_Index = 1 ? [[d,0],[-d,0],[0,d],[0,-d]] : [[d,d],[d,-d],[-d,d],[-d,-d]]
             for delta in offsets
                 Gp("DrawImageRectRect", "Ptr", g, "Ptr", mask, "Float", delta[1], "Float", delta[2],
@@ -2404,16 +2406,19 @@ PaintIconShadow(mask, side, pad, g) {
 BakeDockIcon(src, side) {
     ; Keep the requested outer dimensions and expose Ptr for legacy GDI+ consumers.
     pad := Round(side / 11), size := side - 2 * pad
-    icon := shadow := iconDib := shadowDib := 0
+    icon := shadow := ambient := iconDib := shadowDib := ambientDib := 0
     try {
         icon := RenderToCachedBitmap(side, side, PaintIconSource.Bind(src, pad, size))
         HighlightDockIcon(icon, pad, size)
-        shadow := RenderToCachedBitmap(side, side, PaintIconShadow.Bind(icon, side, pad))
+        shadow := RenderToCachedBitmap(side, side, PaintIconSilhouette.Bind(icon, side, pad, false))
+        ambient := RenderToCachedBitmap(side, side, PaintIconSilhouette.Bind(icon, side, pad, true))
         iconDib := BitmapToDeviceBitmap(icon), shadowDib := BitmapToDeviceBitmap(shadow)
-        return {icon: icon, shadow: shadow, iconDib: iconDib, shadowDib: shadowDib,
+        ambientDib := BitmapToDeviceBitmap(ambient)
+        return {icon: icon, shadow: shadow, ambient: ambient, iconDib: iconDib, shadowDib: shadowDib, ambientDib: ambientDib,
             pad: pad, size: size, Ptr: icon}
     } catch as err {
-        DisposeDeviceBitmap(shadowDib), DisposeDeviceBitmap(iconDib)
+        DisposeDeviceBitmap(ambientDib), DisposeDeviceBitmap(shadowDib), DisposeDeviceBitmap(iconDib)
+        DisposeCachedBitmap(&ambient)
         DisposeCachedBitmap(&shadow)
         DisposeCachedBitmap(&icon)
         throw err
@@ -2512,10 +2517,11 @@ DisposeDockIcons(icons, *) {
         if img {
             try {
                 if IsObject(img) {
+                    try Gp("DisposeImage", "Ptr", img.ambient)
                     try Gp("DisposeImage", "Ptr", img.shadow)
                     Gp("DisposeImage", "Ptr", img.icon)
-                    try DisposeDeviceBitmap(img.iconDib), DisposeDeviceBitmap(img.shadowDib)
-                    img.shadow := img.icon := img.Ptr := 0
+                    try DisposeDeviceBitmap(img.iconDib), DisposeDeviceBitmap(img.shadowDib), DisposeDeviceBitmap(img.ambientDib)
+                    img.ambient := img.shadow := img.icon := img.Ptr := 0
                 } else
                     Gp("DisposeImage", "Ptr", img)
                 icons[idx] := 0
@@ -2780,7 +2786,8 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
     anchorY := item.restCy
     labelText := QuotaRowTag(row), valueText := TelemetryUiText(row.value)
     resetText := TelemetryUiText(row.reset)
-    routeUi := frame.HasOwnProp("routeUi") && frame.routeUi
+    routeColumn := layout.HasOwnProp("routeColumn") ? layout.routeColumn : 0
+    routeUi := IsObject(routeColumn)
     labelH := S(16), valueH := S(20), resetH := S(16)
     toggleH := routeUi ? S(8) + S(24) : 0
     updatedH := routeUi ? S(16) : 0
@@ -2788,7 +2795,7 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
     gap := S(8)
     labelSize := S(11), valueSize := S(15), resetSize := S(10)
     pad := S(4)
-    minW := S(routeUi ? 120 : 48)
+    minW := routeUi ? routeColumn.w : S(48)
     boxW := minW
     boxW := Max(boxW, Ceil(GlassTextWidth(g, labelText, labelSize, 1)) + pad)
     boxW := Max(boxW, Ceil(GlassTextWidth(g, valueText, valueSize, 1)) + pad)
@@ -2796,8 +2803,8 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
     ; A long usage fraction shrinks a little rather than pushing the whole callout off the panel.
     rightX := anchorX + arcOuter + gap
     if routeUi
-        rightX := QuotaRouteColumnX(frame, layout)
-    rightAvail := area.x + area.w - S(1) - rightX
+        rightX := routeColumn.x
+    rightAvail := routeUi ? routeColumn.w : area.x + area.w - S(1) - rightX
     if rightAvail >= S(56) && boxW > rightAvail {
         ; Text width does not scale linearly with the font size, so the size is walked down until the
         ; value really fits the column instead of being scaled once and missing by a hair. The widest
@@ -2824,6 +2831,8 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
         boxW := Max(boxW, Ceil(GlassTextWidth(g, valueText, valueSize, 1)) + pad)
         boxW := Max(boxW, Ceil(GlassTextWidth(g, resetText, resetSize, 0)) + pad)
     }
+    if routeUi
+        boxW := routeColumn.w
     extras := QuotaDeckExtrasRect(frame, layout)
     stageBottom := area.y + layout.stageH
     Fits(x, y, w, h) {
@@ -4605,6 +4614,8 @@ PaintDockGlass(frame, g) {
         }
     }
 
+    luma := frame.HasOwnProp("backdrop") && frame.backdrop ? frame.backdrop.luma : 0.2
+    ambientAlpha := opacity * Min(1.0, Max(0.0, (0.44 - luma) / 0.34)) * (depth ? 1.0 : 0.82)
     for idx in layout.order {
         app := frame.apps[idx], item := items[idx]
         active := idx = frame.active, running := !!frame.windows[idx]
@@ -4620,6 +4631,7 @@ PaintDockGlass(frame, g) {
                 && IsObject(tile.iconDib) && IsObject(tile.shadowDib)
             if IsObject(tile) {
                 span := iconSize * (1 + 2 * tile.pad / tile.size) * (1 + 0.05 * f)
+                ambientY := item.iconY - 0.9 * frame.scale - span / 2
                 ; Keep the contact shadow close to the flatter end of the shelf.
                 shadowY := item.cy + S(2) + f * S(8) + ib.floatPx * frame.scale
                 if edge = "top"
@@ -4628,10 +4640,16 @@ PaintDockGlass(frame, g) {
                 if blit {
                     ; GDI+ queues the shell it has drawn so far; GDI has to see it first.
                     Gp("Flush", "Ptr", g, "Int", 1)
+                    if ambientAlpha > 0 && IsObject(tile.ambientDib)
+                        AlphaBlitPixels(frame.blitDC, tile.ambientDib.dc, item.cx - span / 2 + capX, ambientY + capY,
+                            span, span, 0, 0, tile.ambientDib.w, tile.ambientDib.h, ambientAlpha)
                     AlphaBlitPixels(frame.blitDC, tile.shadowDib.dc, item.cx - span / 2 + capX, shadowY - span / 2 + capY,
                         span, span, 0, 0, tile.shadowDib.w, tile.shadowDib.h, shadowAlpha)
-                } else
+                } else {
+                    if ambientAlpha > 0
+                        GlassImage(g, tile.ambient, item.cx - span / 2, ambientY, span, span, ambientAlpha, true)
                     GlassImage(g, tile.shadow, item.cx - span / 2, shadowY - span / 2, span, span, shadowAlpha, true)
+                }
             }
             if blit {
                 padPx := iconSize * tile.pad / tile.size
@@ -5736,8 +5754,7 @@ class AIDock {
     RouteUiFrame(disp) {
         return {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, quota: disp.quota,
             routeUi: disp.HasOwnProp("routeUi") ? disp.routeUi : false,
-            deck: disp.HasOwnProp("deck") ? disp.deck : 0,
-            surfaceDepth: this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0}
+            deck: disp.HasOwnProp("deck") ? disp.deck : 0}
     }
 
     RouteUiLayout(frame) {
@@ -5939,7 +5956,7 @@ class AIDock {
         for liftKey, liftState in this.petalLifts
             previousLifts[liftKey] := liftState.val
         disp.deck.lifts := previousLifts
-        hitFrame := {rect: r, full: r, scale: disp.scale, quota: disp.quota, deck: disp.deck}
+        hitFrame := this.RouteUiFrame(disp)
         hit := tracking ? QuotaDeckHitDetail(hitFrame, x, y) : {index: 0, petal: 0, tab: 0}
         disp.deck.tab := hit.tab
         rawTarget := hit.index
@@ -5957,14 +5974,11 @@ class AIDock {
             ; The petal is only held while the pointer is on nothing else: off every band, or on
             ; its own layer's band between petals.
             if calloutLayer <= disp.layers.Length && (rawTarget = 0 || (rawTarget = calloutLayer && !hit.petal)) {
-                ; The same card the switch is painted and hit-tested on, switch row included.
-                calloutFrame := {rect: r, full: r, scale: disp.scale, quota: disp.quota, deck: disp.deck,
-                    routeUi: disp.HasOwnProp("routeUi") ? disp.routeUi : false}
-                layout := ComputeQuotaDeckLayout(calloutFrame)
+                layout := ComputeQuotaDeckLayout(hitFrame)
                 calloutItem := layout.items[calloutLayer]
-                box := QuotaCalloutBox(0, calloutFrame, layout, calloutItem, calloutPetal)
+                box := QuotaCalloutBox(0, hitFrame, layout, calloutItem, calloutPetal)
                 lift := disp.deck.lifts.Has(this.calloutKey) ? disp.deck.lifts[this.calloutKey] : 0
-                if IsObject(box) && QuotaCalloutAlpha(calloutFrame, layout, calloutItem, lift) > 0.01 {
+                if IsObject(box) && QuotaCalloutAlpha(hitFrame, layout, calloutItem, lift) > 0.01 {
                     inside := x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h
                     ; Only a pointer that is really on the callout picks a dropped petal up again.
                     if inside

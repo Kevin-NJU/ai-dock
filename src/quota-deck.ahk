@@ -134,7 +134,14 @@ QuotaDeckHeight(layerCount) => layerCount = 0 ? 0 : (layerCount = 1 ? 224 : 256)
 ; A single ring only needs room for itself and the extras parked beside it, so its popover is
 ; narrower; a stacked deck keeps the full width for the sources that sit side by side. The Codex
 ; ring carries the route switch in its callout, which needs a wider slot beside the ring.
-QuotaDeckWidth(layerCount, routeUi := false) => layerCount = 1 ? (routeUi ? 512 : 424) : 440
+QuotaRouteInset() => 24
+QuotaRouteRingWidth() => 216
+QuotaRouteGap() => 24
+QuotaRouteColumnWidth() => 120
+
+QuotaDeckWidth(layerCount, routeUi := false) => layerCount = 1
+    ? (routeUi ? 2 * QuotaRouteInset() + QuotaRouteRingWidth() + QuotaRouteGap() + QuotaRouteColumnWidth() : 424)
+    : 440
 
 ; Radial room the outer short-window arc adds beyond the core disc radius.
 DeckOuterBand(e, scale) => 1.3 * DeckTubeWidth(DeckStroke(e, scale), scale) - 3.5 * scale
@@ -186,6 +193,13 @@ ComputeQuotaDeckLayout(frame) {
     if n = 1 {
         rRest := S(60), rExtract := S(86)
         restCx := area.x + area.w / 2, restCy := area.y + area.h / 2
+        routeColumn := 0
+        if frame.HasOwnProp("routeUi") && frame.routeUi {
+            full := frame.HasOwnProp("full") ? frame.full : frame.rect
+            inset := S(QuotaRouteInset()), columnW := S(QuotaRouteColumnWidth())
+            routeColumn := {x: full.w - inset - columnW, w: columnW}
+            restCx := (inset + routeColumn.x - S(QuotaRouteGap())) / 2
+        }
         targetCx := restCx, targetCy := restCy
         appear := QuotaDeckLayerAppear(deck, 1)
         t := deck.values.Length >= 1 ? deck.values[1] : 0.0
@@ -201,6 +215,7 @@ ComputeQuotaDeckLayout(frame) {
             xf: ComputeDiscTransform3D(0, 0, 0), roll: 0.0, rollDeg: 0.0, pill: 0})
         return {area: area, items: items, maxT: maxT, activeIdx: activeIdx,
             targetCx: targetCx, targetCy: targetCy, splitBaseX: restCx, splitStepX: 0, track: 0, stageH: area.h,
+            routeColumn: routeColumn,
             ; The side extras park outside the fully extracted ring, so they stay put while the ring
             ; grows and shrinks underneath them.
             extrasSlot: {right: restCx - (rExtract + DeckOuterBand(1, scale)) - S(8), cy: restCy}}
@@ -557,16 +572,16 @@ StepRouteSpring(value, velocity, desired, dtMs, stiffness := 210.0, damping := 2
 ; The switch is painted and hit-tested from the same lift, so what is on screen can be clicked.
 RouteSwitchReady(lift) => lift >= 0.5
 
-QuotaRouteColumnX(frame, layout) => layout.area.x + layout.area.w - Round(128 * frame.scale)
-
 TangmaoBalanceRect(frame, layout) {
-    if !IsObject(layout) || !frame.HasOwnProp("routeUi") || !frame.routeUi
+    if !IsObject(layout) || !layout.HasOwnProp("routeColumn") || !layout.routeColumn
+        || !frame.HasOwnProp("routeUi") || !frame.routeUi
         || !frame.HasOwnProp("route") || NormalizeCodexRoute(frame.route) != "tangmao"
         || !frame.HasOwnProp("tangmao") || !IsObject(frame.tangmao)
         return 0
     S(px) => Round(px * frame.scale)
     ; Keep the balance in the route column below the lifted petal's Updated line.
-    return {x: QuotaRouteColumnX(frame, layout), y: layout.items[1].restCy + S(56), w: S(120), h: S(20)}
+    column := layout.routeColumn
+    return {x: column.x, y: layout.items[1].restCy + S(56), w: column.w, h: S(20)}
 }
 
 PaintTangmaoBalance(frame, g, layout) {

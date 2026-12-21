@@ -387,7 +387,12 @@ RenderDeckPreviews(outDir) {
                         selected := frame.Clone()
                         selected.route := "tangmao", selected.routeMix := 1.0
                         selected.routeBtn := {sel: [0.0, 1.0], press: [0.0, 0.0], hot: [0.0, 0.0]}
-                        RenderPopoverPolishPreview(selected, outDir, png, "codex-tangmao-balance", false)
+                        selected.tangmao := frame.tangmao.Clone(), selected.tangmao.balance := 439.34
+                        selected.deck := frame.deck.Clone(), selected.deck.layers := layers.Clone()
+                        pair := layers[hoverIndex].Clone(), pair.rows := pair.rows.Clone()
+                        shortRow := pair.rows[petal].Clone(), shortRow.pct := 61, shortRow.value := "61%"
+                        pair.rows[petal] := shortRow, selected.deck.layers[hoverIndex] := pair
+                        RenderPopoverPolishPreview(selected, outDir, png, "codex-balanced", false)
                     }
                     bmp := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(frame))
                     try Gp("SaveImageToFile", "Ptr", bmp, "WStr",

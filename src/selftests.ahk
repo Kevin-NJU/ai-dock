@@ -661,6 +661,9 @@ TestRoutePanel(checks) {
     uiLayout := uiProbe.RouteUiLayout(uiFrame)
     Check(checks, uiLayout.HasOwnProp("calloutBox") && uiLayout.calloutBox.h = box.h
         && RouteButtonRects(uiFrame, uiLayout).Length = 2, "Route switch layout follows the lifted callout")
+    reach := item.coreR - Round(8.5 * base.scale)
+    hit := QuotaDeckHitDetail(uiFrame, item.cx + reach / 2, item.cy - reach * Sqrt(3) / 2)
+    Check(checks, hit.index = 1 && hit.petal = 1, "Routed petal hover uses the painted left-column ring center")
     uiDisp.deck := base.deck.Clone(), uiDisp.deck.lifts := Map("1|1", 0.4)
     Check(checks, !uiProbe.RouteUiLayout(uiProbe.RouteUiFrame(uiDisp)).HasOwnProp("calloutBox"),
         "Route switch waits until the callout is readable")
@@ -718,6 +721,19 @@ TestRoutePanel(checks) {
                     cardFrame := {rect: cardRect, full: cardRect, scale: cardScale, quota: q, deck: cardDeck,
                         route: "openai", routeUi: cardRoute}
                     cardLayout := ComputeQuotaDeckLayout(cardFrame)
+                    if cardCount = 1 {
+                        ring := cardLayout.items[1]
+                        column := cardLayout.routeColumn
+                        if column {
+                            leftInset := 2 * ring.cx - column.x + Round(QuotaRouteGap() * cardScale)
+                            rightInset := cardRect.w - column.x - column.w
+                            symmetric := leftInset = rightInset && leftInset = Round(QuotaRouteInset() * cardScale)
+                                && ring.cx + ring.r < column.x
+                        } else
+                            symmetric := ring.cx * 2 = cardRect.w
+                        Check(checks, symmetric, "Single ring symmetric insets " (cardRoute ? "route" : "plain")
+                            " @" cardScale "x, extraction " cardExtract)
+                    }
                     for cardPetal in [1, 2] {
                         cardBox := QuotaCalloutBox(0, cardFrame, cardLayout, cardLayout.items[1], cardPetal)
                         cardTag := cardCount "L" (cardRoute ? "R" : "") "@" cardScale "x" (cardExtract ? "+" : "-") "p" cardPetal " "
@@ -726,8 +742,8 @@ TestRoutePanel(checks) {
                                 cardOk := false, cardMiss .= cardTag "(duplicate) "
                         } else if !IsObject(cardBox) || cardBox.compact
                             cardOk := false, cardMiss .= cardTag
-                        else if cardRoute && !cardBox.toggleH
-                            cardOk := false, cardMiss .= cardTag "(no switch) "
+                        else if cardRoute && (!cardBox.toggleH || cardBox.x != column.x || cardBox.w != column.w)
+                            cardOk := false, cardMiss .= cardTag "(route column mismatch) "
                     }
                 }
             }
@@ -2402,7 +2418,7 @@ TestDeckMotionTrace(checks) {
     disp5 := {hover: 1, contentKey: "quota|trace5", layers: [layer], quota: quota5, fullRect: rect5, scale: 1, routeUi: true}
     probe5.UpdateQuotaDeckState(disp5, 1000, -1, -1)
     probe5.UpdateQuotaDeckState(disp5, 3000, -1, -1)
-    layout5 := ComputeQuotaDeckLayout({rect: rect5, full: rect5, scale: 1, quota: quota5, deck: disp5.deck})
+    layout5 := ComputeQuotaDeckLayout(probe5.RouteUiFrame(disp5))
     item5 := layout5.items[1], arcR5 := item5.coreR - 8.5
     rad5 := 300 * 0.017453292519943295
     now := 3000
@@ -2410,8 +2426,9 @@ TestDeckMotionTrace(checks) {
         now += 16
         probe5.UpdateQuotaDeckState(disp5, now, item5.cx + arcR5 * Cos(rad5), item5.cy + arcR5 * Sin(rad5))
     }
-    frame5 := {rect: rect5, full: rect5, scale: 1, quota: quota5, deck: disp5.deck, routeUi: true}
-    box5 := QuotaCalloutBox(0, frame5, layout5, item5, 1)
+    frame5 := probe5.RouteUiFrame(disp5)
+    layout5 := ComputeQuotaDeckLayout(frame5)
+    box5 := QuotaCalloutBox(0, frame5, layout5, layout5.items[1], 1)
     Check(checks, IsObject(box5) && box5.toggleH > 0 && probe5.deckPetal = 1, "A hovered petal has a callout to move onto")
     if IsObject(box5) {
         layout5.calloutBox := box5
