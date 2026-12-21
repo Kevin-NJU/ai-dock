@@ -1247,7 +1247,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         probe.UpdateQuotaPopover(1, 6000, 0, 0)
         probe.UpdateQuotaPopover(1, 6079, 0, 0)
         waited := !probe.popVisible && !probe.popMotion
-        openAt := 6080
+        openAt := 5999 + 125
         Loop 3 {
             cycle := A_Index
             probe.UpdateQuotaPopover(1, openAt, 0, 0)
@@ -1268,11 +1268,13 @@ TestQuotaDeckCache(checks, q, layers, layout) {
             ; The cursor returns while the old window is still closing.
             probe.UpdateQuotaPopover(1, leave + 20, 0, 0)
             pending := probe.popVisible && closing && probe.popMotion = closing && closing.to = 0 && probe.popT < 1
-            probe.UpdateQuotaPopover(1, leave + durs.popCloseMs + 1, 0, 0)
+            hiddenAt := leave + durs.popCloseMs + 1
+            probe.UpdateQuotaPopover(1, hiddenAt, 0, 0)
             waited := !probe.popVisible && !probe.popMotion && !probe.popDisplay && probe.popT = 0
-            Check(checks, pending && waited,
-                "Hover round " cycle " finishes close after fast re-entry")
-            openAt := leave + durs.popCloseMs + 2
+            probe.UpdateQuotaPopover(1, hiddenAt + 124, 0, 0)
+            Check(checks, pending && waited && !probe.popVisible && !probe.popMotion,
+                "Hover round " cycle " finishes close and waits for the old backdrop to clear")
+            openAt := hiddenAt + 125
         }
     } finally {
         cache.Dispose()
@@ -2957,6 +2959,112 @@ RunDeckInvalidationChecks(checks) {
     }
     TestDockGlassClippedSample(checks)
     TestExpandedDockBackdropRefresh(checks)
+    TestPopoverBackdropLifecycle(checks)
+}
+
+TestPopoverBackdropLifecycle(checks) {
+    monitor := {x: 0, y: 0, w: 224, h: 200}
+    main := {x: 32, y: 16, w: 96, h: 28}
+    memory := {x: 136, y: 16, w: 32, h: 28}
+    island := {x: 176, y: 16, w: 32, h: 28}
+    pop := {x: 30, y: 56, w: 184, h: 40}
+    canvas := PopoverWindowRect("top", pop, 1)
+    display := {fullRect: pop, edge: "top", scale: 1}
+    gui := {Hwnd: 0, hides: 0}
+    gui.DefineProp("Hide", {Call: (self) => self.hides += 1})
+    dock := {base: AIDock.Prototype, dockState: {expanded: true}, expandT: 1, edge: "top", gui: gui,
+        fullRect: main, magCanvas: {capX: 4, capY: 4, w: 104, h: 36},
+        memIslandRect: memory, memIslandGui: gui, islandRect: island, islandGui: gui, popGui: gui,
+        dragging: false, expandMotion: 0, snapMotion: 0, popMotion: 0, highlightMotion: 0,
+        magSpringStepped: false, islandMotion: 0, memIslandMotion: 0, pillMotion: 0, contextMenuOpen: false,
+        popVisible: false, popHover: 0, popDisplay: 0, popT: 0, settings: DefaultSettings("top")}
+    dock.DefineProp("SetPopoverClickThrough", {Call: (*) => 0})
+    scene := LayeredSurface()
+    bounds := [main, memory, island, canvas]
+    stores := [dock.BackdropStore("dock"), dock.BackdropStore("memIsland"),
+        dock.BackdropStore("island"), dock.BackdropStore("pop")]
+    hidden := [main, memory, island]
+    PaintScene(g, withPopover) {
+        Gp("GraphicsClear", "Ptr", g, "UInt", 0xFF303840)
+        GlassShape(g, 0, 0, monitor.w, 44, 0, 0xFFF0F0F0)
+        for rect in hidden
+            GlassShape(g, rect.x, rect.y, rect.w, rect.h, 0, 0xFF303840)
+        GlassShape(g, 0, 96, monitor.w, 104, 0, 0xFFDFE4EC)
+        if withPopover
+            GlassShape(g, canvas.x, canvas.y, canvas.w, canvas.h, 0, 0xFFE000D0)
+    }
+    Poll(slot, now, blockers, foreground := "unchanged foreground") {
+        dock.openBackdropSlot := slot - 1
+        dock.UpdateOpenBackdrops(now, scene.dc, foreground,
+            {bounds: bounds[slot], monitor: monitor, blockers: blockers})
+    }
+    Sample(store) => store.serial "|" store.luma "|" store.rect.x "|" store.rect.y "|" store.at
+        . "|" TestPixelArgb(store.image, 2, 2) "|" TestPixelArgb(store.image, store.w // 2, store.h // 2)
+        . "|" TestPixelArgb(store.image, store.w - 3, store.h - 3)
+    Stable() {
+        for index, store in stores
+            if Sample(store) != original[index]
+                return false
+        return true
+    }
+    original := [], probes := []
+    try {
+        scene.RenderToSelf(monitor.w, monitor.h, PaintScene.Bind(, false))
+        for index, rect in [dock.DockBackdropRect(), memory, island, pop] {
+            BackdropRefresh(stores[index], rect, 1000, scene.dc)
+            original.Push(Sample(stores[index]))
+        }
+        Loop 3 {
+            Poll(A_Index, 2000 + (A_Index - 1) * 125, hidden)
+            probes.Push(stores[A_Index].followProbe.sourceKey)
+        }
+        scene.RenderToSelf(monitor.w, monitor.h, PaintScene.Bind(, true))
+        dock.popVisible := true, dock.popDisplay := display, dock.popT := 0.5
+        dock.popMotion := {from: 0, to: 1, start: 2500}
+        Poll(1, 2600, bounds)
+        Check(checks, Stable() && dock.openBackdropAt = 2250, "Opening popover keeps all four glass samples")
+        dock.popMotion := 0, dock.popT := 1
+        Loop 4
+            Poll(A_Index, 3000 + (A_Index - 1) * 125, bounds)
+        rebased := true
+        Loop 3
+            rebased := rebased && stores[A_Index].followProbe.sourceKey != probes[A_Index]
+        Check(checks, Stable() && rebased && stores[4].followProbe.luma > 0.8,
+            "Popover occlusion changes the probe region without replacing any glass pixels")
+
+        dock.StartPopoverDismiss(4000)
+        Poll(4, 4050, bounds)
+        hiddenAt := 4000 + ComputeAnimDurations(dock.settings).popCloseMs
+        dock.UpdateQuotaPopover(0, hiddenAt, 0, 0)
+        ; Keep the magenta popover in the DC for the compositor's stale frame after Hide().
+        Poll(1, hiddenAt, hidden)
+        Check(checks, Stable() && gui.hides = 1 && !dock.popVisible && dock.openBackdropAt = 3375,
+            "The hide frame cannot capture stale popover pixels or invalidate its retained backdrop")
+        scene.RenderToSelf(monitor.w, monitor.h, PaintScene.Bind(, false))
+        Loop 4
+            Poll(A_Index, hiddenAt + A_Index * 125, hidden)
+        restored := true
+        Loop 3
+            restored := restored && stores[A_Index].followProbe.sourceKey = probes[A_Index]
+        Check(checks, Stable() && restored && dock.openBackdropAt = hiddenAt + 500,
+            "The first full refresh round after hide preserves glass brightness, origin and blurred pixels")
+        scene.RenderToSelf(monitor.w, monitor.h, (g) => Gp("GraphicsClear", "Ptr", g, "UInt", 0xFFF0F0F0))
+        refreshed := true
+        Loop 3 {
+            Poll(A_Index, hiddenAt + 625 + (A_Index - 1) * 125, hidden)
+            refreshed := refreshed && stores[A_Index].serial = 2 && stores[A_Index].luma > 0.85
+        }
+        Check(checks, refreshed && Sample(stores[4]) = original[4],
+            "Real background changes still refresh the dock and both islands after the popover closes")
+        dock.popVisible := true, dock.popDisplay := display
+        previousSource := stores[1].followProbe.sourceKey
+        Poll(1, hiddenAt + 2000, bounds, "new foreground")
+        Check(checks, stores[1].serial = 3 && stores[1].followProbe.sourceKey != previousSource,
+            "A foreground change still refreshes when the probe region also changes")
+    } finally {
+        dock.ReleaseBackdrops()
+        scene.Dispose()
+    }
 }
 
 TestExpandedDockBackdropRefresh(checks) {

@@ -462,7 +462,7 @@ BackdropVisibleSource(rect, bounds, monitor, blockers, edge) {
     return 0
 }
 
-BackdropFollow(store, rect, now, hwnd, edge, foreground, sourceDC := 0) {
+BackdropFollow(store, rect, now, hwnd, edge, foreground, sourceDC := 0, geometry := 0) {
     if store.at && now - store.at < 1000
         return false
     screen := sourceDC
@@ -484,12 +484,16 @@ BackdropFollow(store, rect, now, hwnd, edge, foreground, sourceDC := 0) {
                 if w > 0 && h > 0
                     blockers.Push({x: x, y: y, w: w, h: h})
             }
-            source := BackdropVisibleSource(rect, bounds,
-                {x: monitor.sl, y: monitor.st, w: monitor.sr - monitor.sl, h: monitor.sb - monitor.st},
-                blockers, edge)
-            if !source || !(screen := DllCall("user32\GetDC", "Ptr", 0, "Ptr"))
+            geometry := {bounds: bounds, blockers: blockers,
+                monitor: {x: monitor.sl, y: monitor.st, w: monitor.sr - monitor.sl, h: monitor.sb - monitor.st}}
+        }
+        if geometry {
+            source := BackdropVisibleSource(rect, geometry.bounds, geometry.monitor, geometry.blockers, edge)
+            if !source
                 return false
         }
+        if !screen && !(screen := DllCall("user32\GetDC", "Ptr", 0, "Ptr"))
+            return false
         probe := source.probe
         sum := 0
         for point in [[2, 2], [1, 1], [3, 1], [1, 3], [3, 3]] {
@@ -500,14 +504,24 @@ BackdropFollow(store, rect, now, hwnd, edge, foreground, sourceDC := 0) {
             sum += 0.2126 * (pixel & 255) + 0.7152 * ((pixel >> 8) & 255) + 0.0722 * ((pixel >> 16) & 255)
         }
         luma := sum / (5 * 255)
+        clean := source.rect
+        sourceKey := source.adjacent "|" clean.x "|" clean.y "|" clean.w "|" clean.h
+            . "|" probe.x "|" probe.y "|" probe.w "|" probe.h
         previous := store.followProbe
-        if (previous && foreground != previous.foreground)
-            || Abs(luma - (previous ? previous.luma : store.luma)) >= 0.16
+        ; A window entering or leaving can change the crop or move it to another strip. That
+        ; strip's brightness describes a different part of the desktop, so seed a new baseline.
+        sameSource := previous && previous.sourceKey = sourceKey
+        foregroundChanged := previous && foreground != previous.foreground
+        pending := store.refresh
+        if pending || foregroundChanged || (sameSource && Abs(luma - previous.luma) >= 0.16) {
             store.refresh := true
-        if store.refresh && !BackdropRefresh(store, rect, now, screen, 0, source.rect, source.adjacent)
-            return false
-        if !previous || store.followProbe = 0
-            store.followProbe := {luma: luma, foreground: foreground}
+            if !BackdropRefresh(store, rect, now, screen, 0, clean, source.adjacent) {
+                store.refresh := pending
+                return false
+            }
+        }
+        if !sameSource || !store.followProbe
+            store.followProbe := {luma: luma, foreground: foreground, sourceKey: sourceKey}
         return true
     } catch as err {
         LogDockError(err, "Backdrop follow")

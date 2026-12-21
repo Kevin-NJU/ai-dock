@@ -5238,9 +5238,9 @@ class AIDock {
         return this.%prop%
     }
 
-    UpdateOpenBackdrops(now, sourceDC := 0, foreground := unset) {
+    UpdateOpenBackdrops(now, sourceDC := 0, foreground := unset, geometry := 0) {
         if !(sourceDC || BackdropLive()) || !this.dockState.expanded || this.expandT < 0.99
-            || this.IsWindowScanBusy() || this.contextMenuOpen
+            || this.IsWindowScanBusy() || this.contextMenuOpen || this.WaitingAfterPopoverHide(now)
             return
         if this.HasOwnProp("openBackdropAt") && now - this.openBackdropAt < 125
             return
@@ -5265,7 +5265,7 @@ class AIDock {
                 try title := WinGetTitle(hwnd)
             foreground := hwnd "|" title
         }
-        BackdropFollow(this.BackdropStore(name), rect, now, gui.Hwnd, this.edge, foreground, sourceDC)
+        BackdropFollow(this.BackdropStore(name), rect, now, gui.Hwnd, this.edge, foreground, sourceDC, geometry)
     }
 
     ReleaseBackdrops() {
@@ -5642,7 +5642,7 @@ class AIDock {
         hover := !!target && DockContains(r, mx, my)
         depth := this.settings.surfaceDepth
         memBackdrop := this.BackdropStore("memIsland")
-        if !this.memIslandRect
+        if !this.memIslandRect && !this.WaitingAfterPopoverHide(now)
             BackdropRefresh(memBackdrop, full, now)
         frame := {rect: full, scale: this.scale, hover: hover, surfaceDepth: depth, icon: this.memIcon,
             memory: this.memoryCache, backdrop: memBackdrop}
@@ -5706,7 +5706,7 @@ class AIDock {
         depth := this.settings.HasOwnProp("surfaceDepth") ? this.settings.surfaceDepth : 0
         frame.rect := full, frame.scale := this.scale, frame.hover := hover, frame.surfaceDepth := depth
         islandBackdrop := this.BackdropStore("island")
-        if !this.islandRect
+        if !this.islandRect && !this.WaitingAfterPopoverHide(now)
             BackdropRefresh(islandBackdrop, full, now)
         frame.backdrop := islandBackdrop
         key := frame.key "|" full.w "|" full.h "|" full.vertical "|" hover "|" depth
@@ -5737,11 +5737,15 @@ class AIDock {
     }
 
 
-    HideQuotaPopover() {
+    WaitingAfterPopoverHide(now) => this.HasOwnProp("popHiddenAt") && now - this.popHiddenAt < 125
+
+    HideQuotaPopover(now := unset) {
         this.ReleasePopCache()
-        BackdropInvalidate(this.BackdropStore("pop"))
-        if this.popVisible
+        if this.popVisible {
+            ; Let the desktop catch up with the hide before the next capture.
+            this.popHiddenAt := IsSet(now) ? now : NowMs()
             this.popGui.Hide()
+        }
         this.popVisible := false
         this.popKey := "", this.popShapeKey := ""
         this.popT := 0
@@ -5871,7 +5875,7 @@ class AIDock {
 
     StartPopoverDismiss(now) {
         if !this.popVisible || !this.popDisplay {
-            this.HideQuotaPopover()
+            this.HideQuotaPopover(now)
             return
         }
         if !this.popMotion || this.popMotion.to != 0
@@ -6256,7 +6260,8 @@ class AIDock {
                     this.popDisplay.snapshotKey := snapshotKey
                     this.popKey := "", this.popShapeKey := ""
                 }
-            } else if now - this.popSince >= this.PopoverDwellMs(hasQuota) {
+            } else if now - this.popSince >= this.PopoverDwellMs(hasQuota)
+                && (this.popVisible || !this.WaitingAfterPopoverHide(now)) {
                 ; Both a fresh open and a committed change of hover unfold the new card.
                 openingAt := NowMs()
                 if hasQuota && effectiveHover != -3
@@ -6266,9 +6271,10 @@ class AIDock {
                 if !this.popVisible {
                     canvas := PopoverWindowRect(this.popDisplay.edge, this.popDisplay.fullRect, this.popDisplay.scale)
                     this.popSurface.Preallocate(canvas.w, canvas.h)
-                    ; Freeze one sample before showing the window.
-                    dockHwnd := this.HasOwnProp("gui") && this.gui ? this.gui.Hwnd : 0
-                    BackdropRefresh(this.BackdropStore("pop"), this.popDisplay.fullRect, now, 0, dockHwnd)
+                    ; Sample once after the old card clears and before the new one is shown.
+                    backdrop := this.BackdropStore("pop")
+                    BackdropInvalidate(backdrop)
+                    BackdropRefresh(backdrop, this.popDisplay.fullRect, now)
                 }
                 this.popT := 0
                 this.popMotion := openingMotion := {from: 0, to: 1, start: now}
@@ -6284,14 +6290,14 @@ class AIDock {
                 closing := this.popMotion.to = 0
                 this.popMotion := 0
                 if closing {
-                    this.HideQuotaPopover()
+                    this.HideQuotaPopover(now)
                     return
                 }
             }
         }
         if !this.popDisplay || (!this.popMotion && this.popT <= 0) {
             if this.popVisible
-                this.HideQuotaPopover()
+                this.HideQuotaPopover(now)
             return
         }
         disp := this.popDisplay
@@ -6951,7 +6957,7 @@ class AIDock {
                     && !this.breath.nudgeActive && this.breath.energy <= 0.06
                 if settled && foreground && (!this.HasOwnProp("pillBackdropHwnd") || foreground != this.pillBackdropHwnd)
                     pillBackdrop.refresh := true
-                if (!pillBackdrop.at || settled) && BackdropNeedsRefresh(pillBackdrop, now) {
+                if (!pillBackdrop.at || settled) && !this.WaitingAfterPopoverHide(now) && BackdropNeedsRefresh(pillBackdrop, now) {
                     rest := this.HasOwnProp("baseCollapsedRect") && this.baseCollapsedRect ? this.baseCollapsedRect : r
                     if BackdropRefresh(pillBackdrop, this.PillBackdropRect(rest), now, 0, this.gui.Hwnd)
                         this.targetBackdropLuma := pillBackdrop.luma, this.pillBackdropHwnd := foreground
@@ -7000,7 +7006,7 @@ class AIDock {
             breathActive := settled && this.HasRunningWindow() && this.iconBreathFade > 0.001
             magnified := this.CanMagnify() && this.mag.active
             indActive := this.HasOwnProp("indicators") && this.indicators && this.indicators.active
-            if !dockBackdrop.at && BackdropNeedsRefresh(dockBackdrop, now)
+            if !dockBackdrop.at && !this.WaitingAfterPopoverHide(now) && BackdropNeedsRefresh(dockBackdrop, now)
                 && BackdropRefresh(dockBackdrop, this.DockBackdropRect(), now)
                 this.dockCacheKey := "", this.lastFrame := ""
             contentKey .= "|b" dockBackdrop.serial
