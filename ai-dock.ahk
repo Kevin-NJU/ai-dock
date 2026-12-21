@@ -6640,8 +6640,9 @@ class AIDock {
             yieldActive := this.settingsWin && this.settingsWin.visible && !this.settingsWin.closing
                 ? this.settingsWin.UpdateYield(now) : false
             settled := this.dockState.expanded && this.expandT >= 0.99 && !this.expandMotion && !this.dragging && !this.snapMotion
-            canBreatheIcons := settled && this.settings.breathLevel > 0 && this.HasRunningWindow()
-            this.iconBreathFade := canBreatheIcons ? Min(1.0, this.iconBreathFade + breathDt / 260.0) : 0.0
+            ; Running app icons stay still; static indicator dots already show active processes.
+            canBreatheIcons := false
+            this.iconBreathFade := 0.0
             pointerMoved := !this.HasOwnProp("lastFrameMouseX") || mx != this.lastFrameMouseX || my != this.lastFrameMouseY
             this.lastFrameMouseX := mx, this.lastFrameMouseY := my
             p0 := FrameLogOn() ? QpcMs() : 0
