@@ -1241,14 +1241,18 @@ TestPixelArgb(bmp, x, y) {
 ; of four it is the last pixel of the row, otherwise it is a lane of a block of four.
 GlassRimPathPixel(w, rim := 0x30) {
     h := 60
-    sharp := NewBackdropDib(w, h, 24), mask := NewBackdropDib(w, h, 32), grad := NewBackdropDib(w, h, 32)
+    sharp := 0, mask := 0, grad := 0
     result := 0
     try {
-        Loop h * w {
-            index := A_Index - 1, x := Mod(index, w), y := index // w
-            NumPut("UChar", 200, "UChar", 200, "UChar", 200, sharp.bits, index * 3)
-            NumPut("UInt", (x >= 1 && x <= 290 && y >= 1 && y <= h - 2) ? 0xFFFFFFFF : 0, mask.bits, index * 4)
-            NumPut("UInt", 0, grad.bits, index * 4)
+        sharp := NewBackdropDib(w, h, 24), mask := NewBackdropDib(w, h, 32), grad := NewBackdropDib(w, h, 32)
+        Loop h {
+            y := A_Index - 1
+            Loop w {
+                x := A_Index - 1
+                NumPut("UChar", 200, "UChar", 200, "UChar", 200, sharp.bits, y * sharp.stride + x * 3)
+                NumPut("UInt", (x >= 1 && x <= 290 && y >= 1 && y <= h - 2) ? 0xFFFFFFFF : 0, mask.bits, y * mask.stride + x * 4)
+                NumPut("UInt", 0, grad.bits, y * grad.stride + x * 4)
+            }
         }
         fn := GlassGradientFunction()
         if !fn || !DllCall(fn, "Ptr", sharp.bits, "Int", sharp.stride, "Ptr", sharp.bits, "Int", sharp.stride,
