@@ -148,7 +148,7 @@ BenchUnfoldShots(outDir) {
         ; The frame starts above the card, towards the dock, so the shot keeps room for it.
         top := Round(14 * scale) + 8
         try {
-            scene.RenderToSelf(rect.w, rect.h, GlassTextFixture.Bind(false))
+            scene.RenderToSelf(rect.w, rect.h, GlassTextFixture.Bind(false, rect.w, rect.h))
             if !BackdropCapture(backdrop, rect, scene.dc)
                 throw Error("Missing fixture backdrop")
             frame := {rect: rect, full: rect, scale: scale, backdrop: backdrop, quota: q, icon: icons[1],

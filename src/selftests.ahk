@@ -2457,7 +2457,7 @@ TestBackdrop(checks, process) {
         fixture := LayeredSurface()
         try {
             for light in [false, true] {
-                fixture.RenderToSelf(880, 644, GlassTextFixture.Bind(light))
+                fixture.RenderToSelf(880, 644, GlassTextFixture.Bind(light, 880, 644))
                 BackdropCapture(store, {x:0, y:0, w:880, h:644}, fixture.dc)
                 ripple := 0
                 Loop 212 {

@@ -254,8 +254,8 @@ RenderSettingsPreviews(outDir) {
     }
 }
 
-GlassTextFixture(light, g) {
-    GlassShape(g, 0, 0, 880, 644, 0, light ? 0xFFF7F8FB : 0xFF111215)
+GlassTextFixture(light, w, h, g) {
+    GlassShape(g, 0, 0, Max(w, 880), Max(h, 644), 0, light ? 0xFFF7F8FB : 0xFF111215)
     GlassShape(g, 390, 38, 514, 86, 12, light ? 0xFF519CFF : 0xFF2D538C)
     GlassShape(g, 435, 76, 362, 12, 3, 0xC8FFFFFF)
     for i, width in [154, 444, 878, 867, 466] {
@@ -269,7 +269,7 @@ PreviewGlassText(frame, outDir, png) {
         hd.rect := hd.full := {x:0, y:0, w:880, h:644}
         hd.backdrop := NewBackdrop()
         try {
-            scene.RenderToSelf(880, 644, GlassTextFixture.Bind(theme = "light"))
+            scene.RenderToSelf(880, 644, GlassTextFixture.Bind(theme = "light", 880, 644))
             if !BackdropCapture(hd.backdrop, hd.rect, scene.dc)
                 throw Error("Missing fixture backdrop")
             bmp := RenderToCachedBitmap(880, 644, PaintQuotaPopover.Bind(hd))
@@ -312,6 +312,7 @@ RenderDeckPreviews(outDir) {
             Row("Org Shared", 45, "13602/30000", "Resets 12/31", 40, "qoder.org", "org")],
             views: [["qoder-live-rest", [0, 0], 0]]}]
     icons := LoadDockIcons(apps, 96)
+    cardStores := []
     try {
         for i, app in apps {
             header := app.name = "Codex" ? app.name " · ChatGPT Plus" : app.name " · Quota"
@@ -322,7 +323,8 @@ RenderDeckPreviews(outDir) {
                 + 2 * QuotaDeckPadPx()}
             ; A sample of the fixture behind the card, so the preview shows the live material.
             cardScene := LayeredSurface(), cardStore := NewBackdrop()
-            cardScene.RenderToSelf(rect.w, rect.h, GlassTextFixture.Bind(true))
+            cardStores.Push(cardStore)
+            cardScene.RenderToSelf(rect.w, rect.h, GlassTextFixture.Bind(true, rect.w, rect.h))
             BackdropCapture(cardStore, rect, cardScene.dc)
             cardScene.Dispose()
             frame := {rect: rect, full: rect, scale: 1, quota: q, icon: icons[i], badge: app.badge, name: app.name,
@@ -361,7 +363,8 @@ RenderDeckPreviews(outDir) {
                 hd.deck := frame.deck.Clone()
                 hd.rect := hd.full := {x: 0, y: 0, w: rect.w*2, h: rect.h*2}
                 hdScene := LayeredSurface(), hdStore := NewBackdrop()
-                hdScene.RenderToSelf(hd.rect.w, hd.rect.h, GlassTextFixture.Bind(true))
+                cardStores.Push(hdStore)
+                hdScene.RenderToSelf(hd.rect.w, hd.rect.h, GlassTextFixture.Bind(true, hd.rect.w, hd.rect.h))
                 BackdropCapture(hdStore, hd.rect, hdScene.dc)
                 hdScene.Dispose()
                 hd.backdrop := hdStore
@@ -384,5 +387,9 @@ RenderDeckPreviews(outDir) {
                 }
             }
         }
-    } finally DisposeDockIcons(icons)
+    } finally {
+        for cardStore in cardStores
+            FreeBackdrop(cardStore)
+        DisposeDockIcons(icons)
+    }
 }
