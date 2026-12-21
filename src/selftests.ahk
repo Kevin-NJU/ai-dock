@@ -386,6 +386,7 @@ TestDockGlass(checks, apps) {
     TestContextGlass(checks, apps.Length, wa, quotas, process)
     TestIconBreath(checks)
     TestQuotaDeck(checks)
+    TestPopoverUnfoldContinuity(checks)
     TestMagnificationGlass(checks, apps, wa, quotas, process)
     TestUnfoldingGlass(checks, process)
     TestIndicatorSpringAndDepth(checks, apps, wa, quotas, process)
@@ -673,6 +674,29 @@ TestRoutePanel(checks) {
     uiButtons := RouteButtonRects(uiProbe.RouteUiFrame(uiDisp), uiProbe.RouteUiLayout(uiProbe.RouteUiFrame(uiDisp)))
     Check(checks, RouteButtonHitTest(uiFrame, uiButtons[1].x + 5, uiButtons[1].y + 5,
         uiProbe.RouteUiLayout(uiProbe.RouteUiFrame(uiDisp))) = 1, "Route switch hit-tests once the callout is readable")
+    uiProbe.popGui := {Hwnd: 1}, uiProbe.popVisible := true, uiProbe.popDisplay := uiDisp, uiProbe.popMotion := 0, uiProbe.popT := 1
+    uiProbe.DefineProp("SetCodexRoute", {Call: (self, route) => self.clickedRoute := route})
+    uiDisp.edge := "top"
+    canvas := PopoverWindowRect(uiDisp.edge, uiDisp.fullRect, uiDisp.scale)
+    ClickRoute(x, y) => uiProbe.OnDockClick(0,
+        Round(y + rect.y - canvas.y) << 16 | Round(x + rect.x - canvas.x), 0x201, 1)
+    routeLayout := uiProbe.RouteUiLayout(uiProbe.RouteUiFrame(uiDisp))
+    routeInk := RenderToCachedBitmap(rect.w, rect.h, PaintRouteButtons.Bind(base, , routeLayout))
+    try {
+        left := uiButtons[1], right := uiButtons[2], gapX := Ceil(left.x + left.w)
+        y := Round(left.y + 3), dx := 6
+        ClickRoute(left.x + dx, y)
+        firstRoute := uiProbe.clickedRoute
+        ClickRoute(gapX, y)
+        gapRoute := uiProbe.clickedRoute
+        ClickRoute(right.x + dx, y)
+        Check(checks, firstRoute = "openai" && gapRoute = firstRoute && uiProbe.clickedRoute = "tangmao"
+            && RouteButtonHitTest(uiFrame, gapX, y, routeLayout) = 0
+            && TestPixelAlpha(routeInk, left.x + dx, y) > TestPixelAlpha(routeInk, gapX, y)
+            && TestPixelAlpha(routeInk, right.x + dx, y) = TestPixelAlpha(routeInk, gapX, y)
+            && GlassTextWidth(0, CodexRouteLabel("tangmao"), 10, 1) <= right.w,
+            "Painted route segments select OpenAI and TANGMAO; the track gap has no action")
+    } finally DisposeCachedBitmap(&routeInk)
 
     ; A stacked card has no three-line slot. The centre already reads "5H 88%".
     pair5h := q.lines[1].Clone(), pair5h.pct := 88, pair5h.value := "88%"
@@ -868,8 +892,8 @@ TestQuotaDeck(checks) {
         aligned := aligned && item.index = i && item.layer = agLayers[i] && item.hasIcon = (i = 1)
             && item.rRest = 54 && Abs(item.coreR - item.rRest * (1.0 - Min(0.12, (i - 1) * 0.032))) < 0.000001
             && Flat(item.xf) && item.cx = first.cx + layout.splitStepX * (i - 1)
-            && item.cy = layout.area.y + 108 && item.restCy = layout.baseY
-    Check(checks, layout.area.h = 256 && layout.baseY = layout.area.y + 108
+            && item.cy = layout.area.y + 112 && item.restCy = layout.baseY
+    Check(checks, layout.area.h = 256 && layout.baseY = layout.area.y + 112
         && Abs((first.cx + second.cx) / 2 - (layout.area.x + layout.area.w / 2)) <= 1 && second.r < first.r,
         "Resting stack is horizontally centered with front-to-back depth scaling")
     Check(checks, aligned, "One flat disc per source shares the horizontal centerline with the icon inside the first ring")
@@ -877,10 +901,12 @@ TestQuotaDeck(checks) {
     iconMark := QuotaDeckIconGeometry(restFrame, first)
     Check(checks, iconMark && Abs(iconMark.size - 0.59 * iconInner * Sqrt(2.0)) < 0.001,
         "Multi-layer centre icon fills the flat ring it sits in")
-    Check(checks, first.pill.y = layout.area.y + layout.area.h - 21 && first.pill.h = 16 && first.pill.w = 88
+    Check(checks, layout.track.h = 24 && layout.track.y - (layout.area.y + layout.stageH) = 8
+        && first.pill.y = layout.track.y + 2 && first.pill.h = 20 && first.pill.w = 101
         && first.pill.x + first.pill.w < second.pill.x && second.pill.x + second.pill.w <= layout.area.x + layout.area.w
-        && QuotaDeckHitTest(restFrame, second.pill.x + 4, second.pill.y + 9) = 2,
-        "Bottom source pills fit the stage and select their own layer")
+        && QuotaDeckHitDetail(restFrame, second.pill.x + 4, second.pill.y + 9).tab = 2
+        && !QuotaDeckHitTest(restFrame, first.pill.x + first.pill.w, first.pill.y + 9),
+        "Bottom source segments share the painted track, with no hit in the gap")
     selectedFrame := restFrame.Clone()
     selectedFrame.deck := {layers: agLayers, values: [1.0, 0.0], reveal: 1.0, hover: 1}
     selectedLayout := ComputeQuotaDeckLayout(selectedFrame), selected := selectedLayout.items[1]
@@ -942,16 +968,17 @@ TestQuotaDeck(checks) {
     switchDisp := {hover: 1, contentKey: "quota|switch", layers: agLayers, quota: qSweepQuota, fullRect: qRect, scale: 1}
     firstPill := qLayout.items[1].pill, secondPill := qLayout.items[2].pill
     firstX := firstPill.x + 4, firstY := firstPill.y + 9, secondX := secondPill.x + 4, secondY := secondPill.y + 9
-    switchProbe.UpdateQuotaDeckState(switchDisp, 1000, firstX, firstY)
-    switchProbe.UpdateQuotaDeckState(switchDisp, 1134, firstX, firstY)
-    switchProbe.UpdateQuotaDeckState(switchDisp, 1135, firstX, firstY)
+    switchProbe.UpdateQuotaDeckState(switchDisp, 1000, -1, -1)
+    switchProbe.UpdateQuotaDeckState(switchDisp, 1400, firstX, firstY)
+    switchProbe.UpdateQuotaDeckState(switchDisp, 1534, firstX, firstY)
+    switchProbe.UpdateQuotaDeckState(switchDisp, 1535, firstX, firstY)
     Check(checks, switchProbe.deckHoverLayer = 1 && switchProbe.deckCommitX = firstX
         && switchProbe.deckCommitY = firstY && Abs(secondX - firstX) > 5,
         "Three-layer hover records its stationary commit point")
-    switchProbe.UpdateQuotaDeckState(switchDisp, 1200, secondX, secondY)
-    switchProbe.UpdateQuotaDeckState(switchDisp, 1309, secondX, secondY)
+    switchProbe.UpdateQuotaDeckState(switchDisp, 1600, secondX, secondY)
+    switchProbe.UpdateQuotaDeckState(switchDisp, 1709, secondX, secondY)
     Check(checks, switchProbe.deckHoverLayer = 1, "Three-layer pointer movement holds the prior layer through 109 ms")
-    switchProbe.UpdateQuotaDeckState(switchDisp, 1310, secondX, secondY)
+    switchProbe.UpdateQuotaDeckState(switchDisp, 1710, secondX, secondY)
     Check(checks, switchProbe.deckHoverLayer = 2 && switchProbe.deckCommitX = secondX
         && switchProbe.deckCommitY = secondY, "Three-layer pill switch commits after 110 ms")
 
@@ -1062,10 +1089,12 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         probe.UpdateQuotaPopover(1, 1472, rect.x + p.x + 5, rect.y + p.y + 9)
         live := ComputeQuotaDeckLayout({rect: {x: 0, y: 0, w: rect.w, h: rect.h}, full: {x: 0, y: 0, w: rect.w, h: rect.h},
             scale: 1, deck: snapshot.deck, quota: q}).items[1]
-        px := Round(live.cx - (live.coreR - 9) * live.xf.m21), py := Round(live.cy - (live.coreR - 9) * live.xf.m22)
+        angle := 285 * 0.017453292519943295, arcR := live.coreR - Round(8.5)
+        px := Round(live.cx + arcR * Cos(angle)), py := Round(live.cy + arcR * Sin(angle))
+        canvas := PopoverWindowRect("top", rect, 1)
         Check(checks, cache.renders = 1 && probe.popCacheKey = key && probe.popDisplay = snapshot
             && probe.deckActive && !surface.lastBmp && TestPixelArgb(cache.image, icon.cx, icon.cy) = staticPixel
-            && TestPixelArgb(surface.image, px, py) != TestPixelArgb(cache.image, px, py),
+            && TestPixelArgb(surface.image, rect.x - canvas.x + px, rect.y - canvas.y + py) != TestPixelArgb(cache.image, px, py),
             "Moving deck reuses one static render and snapshot")
         probe.UpdateQuotaPopover(1, 1544, rect.x + p.x + 5, rect.y + p.y + 9)
         Check(checks, probe.lastDeckPaintAt = 1544, "Deck paints every frame instead of gating on 14 ms")
@@ -1122,7 +1151,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
             probe.UpdateQuotaPopover(direction, 3100, 0, 0)
             ; The popover window keeps one rectangle for the whole motion; the frame is drawn inside it.
             canvas := PopoverWindowRect("top", rect, 1)
-            xf := UnfoldContentTransform(cur, rect, 1.5)
+            xf := UnfoldContentTransform(cur, rect)
             px := cur.x - canvas.x + Round(xf.dx + icon.cx * xf.cs)
             py := cur.y - canvas.y + Round(xf.dy + icon.cy * xf.cs)
             Check(checks, cache.renders = 2 && surface.lastW = canvas.w && surface.lastH = canvas.h
@@ -1133,7 +1162,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         ; Another point of the motion, to make sure the content follows the frame inside the window.
         probe.popMotion := {from: 0.3, to: 1, start: 3200}
         probe.UpdateQuotaPopover(1, 3200, 0, 0)
-        cur2 := ComputePopoverAnimatedRect("top", rect, 1, 0.3), xf2 := UnfoldContentTransform(cur2, rect, 1.5)
+        cur2 := ComputePopoverAnimatedRect("top", rect, 1, 0.3), xf2 := UnfoldContentTransform(cur2, rect)
         px2 := cur2.x - canvas.x + Round(xf2.dx + icon.cx * xf2.cs), py2 := cur2.y - canvas.y + Round(xf2.dy + icon.cy * xf2.cs)
         Check(checks, surface.lastW = canvas.w && surface.lastH = canvas.h && TestPixelAlpha(surface.image, px2, py2) > 0
             && !TestPixelAlpha(surface.image, px2, 0), "Deck at another frame is drawn at its place inside the window")
@@ -1151,7 +1180,7 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         status := probe.popDisplay.fullRect
         ; A quota with lines but no layers is not a deck: it shows the plain status card, not an
         ; empty shell.
-        Check(checks, rect.w = 440 && rect.h = 300 && compact.w = 164 && compact.h = 40
+        Check(checks, rect.w = 440 && rect.h = 304 && compact.w = 164 && compact.h = 40
             && status.w = 164 && status.h = 40, "Deck and status snapshots size independently")
         stale := probe.BackdropStore("pop")
         scene := LayeredSurface()
@@ -1185,10 +1214,90 @@ TestQuotaDeckCache(checks, q, layers, layout) {
         probe.UpdateQuotaPopover(1, 3500, 200, 200)
         Check(checks, probe.popHover = 0 && probe.popMotion && probe.popMotion.to = 0,
             "Settings pointer ownership dismisses an overlapping popover")
+
+        probe.settingsWin := 0, probe.settings.popoverDelayMs := 80
+        probe.DefineProp("MaybeRefreshQuotaOnDemand", {Call: (*) => 0})
+        durs := ComputeAnimDurations(probe.settings)
+        probe.UpdateQuotaPopover(0, 5999, 0, 0)
+        probe.UpdateQuotaPopover(1, 6000, 0, 0)
+        probe.UpdateQuotaPopover(1, 6079, 0, 0)
+        waited := !probe.popVisible && !probe.popMotion
+        openAt := 6080
+        Loop 3 {
+            cycle := A_Index
+            probe.UpdateQuotaPopover(1, openAt, 0, 0)
+            motion := probe.popMotion
+            began := probe.popVisible && motion && motion.from = 0 && motion.to = 1 && probe.popT = 0
+            opened := 0
+            if began {
+                probe.UpdateQuotaPopover(1, motion.start + durs.popOpenMs / 4, 0, 0)
+                opened := probe.popT
+                probe.UpdateQuotaPopover(1, motion.start + durs.popOpenMs + 1, 0, 0)
+            }
+            Check(checks, waited && began && opened > 0 && opened < 1 && probe.popT = 1 && !probe.popMotion
+                && probe.popDisplay.hover = 1 && spyGui.shows = cycle && spyGui.hides = cycle,
+                "Hover round " cycle " starts from zero, advances and settles")
+            leave := (began ? motion.start : openAt) + durs.popOpenMs + 20
+            probe.UpdateQuotaPopover(0, leave, 0, 0)
+            closing := probe.popMotion
+            ; The cursor returns while the old window is still closing.
+            probe.UpdateQuotaPopover(1, leave + 20, 0, 0)
+            pending := probe.popVisible && closing && probe.popMotion = closing && closing.to = 0 && probe.popT < 1
+            probe.UpdateQuotaPopover(1, leave + durs.popCloseMs + 1, 0, 0)
+            waited := !probe.popVisible && !probe.popMotion && !probe.popDisplay && probe.popT = 0
+            Check(checks, pending && waited,
+                "Hover round " cycle " finishes close after fast re-entry")
+            openAt := leave + durs.popCloseMs + 2
+        }
     } finally {
         cache.Dispose()
         surface.Dispose()
         probe.ReleaseBackdrops()
+        hidden.Destroy()
+    }
+}
+
+TestPopoverUnfoldContinuity(checks) {
+    full := {x: 100, y: 100, w: 880, h: 608}, scale := 2
+    hidden := Gui("-Caption +ToolWindow +E0x80000 +E0x08000000")
+    cache := LayeredSurface(), surface := LayeredSurface()
+    try {
+        cache.RenderToSelf(full.w, full.h, (g) => GlassShape(g, 0, 0, full.w, full.h, 24, 0xFFFFFFFF))
+        for edge in ["top", "bottom", "left", "right"] {
+            canvas := PopoverWindowRect(edge, full, scale)
+            fullLocal := {x: full.x - canvas.x, y: full.y - canvas.y, w: full.w, h: full.h}
+            steps := []
+            motion := {from: 0, to: 1, start: 0}
+            for elapsed in [0.05, 0.10, 0.2, 0.4, 0.6, 0.8, 0.95, 1.0]
+                steps.Push(StepPopoverMotion(motion, elapsed * 220, 220, 140, 0).t)
+            ok := true, tail := ""
+            for samples in [steps, [0.95, 0.975, 0.99, 0.998, 1.0]] {
+                lastW := lastH := 0
+                for t in samples {
+                    r := ComputePopoverAnimatedRect(edge, full, scale, t)
+                    r.x -= canvas.x, r.y -= canvas.y
+                    xf := UnfoldContentTransform(r, fullLocal)
+                    surface.PresentUnfolding(cache, r, fullLocal, scale, t, 13, PopoverContentInset(), hidden.Hwnd, 1.0, 0, canvas)
+                    DllCall("gdi32\GdiFlush")
+                    cx := r.x + r.w // 2, cy := r.y + r.h // 2, w := h := 0
+                    Loop canvas.w
+                        w += NumGet(surface.bits, (cy * surface.w + A_Index - 1) * 4 + 3, "UChar") > 0
+                    Loop canvas.h
+                        h += NumGet(surface.bits, ((A_Index - 1) * surface.w + cx) * 4 + 3, "UChar") > 0
+                    ok := ok && w >= lastW && h >= lastH && Abs(w - xf.w) <= 1 && Abs(h - xf.h) <= 1
+                        && surface.lastW = canvas.w && surface.lastH = canvas.h
+                    if t = 1
+                        ok := ok && w = full.w && h = full.h && w - lastW <= 2 && h - lastH <= 2
+                    lastW := w, lastH := h
+                    if samples != steps
+                        tail .= " " w "x" h
+                }
+            }
+            Check(checks, ok && !DllCall("IsWindowVisible", "Ptr", hidden.Hwnd),
+                "Popover " edge " has monotonic painted size and a continuous tail:" tail)
+        }
+    } finally {
+        surface.Dispose(), cache.Dispose()
         hidden.Destroy()
     }
 }
@@ -1693,8 +1802,13 @@ TestTelemetryGlow(checks, wa, ctx, q, process) {
         probe.UpdateIsland(100, 0, 0)
         probe.UpdateQuotaPopover(-2, 100, 0, 0)
         islandBmp := probe.islandCacheBmp, popBmp := probe.popCacheBmp
+        popRect := probe.popDisplay.fullRect, bounds := PopoverWindowRect("top", popRect, 1)
+        px := popRect.w // 2, py := popRect.h // 2
+        presented := TestPixelArgb(probe.popSurface.image, popRect.x - bounds.x + px, popRect.y - bounds.y + py)
+        probe.UpdateQuotaPopover(-2, 101, 0, 0)
         Check(checks, islandBmp && popBmp && islandBmp = probe.islandCacheBmp && popBmp = probe.popCacheBmp
-            && probe.islandSurface.lastBmp = islandBmp && probe.popSurface.lastBmp = popBmp,
+            && probe.islandSurface.lastBmp = islandBmp && presented = TestPixelArgb(popBmp, px, py)
+            && probe.popSurface.lastW = bounds.w && probe.popSurface.lastH = bounds.h,
             "Island and popover composite reuse")
         probe.islandMotion := {from: 0.25, to: 1, start: 500}
         probe.popMotion := {from: 0.25, to: 1, start: 500}
@@ -1713,8 +1827,12 @@ TestTelemetryGlow(checks, wa, ctx, q, process) {
         hovered := probe.UpdateMemoryIsland(700, r.x + 35, r.y + 35)
         probe.UpdateQuotaPopover(-3, 700, r.x + 35, r.y + 35)
         memBmp := probe.memIslandCacheBmp, popBmp := probe.popCacheBmp
+        popRect := probe.popDisplay.fullRect, bounds := PopoverWindowRect("top", popRect, 1)
+        px := popRect.w // 2, py := popRect.h // 2
+        presented := TestPixelArgb(probe.popSurface.image, popRect.x - bounds.x + px, popRect.y - bounds.y + py)
+        probe.UpdateQuotaPopover(-3, 701, r.x + 35, r.y + 35)
         Check(checks, hovered && memBmp && popBmp && memBmp = probe.memIslandCacheBmp && popBmp = probe.popCacheBmp
-            && probe.memIslandSurface.lastBmp = memBmp && probe.popSurface.lastBmp = popBmp
+            && probe.memIslandSurface.lastBmp = memBmp && presented = TestPixelArgb(popBmp, px, py)
             && !DllCall("IsWindowVisible", "Ptr", memory.Hwnd) && !DllCall("IsWindowVisible", "Ptr", pop.Hwnd),
             "Memory hover and hidden composite reuse")
         probe.memoryCache := EmptyMemoryCache(), probe.memoryCache.running := 1

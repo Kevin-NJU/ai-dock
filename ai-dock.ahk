@@ -25,9 +25,7 @@ DeckTubePlainDraws := 0
 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION := 0x2
 TIMER_ALL_ACCESS := 0x1F0003
 FrameWaitTimer := 0
-QuotaDeckPadPx() => 22
-ROUTE_TRACK_PAD_PX := 2
-ROUTE_TRACK_GAP_PX := 6
+QuotaDeckPadPx() => 24
 GlassTintPct := 100
 frameProfile := Map()
 OnError(HandleDockError)
@@ -486,7 +484,7 @@ PaceInfo(pct, timePct) {
 ComputePopoverRect(edge, dockRect, cardRect, wa, scale, lineCount, popW := 316, popH := 0, avoid := 0) {
     S(px) => Round(px * scale)
     if popH = 0
-        popH := 2 * QuotaDeckPadPx()
+        popH := 44
     w := S(popW), h := S(popH)
     gap := margin := S(10)
     x := dockRect.x + cardRect.x + (cardRect.w - w) // 2
@@ -572,17 +570,12 @@ QuotaMeter(g, x, y, w, h, pct, track, fill, depth := 0) {
     }
 }
 
-; The rectangle a popover keeps for its whole motion. It covers the full card, the frame at the
-; start of the motion and the spring overshoot at its end, so the window never changes size
-; while the card unfolds or folds.
+; The fixed window contains both endpoints of the popover motion.
 PopoverWindowRect(edge, fullRect, scale) {
-    left := fullRect.x, top := fullRect.y
-    right := fullRect.x + fullRect.w, bottom := fullRect.y + fullRect.h
-    for t in [0, 1.2] {
-        r := ComputePopoverAnimatedRect(edge, fullRect, scale, t)
-        left := Min(left, r.x), top := Min(top, r.y)
-        right := Max(right, r.x + r.w), bottom := Max(bottom, r.y + r.h)
-    }
+    start := ComputePopoverAnimatedRect(edge, fullRect, scale, 0)
+    left := Min(fullRect.x, start.x), top := Min(fullRect.y, start.y)
+    right := Max(fullRect.x + fullRect.w, start.x + start.w)
+    bottom := Max(fullRect.y + fullRect.h, start.y + start.h)
     return {x: left, y: top, w: right - left, h: bottom - top}
 }
 
@@ -1880,25 +1873,10 @@ class LayeredSurface {
 
     ; Copies the premultiplied pixels of another surface with GDI. Resampling the same
     ; pixels through GDI+ costs several times more for the same result.
-    AlphaBlit(srcSurface, dx, dy, dw, dh, sw, sh, alpha := 1.0, g := 0, clipPath := 0) {
+    AlphaBlit(srcSurface, dx, dy, dw, dh, sw, sh, alpha, g) {
         ; GDI+ queues its own writes to these pixels, so they have to land before GDI reads them.
-        if g
-            Gp("Flush", "Ptr", g, "Int", 1)
-        ; The saved state carries the clip and the stretch mode, so nothing GDI changes here
-        ; leaks into the next drawing operation.
-        saved := DllCall("gdi32\SaveDC", "Ptr", this.dc)
-        try {
-            if clipPath {
-                region := 0, hrgn := 0
-                Gp("CreateRegionPath", "Ptr", clipPath, "Ptr*", &region)
-                try Gp("GetRegionHRgn", "Ptr", region, "Ptr", g, "Ptr*", &hrgn)
-                finally Gp("DeleteRegion", "Ptr", region)
-                DllCall("gdi32\SelectClipRgn", "Ptr", this.dc, "Ptr", hrgn)
-                if hrgn
-                    DllCall("gdi32\DeleteObject", "Ptr", hrgn)
-            }
-            AlphaBlitPixels(this.dc, srcSurface.dc, dx, dy, dw, dh, 0, 0, sw, sh, alpha)
-        } finally DllCall("gdi32\RestoreDC", "Ptr", this.dc, "Int", saved)
+        Gp("Flush", "Ptr", g, "Int", 1)
+        AlphaBlitPixels(this.dc, srcSurface.dc, dx, dy, dw, dh, 0, 0, sw, sh, alpha)
     }
 
     ; `bounds` is the rectangle of the window on the screen. With it, `rect` is the place of the
@@ -1957,7 +1935,7 @@ class LayeredSurface {
         if !srcSurface || !srcSurface.dc || !srcSurface.image
             return false
         framed := !!bounds
-        if t >= 0.995 && curRect.w = fullRect.w && curRect.h = fullRect.h
+        if curRect.w = fullRect.w && curRect.h = fullRect.h && UnfoldContentAlpha(t) = 1
             return this.PresentCachedGlow(srcSurface, curRect, scale, radius,
                 inset, hwnd, windowAlpha, overlayPainter, bounds)
         if !bounds
@@ -1976,32 +1954,21 @@ class LayeredSurface {
             Gp("SetCompositingQuality", "Ptr", g, "Int", 1)
             Gp("SetSmoothingMode", "Ptr", g, "Int", 4)
             Gp("SetPixelOffsetMode", "Ptr", g, "Int", 4)
-            p := inset * scale
-            ; The glass is part of the static layer, so the scaled copy already fades out at its
-            ; outline; a plate drawn under it would put a hard edge back.
             contentA := UnfoldContentAlpha(t)
-            xf := UnfoldContentTransform(curRect, fullRect, p)
-            w := Max(1, xf.w), h := Max(1, xf.h)
-            r := Max(1, Min(radius * scale * xf.cs, w / 2, h / 2))
-            sx := ox + xf.dx, sy := oy + xf.dy
-            shellPath := CreateRoundedRectPath(sx, sy, w, h, r)
-            try {
-                ; The content follows the frame that is on screen and fades in from the first frame, so
-                ; the card is never blank and the shell never crops it. One transform drives both the
-                ; static layer and the overlay painter, so the two cannot drift apart.
-                if contentA > 0.01 {
-                    Gp("SetClipPath", "Ptr", g, "Ptr", shellPath, "Int", 0)
-                    try {
-                        this.AlphaBlit(srcSurface, sx, sy, xf.w, xf.h, fullRect.w, fullRect.h, contentA, g, shellPath)
-                        if overlayPainter {
-                            p0 := FrameLogOn() ? QpcMs() : 0
-                            this.PaintOverlay(overlayPainter, sx, sy, w, h, Max(1, r - 1), sx, sy, xf.cs)
-                            ProfEnd("overlayPaint", p0)
-                        }
-                    } finally Gp("ResetClip", "Ptr", g)
+            if contentA > 0.01 {
+                ; The cache already includes the rounded shell. Scale its pixels and the overlay
+                ; together; the inset belongs only to the overlay clip in both drawing paths.
+                xf := UnfoldContentTransform(curRect, fullRect)
+                sx := ox + xf.dx, sy := oy + xf.dy, p := inset * scale * xf.cs
+                this.AlphaBlit(srcSurface, sx, sy, xf.w, xf.h, fullRect.w, fullRect.h, contentA, g)
+                if overlayPainter {
+                    p0 := FrameLogOn() ? QpcMs() : 0
+                    this.PaintOverlay(overlayPainter, sx + p, sy + p, xf.w - 2 * p, xf.h - 2 * p,
+                        radius * scale * xf.cs, sx, sy, xf.cs)
+                    ProfEnd("overlayPaint", p0)
                 }
-                Gp("Flush", "Ptr", g, "Int", 1)
-            } finally Gp("DeletePath", "Ptr", shellPath)
+            }
+            Gp("Flush", "Ptr", g, "Int", 1)
             this.lastW := bounds.w, this.lastH := bounds.h
             return this.SetAlpha(bounds, hwnd, windowAlpha)
         } finally {
@@ -2965,14 +2932,15 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
     labelText := QuotaRowTag(row), valueText := TelemetryUiText(row.value)
     resetText := TelemetryUiText(row.reset)
     routeUi := frame.HasOwnProp("routeUi") && frame.routeUi
-    labelH := S(16), valueH := S(22), resetH := S(15)
-    toggleH := routeUi ? S(20) + S(5) : 0
-    updatedH := routeUi ? S(14) : 0
+    labelH := S(16), valueH := S(20), resetH := S(16)
+    toggleH := routeUi ? S(8) + S(24) : 0
+    updatedH := routeUi ? S(16) : 0
     boxH := labelH + valueH + resetH + toggleH + updatedH
-    gap := S(4)
+    gap := S(8)
     labelSize := S(11), valueSize := S(15), resetSize := S(10)
     pad := S(4)
-    boxW := routeUi ? S(112) : S(48)
+    minW := S(routeUi ? 120 : 48)
+    boxW := minW
     boxW := Max(boxW, Ceil(GlassTextWidth(g, labelText, labelSize, 1)) + pad)
     boxW := Max(boxW, Ceil(GlassTextWidth(g, valueText, valueSize, 1)) + pad)
     boxW := Max(boxW, Ceil(GlassTextWidth(g, resetText, resetSize, 0)) + pad)
@@ -3000,18 +2968,16 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
             else
                 break
         }
-        boxW := Max(S(48), Ceil(GlassTextWidth(g, labelText, labelSize, 1)) + pad)
+        boxW := Max(minW, Ceil(GlassTextWidth(g, labelText, labelSize, 1)) + pad)
         boxW := Max(boxW, Ceil(GlassTextWidth(g, valueText, valueSize, 1)) + pad)
         boxW := Max(boxW, Ceil(GlassTextWidth(g, resetText, resetSize, 0)) + pad)
-        ; The route switch keeps its width: the text shrinks, the toggle does not.
-        boxW := Max(boxW, routeUi ? S(112) : S(48))
     }
     extras := QuotaDeckExtrasRect(frame, layout)
-    pillTop := area.y + area.h - S(23)
+    stageBottom := area.y + layout.stageH
     Fits(x, y, w, h) {
         if x < area.x + S(1) || x + w > area.x + area.w - S(1)
             return false
-        if y < area.y + S(4) || y + h > pillTop
+        if y < area.y + S(4) || y + h > stageBottom
             return false
         if extras && x < extras.x + extras.w + S(4) && x + w + S(4) > extras.x
             && y < extras.y + extras.h + S(4) && y + h + S(4) > extras.y
@@ -3059,7 +3025,7 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
     ; switch and its update time add information in a compact slot.
     if !routeUi
         return 0
-    compactW := S(112)
+    compactW := minW
     compactH := toggleH + updatedH
     for candidate in [[anchorX + arcOuter + gap, anchorY - compactH / 2],
         [anchorX - arcOuter - gap - compactW, anchorY - compactH / 2],
@@ -3081,7 +3047,7 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
     alpha := QuotaCalloutAlpha(frame, layout, item, alpha)
     if alpha <= 0.01
         return
-    box := QuotaCalloutBox(g, frame, layout, item, petal)
+    box := QuotaCalloutBox(0, frame, layout, item, petal)
     if !IsObject(box)
         return
     ; The switch is painted and hit-tested from the same lift, so what is on screen can be clicked.
@@ -3097,7 +3063,7 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
     if frame.HasOwnProp("routeUi") && frame.routeUi {
         q := frame.HasOwnProp("quota") ? frame.quota : 0
         updated := "Updated " TelemetryUiText(q ? q.updatedAt : "", "--")
-        GlassText(g, updated, x, y + box.h - S(14), box.w, S(14), S(9), 0, ScaleArgbAlpha(0xFFCDD6E0, alpha))
+        GlassText(g, updated, x, y + box.h - S(16), box.w, S(16), S(9), 0, ScaleArgbAlpha(0xFFCDD6E0, alpha))
     }
 }
 
@@ -3127,8 +3093,7 @@ PaintGlassQuotaDeck(frame, g, layout := 0) {
     ProfEnd("deckLayout", pL)
     Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
     try {
-        clipH := area.h - (layout.items.Length = 1 ? 0 : Round(24 * frame.scale))
-        Gp("SetClipRect", "Ptr", g, "Float", area.x, "Float", area.y, "Float", area.w, "Float", clipH, "Int", 1)
+        Gp("SetClipRect", "Ptr", g, "Float", area.x, "Float", area.y, "Float", area.w, "Float", layout.stageH, "Int", 1)
         ; Rings first, then the soft centre veil, then the readout on top so it stays crisp.
         pA := FrameLogOn() ? QpcMs() : 0
         for i, item in ordered
@@ -3160,8 +3125,7 @@ PaintGlassQuotaDeck(frame, g, layout := 0) {
             Integer(parts[2]), deck.lifts[calloutKey])
     }
     pP := FrameLogOn() ? QpcMs() : 0
-    for item in layout.items
-        PaintQuotaDeckPill(frame, g, item, layout.activeIdx)
+    PaintQuotaDeckTabs(frame, g, layout)
     ProfEnd("deckPills", pP)
 }
 
@@ -6541,7 +6505,7 @@ class AIDock {
     RouteUiPoint(disp, animRect, px, py) {
         x := px - animRect.x, y := py - animRect.y
         if animRect.w != disp.fullRect.w || animRect.h != disp.fullRect.h {
-            xf := UnfoldContentTransform(animRect, disp.fullRect, PopoverContentInset() * disp.scale)
+            xf := UnfoldContentTransform(animRect, disp.fullRect)
             x := (x - xf.dx) / xf.cs, y := (y - xf.dy) / xf.cs
         }
         return {x: x, y: y}
@@ -6662,6 +6626,8 @@ class AIDock {
         sig := Round(deck.reveal * 10000) "|" deck.hover
         if deck.HasOwnProp("petal")
             sig .= "|" deck.petal
+        if deck.HasOwnProp("tab")
+            sig .= "|" deck.tab
         if deck.HasOwnProp("petalT")
             sig .= "|" Round(deck.petalT * 10000)
         if deck.HasOwnProp("lifts")
@@ -6719,7 +6685,8 @@ class AIDock {
             previousLifts[liftKey] := liftState.val
         disp.deck.lifts := previousLifts
         hitFrame := {rect: r, full: r, scale: disp.scale, quota: disp.quota, deck: disp.deck}
-        hit := tracking ? QuotaDeckHitDetail(hitFrame, x, y) : {index: 0, petal: 0}
+        hit := tracking ? QuotaDeckHitDetail(hitFrame, x, y) : {index: 0, petal: 0, tab: 0}
+        disp.deck.tab := hit.tab
         rawTarget := hit.index
         if tracking && rawTarget && hit.petal && rawTarget = this.deckHoverLayer && hit.petal = this.deckPetal
             this.deckLeftAt := now
@@ -6997,6 +6964,7 @@ class AIDock {
 
 
     UpdateQuotaPopover(hover, now, mx := unset, my := unset, settingsAnim := false) {
+        openingAt := 0
         effectiveHover := ((hover <= 0 && hover != -2 && hover != -3) || this.dragging || !this.dockState.expanded || this.expandT < 0.85) ? 0 : hover
         if this.HasOwnProp("settingsWin") && this.settingsWin && this.settingsWin.visible && !this.settingsWin.closing
             && IsSet(mx) && IsSet(my) && DockContains(this.settingsWin.curRect, mx, my)
@@ -7006,15 +6974,10 @@ class AIDock {
             this.popSince := now
             if effectiveHover = 0
                 this.StartPopoverDismiss(now)
-            else if this.popDisplay && this.popDisplay.hover = effectiveHover && this.popVisible {
-                ; Returning to the icon that is already shown must not start a 1 to 1 animation.
-                if this.popT < 1
-                    this.popMotion := {from: this.popT, to: 1, start: now}
-            } else if this.popVisible && this.popMotion && this.popMotion.to = 0
-                ; Keep the open card visible through the dwell for the next target.
-                this.popMotion := {from: this.popT, to: 1, start: now}
         }
-        if effectiveHover != 0 {
+        ; Keep any new hover pending through the close. A real leave/re-entry needs a fresh open;
+        ; moving directly between icons can still reuse the visible window.
+        if effectiveHover != 0 && !(this.popMotion && this.popMotion.to = 0) {
             hasQuota := effectiveHover = -3 || effectiveHover = -2 || this.quotas.Has(this.apps[effectiveHover].name)
             if this.popDisplay && this.popDisplay.hover = effectiveHover && this.popVisible {
                 snapshotKey := this.PopoverSnapshotKey(effectiveHover)
@@ -7024,9 +6987,9 @@ class AIDock {
                     this.popDisplay.snapshotKey := snapshotKey
                     this.popKey := "", this.popShapeKey := ""
                 }
-                if (!this.popMotion && this.popT < 1) || (this.popMotion && this.popMotion.to = 0)
-                    this.popMotion := {from: this.popT, to: 1, start: now}
             } else if now - this.popSince >= this.PopoverDwellMs(hasQuota) {
+                if !this.popVisible
+                    openingAt := NowMs()
                 if hasQuota && effectiveHover != -3
                     this.MaybeRefreshQuotaOnDemand(now)
                 this.popDisplay := this.BuildPopoverSnapshot(effectiveHover)
@@ -7034,10 +6997,9 @@ class AIDock {
                 if !this.popVisible {
                     canvas := PopoverWindowRect(this.popDisplay.edge, this.popDisplay.fullRect, this.popDisplay.scale)
                     this.popSurface.Preallocate(canvas.w, canvas.h)
-                    ; Sample before the first paint and start the unfold after that work.
+                    ; Freeze one sample before showing the window.
                     dockHwnd := this.HasOwnProp("gui") && this.gui ? this.gui.Hwnd : 0
-                    if BackdropRefresh(this.BackdropStore("pop"), this.popDisplay.fullRect, now, 0, dockHwnd)
-                        now := NowMs()
+                    BackdropRefresh(this.BackdropStore("pop"), this.popDisplay.fullRect, now, 0, dockHwnd)
                     this.popT := 0
                     this.popMotion := {from: 0, to: 1, start: now}
                 }
@@ -7047,7 +7009,7 @@ class AIDock {
         if this.popMotion {
             durs := ComputeAnimDurations(this.settings)
             step := StepPopoverMotion(this.popMotion, now, durs.popOpenMs, durs.popCloseMs,
-                this.settings.jellyBounce, this.settings.jellyBounce)
+                0, this.settings.jellyBounce)
             this.popT := step.t
             if step.done {
                 closing := this.popMotion.to = 0
@@ -7122,55 +7084,53 @@ class AIDock {
         if routeLive && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
             && deckSig = this.lastPopDeckSig && this.HasOwnProp("lastRoutePaintAt")
             && now - this.lastRoutePaintAt < routeGap
-            return this.MovePopover(animRect, alphaByte, key)
+            return this.MovePopover(canvas, alphaByte, key)
         if !routeLive && disp.deck && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
             && !this.deckActive && deckSig = this.lastPopDeckSig && glintBucket = this.popGlintBucket
-            return this.MovePopover(animRect, alphaByte, key)
-        if disp.deck || routeLive || this.popMotion || this.popT != 1 {
-            deckOverlay := 0
-            if disp.deck || routeLive {
-                deck := disp.deck
-                if deck && this.popT < 0.995 {
-                    deck := deck.Clone()
-                    deck.contentA := UnfoldContentAlpha(this.popT)
-                    deck.reveal *= deck.contentA
-                }
-                deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
-                    icon: disp.icon, badge: disp.badge,
-                    surfaceDepth: depth, route: route, routeUi: routeLive, nowMs: now,
-                    tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
-                    routeMix: this.RouteMix(now), routeBtn: this.routeBtn}
-                deckOverlay := PaintGlassPopoverOverlay.Bind(deckFrame)
+            return this.MovePopover(canvas, alphaByte, key)
+        if !disp.deck && !this.popMotion && shapeKey = this.popShapeKey
+            return this.MovePopover(canvas, alphaByte, key)
+        deckOverlay := 0
+        if disp.deck || routeLive {
+            deck := disp.deck
+            contentA := UnfoldContentAlpha(this.popT)
+            if deck && contentA < 1 {
+                deck := deck.Clone()
+                deck.contentA := contentA
+                deck.reveal *= contentA
             }
-            radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
-            p0 := FrameLogOn() ? QpcMs() : 0
-            this.popSurface.PresentUnfolding(this.popCache, anim, full, disp.scale, this.popT,
-                radius, PopoverContentInset(), this.popGui.Hwnd, alphaByte / 255.0, deckOverlay, canvas)
-            ProfEnd("popPresent", p0)
-            if disp.deck
-                this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig, this.popGlintBucket := glintBucket
-            if routeLive
-                this.lastRoutePaintAt := now
-        } else if shapeKey = this.popShapeKey && this.popSurface.lastBmp
-            return this.MovePopover(animRect, alphaByte, key)
-        else {
-            p0 := FrameLogOn() ? QpcMs() : 0
-            this.popSurface.PresentBitmap(this.popCacheBmp, anim, this.popGui.Hwnd, alphaByte / 255.0, !!this.popMotion, canvas)
-            ProfEnd("popPresent", p0)
+            deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
+                icon: disp.icon, badge: disp.badge,
+                surfaceDepth: depth, route: route, routeUi: routeLive, nowMs: now,
+                tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
+                routeMix: this.RouteMix(now), routeBtn: this.routeBtn}
+            deckOverlay := PaintGlassPopoverOverlay.Bind(deckFrame)
         }
+        radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
+        p0 := FrameLogOn() ? QpcMs() : 0
+        this.popSurface.PresentUnfolding(this.popCache, anim, full, disp.scale, this.popT,
+            radius, PopoverContentInset(), this.popGui.Hwnd, alphaByte / 255.0, deckOverlay, canvas)
+        ProfEnd("popPresent", p0)
+        if disp.deck
+            this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig, this.popGlintBucket := glintBucket
+        if routeLive
+            this.lastRoutePaintAt := now
         if !this.popVisible {
+            motion := this.popMotion
             this.popGui.Show("NA x" canvas.x " y" canvas.y " w" canvas.w " h" canvas.h)
             this.popVisible := true
             this.EnsureTopmost(true, now)
+            ; The first presented frame is t=0. Sampling and cache preparation live outside
+            ; the animation clock, even if the backdrop capture failed.
+            if openingAt && this.popMotion = motion
+                motion.start := now + (NowMs() - openingAt)
         }
         this.popKey := key, this.popShapeKey := shapeKey
     }
 
     ; The magnification moves the popover anchor every frame. When nothing else about the popover
     ; changed, re-presenting the surface that is already painted costs a fraction of a full repaint.
-    MovePopover(animRect, alphaByte, key) {
-        disp := this.popDisplay
-        canvas := PopoverWindowRect(disp.edge, disp.fullRect, disp.scale)
+    MovePopover(canvas, alphaByte, key) {
         if key != this.popKey && this.popVisible && this.popSurface.lastW = canvas.w
             && this.popSurface.lastH = canvas.h
             this.popSurface.SetAlpha(canvas, this.popGui.Hwnd, alphaByte / 255.0)
@@ -7362,7 +7322,7 @@ class AIDock {
         overSettings := this.settingsWin && this.settingsWin.visible && !this.settingsWin.closing
             && DockContains(this.settingsWin.curRect, mx, my)
         overPopover := false
-        if !inside && !overSettings && this.popVisible && this.popDisplay {
+        if !inside && !overSettings && this.popVisible && this.popDisplay && !(this.popMotion && this.popMotion.to = 0) {
             popRect := ComputePopoverAnimatedRect(this.popDisplay.edge, this.popDisplay.fullRect, this.popDisplay.scale, this.popT)
             overPopover := DockContains(popRect, mx, my)
             inside := overPopover
@@ -7451,7 +7411,7 @@ class AIDock {
                 hover := this.popDisplay.hover
             if !this.contextMenuOpen {
                 p0 := FrameLogOn() ? QpcMs() : 0
-                this.UpdateQuotaPopover(hover, now, mx, my, settingsAnim)
+                this.UpdateQuotaPopover(hover, NowMs(), mx, my, settingsAnim)
                 ProfEnd("popover", p0)
             }
             yieldActive := this.settingsWin && this.settingsWin.visible && !this.settingsWin.closing
@@ -7976,7 +7936,7 @@ class AIDock {
     OnDockClick(wParam, lParam, msg, hwnd) {
         if hwnd = this.popGui.Hwnd {
             if this.popVisible && this.popDisplay && this.popDisplay.HasOwnProp("routeUi") && this.popDisplay.routeUi
-                && this.popT >= 0.995 {
+                && !this.popMotion && this.popT = 1 {
                 lx := lParam & 0xFFFF, ly := (lParam >> 16) & 0xFFFF
                 disp := this.popDisplay
                 rect := ComputePopoverAnimatedRect(disp.edge, disp.fullRect, disp.scale, this.popT)

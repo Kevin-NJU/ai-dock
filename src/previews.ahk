@@ -282,6 +282,32 @@ PreviewGlassText(frame, outDir, png) {
         }
     }
 }
+
+RenderPopoverPolishPreview(frame, outDir, png, name, light) {
+    hd := frame.Clone(), hd.scale := 2
+    hd.rect := hd.full := {x: 48, y: 48, w: frame.rect.w * 2, h: frame.rect.h * 2}
+    hd.backdrop := NewBackdrop()
+    w := hd.rect.w + 96, h := hd.rect.h + 96
+    scene := LayeredSurface(), card := shot := 0
+    Compose(g) {
+        Gp("DrawImageRectI", "Ptr", g, "Ptr", scene.image, "Int", 0, "Int", 0, "Int", w, "Int", h)
+        Gp("DrawImageRectI", "Ptr", g, "Ptr", card, "Int", hd.rect.x, "Int", hd.rect.y, "Int", hd.rect.w, "Int", hd.rect.h)
+    }
+    try {
+        scene.RenderToSelf(w, h, GlassTextFixture.Bind(light, w, h))
+        if !BackdropCapture(hd.backdrop, hd.rect, scene.dc)
+            throw Error("Missing polish preview backdrop")
+        card := RenderToCachedBitmap(hd.rect.w, hd.rect.h, PaintQuotaPopover.Bind(hd))
+        shot := RenderToCachedBitmap(w, h, Compose)
+        Gp("SaveImageToFile", "Ptr", shot, "WStr", outDir "\polish-" name ".png", "Ptr", png, "Ptr", 0)
+    } finally {
+        DisposeCachedBitmap(&shot)
+        DisposeCachedBitmap(&card)
+        FreeBackdrop(hd.backdrop)
+        scene.Dispose()
+    }
+}
+
 RenderDeckPreviews(outDir) {
     Row(label, pct, value, reset, timePct, source, group, window := "single") => {label: label, pct: pct,
         value: value, reset: reset, timePct: timePct, source: source, group: group, window: window}
@@ -343,6 +369,12 @@ RenderDeckPreviews(outDir) {
                 try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\" view[1] ".png", "Ptr", png, "Ptr", 0)
                 finally DisposeCachedBitmap(&bmp)
             }
+            if app.name = "Antigravity" {
+                frame.deck := {layers: layers, values: [0.0, 0.0], reveal: 1.0, hover: 0}
+                RenderPopoverPolishPreview(frame, outDir, png, "dual-light", true)
+                frame.deck := {layers: layers, values: [0.0, 1.0], reveal: 1.0, hover: 2, tab: 2}
+                RenderPopoverPolishPreview(frame, outDir, png, "dual-dark", false)
+            }
             ; A lifted petal has to be rendered too, otherwise the callout placement never gets eyes on it.
             for hoverIndex in (layers.Length = 1 ? [1] : [1, 2]) {
                 for petal in [1, 2] {
@@ -351,6 +383,12 @@ RenderDeckPreviews(outDir) {
                         values.Push(A_Index = hoverIndex ? 1.0 : 0.0)
                     frame.deck := {layers: layers, values: values, reveal: 1.0, hover: hoverIndex,
                         lifts: Map(hoverIndex "|" petal, 1.0), calloutKey: hoverIndex "|" petal}
+                    if routeUi && petal = 1 {
+                        selected := frame.Clone()
+                        selected.route := "tangmao", selected.routeMix := 1.0
+                        selected.routeBtn := {sel: [0.0, 1.0], press: [0.0, 0.0], hot: [0.0, 0.0]}
+                        RenderPopoverPolishPreview(selected, outDir, png, "codex-route", false)
+                    }
                     bmp := RenderToCachedBitmap(rect.w, rect.h, PaintQuotaPopover.Bind(frame))
                     try Gp("SaveImageToFile", "Ptr", bmp, "WStr",
                         outDir "\" app.badge "-callout-" hoverIndex "-" petal ".png", "Ptr", png, "Ptr", 0)

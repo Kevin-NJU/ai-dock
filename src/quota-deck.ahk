@@ -129,12 +129,12 @@ OrderQuotaLayers(appName, layers, state, now, path := "") {
     return layers
 }
 
-QuotaDeckHeight(layerCount) => layerCount = 0 ? 0 : (layerCount = 1 ? 220 : 256)
+QuotaDeckHeight(layerCount) => layerCount = 0 ? 0 : (layerCount = 1 ? 224 : 256)
 
 ; A single ring only needs room for itself and the extras parked beside it, so its popover is
 ; narrower; a stacked deck keeps the full width for the sources that sit side by side. The Codex
 ; ring carries the route switch in its callout, which needs a wider slot beside the ring.
-QuotaDeckWidth(layerCount, routeUi := false) => layerCount = 1 ? (routeUi ? 468 : 424) : 440
+QuotaDeckWidth(layerCount, routeUi := false) => layerCount = 1 ? (routeUi ? 512 : 424) : 440
 
 ; Radial room the outer short-window arc adds beyond the core disc radius.
 DeckOuterBand(e, scale) => 1.3 * DeckTubeWidth(DeckStroke(e, scale), scale) - 3.5 * scale
@@ -147,7 +147,7 @@ QuotaDeckArea(frame) {
     full := frame.HasOwnProp("full") ? frame.full : frame.rect
     top := S(QuotaDeckPadPx())
     bottom := S(QuotaDeckPadPx())
-    return {x: S(12), y: top, w: full.w - S(24), h: full.h - top - bottom}
+    return {x: S(16), y: top, w: full.w - S(16) * 2, h: full.h - top - bottom}
 }
 
 ; How visible a petal's callout is: it follows the lift and fades while any ring is travelling.
@@ -185,28 +185,25 @@ ComputeQuotaDeckLayout(frame) {
     }
     if n = 1 {
         rRest := S(60), rExtract := S(86)
-        ; The ring sits a hair below the exact centre: a lifted band reaches about 104 px out, so a
-        ; ring on the centre line would run into the top of the stage once the deck got shorter.
-        restCx := area.x + area.w / 2, restCy := area.y + Round(area.h / 2) + S(1)
-        targetCx := restCx, targetCy := restCy - S(2)
+        restCx := area.x + area.w / 2, restCy := area.y + area.h / 2
+        targetCx := restCx, targetCy := restCy
         appear := QuotaDeckLayerAppear(deck, 1)
         t := deck.values.Length >= 1 ? deck.values[1] : 0.0
         e := Min(1.0, Max(0.0, t))
-        cy := restCy + (targetCy - restCy) * e
         appearScale := 0.84 + 0.16 * appear
         coreR := (rRest + (rExtract - rRest) * e) * appearScale
         r := coreR + DeckOuterBand(e, scale) * appearScale
-        items.Push({index: 1, layer: deck.layers[1], hasIcon: true, cx: restCx, cy: cy, restCx: restCx,
+        items.Push({index: 1, layer: deck.layers[1], hasIcon: true, cx: restCx, cy: restCy, restCx: restCx,
             restCy: restCy, r: r, coreR: coreR, restCoreR: rRest * appearScale,
             extractCoreR: rExtract * appearScale,
             rRest: rRest, t: t, e: e,
             appear: appear,
             xf: ComputeDiscTransform3D(0, 0, 0), roll: 0.0, rollDeg: 0.0, pill: 0})
         return {area: area, items: items, maxT: maxT, activeIdx: activeIdx,
-            targetCx: targetCx, targetCy: targetCy, splitBaseX: restCx, splitStepX: 0,
+            targetCx: targetCx, targetCy: targetCy, splitBaseX: restCx, splitStepX: 0, track: 0, stageH: area.h,
             ; The side extras park outside the fully extracted ring, so they stay put while the ring
             ; grows and shrinks underneath them.
-            extrasSlot: {right: restCx - (rExtract + DeckOuterBand(1, scale)) - S(6), cy: restCy}}
+            extrasSlot: {right: restCx - (rExtract + DeckOuterBand(1, scale)) - S(8), cy: restCy}}
     }
     ; Sources sit side by side and keep their slot; selecting one only grows it in place.
     rRest := n <= 3 ? S(54) : Max(S(42), S(56 - n * 2)), rExtract := S(79)
@@ -217,11 +214,13 @@ ComputeQuotaDeckLayout(frame) {
     stepX := restStepX, stepY := 0
     stackSpanX := (n - 1) * stepX
     centerBaseX := area.x + area.w / 2 - stackSpanX / 2
-    baseX := centerBaseX, baseY := area.y + S(108)
+    trackW := Min(S(104 * n), area.w - 2 * S(8))
+    track := {x: area.x + Round((area.w - trackW) / 2), y: area.y + area.h - S(24), w: trackW, h: S(24)}
+    segments := PopoverSegmentRects(track, scale, n)
+    stageH := track.y - S(8) - area.y
+    baseX := centerBaseX, baseY := area.y + stageH / 2
     splitBaseX := centerBaseX, splitStepX := restStepX
     targetCx := activeIdx > 0 ? baseX + (activeIdx - 1) * stepX : baseX, targetCy := baseY
-    slot := Min(S(96), (area.w - S(16)) / Max(1, n)), gap := Min(S(8), slot * 0.14)
-    pillLeft := area.x + (area.w - (n * slot - gap)) / 2
     for index, layer in deck.layers {
         appear := QuotaDeckLayerAppear(deck, index)
         t := deck.values.Length >= index ? deck.values[index] : 0.0
@@ -239,17 +238,16 @@ ComputeQuotaDeckLayout(frame) {
         depthScale := 1.0 - Min(0.12, (index - 1) * 0.032) * (1.0 - e)
         coreR := (rRest * depthScale + (rExtract - rRest * depthScale) * e) * appearScale
         r := coreR + DeckOuterBand(e, scale) * appearScale
-        pill := {x: pillLeft + (index - 1) * slot, y: area.y + area.h - S(21), w: slot - gap, h: S(16)}
         items.Push({index: index, layer: layer, hasIcon: (index = 1), cx: cx, cy: cy, restCx: restCx,
             restCy: restCy, r: r, coreR: coreR,
             restCoreR: rRest * (1.0 - Min(0.12, (index - 1) * 0.032)) * appearScale,
             extractCoreR: rExtract * appearScale,
             rRest: rRest, t: t, e: e, appear: appear,
-            xf: xf, roll: roll, rollDeg: roll, pill: pill})
+            xf: xf, roll: roll, rollDeg: roll, pill: segments[index]})
     }
     return {area: area, items: items, maxT: maxT, activeIdx: activeIdx,
         targetCx: targetCx, targetCy: targetCy, splitBaseX: splitBaseX, splitStepX: splitStepX, baseY: baseY,
-        extrasSlot: 0}
+        extrasSlot: 0, track: track, stageH: stageH}
 }
 
 PointInDisc3D(x, y, item) {
@@ -315,27 +313,35 @@ QuotaDeckPetalAt(frame, item, x, y) {
 }
 
 QuotaDeckHitDetail(frame, x, y) {
-    index := QuotaDeckHitTest(frame, x, y)
-    if !index
-        return {index: 0, petal: 0}
+    if !frame.HasOwnProp("deck") || !frame.deck
+        return {index: 0, petal: 0, tab: 0}
     layout := ComputeQuotaDeckLayout(frame)
-    return {index: index, petal: QuotaDeckPetalAt(frame, layout.items[index], x, y)}
+    index := QuotaDeckHitTest(frame, x, y, layout)
+    if !index
+        return {index: 0, petal: 0, tab: 0}
+    item := layout.items[index]
+    tab := item.pill && DockContains(item.pill, x, y) ? index : 0
+    return {index: index, petal: tab ? 0 : QuotaDeckPetalAt(frame, item, x, y), tab: tab}
 }
 
-QuotaDeckHitTest(frame, x, y) {
+QuotaDeckHitTest(frame, x, y, layout := 0) {
     if !frame.HasOwnProp("deck") || !frame.deck
         return 0
-    layout := ComputeQuotaDeckLayout(frame), area := layout.area, n := layout.items.Length
+    if !layout
+        layout := ComputeQuotaDeckLayout(frame)
+    area := layout.area, n := layout.items.Length
     if !DockContains(area, x, y)
         return 0
     if n = 1 {
         item := layout.items[1]
         return PointInDisc3D(x, y, {cx: item.cx, cy: item.cy, r: item.r, xf: item.xf}) ? 1 : 0
     }
-    for item in layout.items {
-        p := item.pill
-        if p && x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h
-            return item.index
+    if DockContains(layout.track, x, y) {
+        for item in layout.items {
+            if item.appear > 0.001 && DockContains(item.pill, x, y)
+                return item.index
+        }
+        return 0
     }
     active := layout.activeIdx ? layout.items[layout.activeIdx] : 0
     if active && active.t > 0.08 && PointInDisc3D(x, y, active)
@@ -383,13 +389,6 @@ QuotaDeckLayerColor(layer, rowIndex) {
     if layer.kind = "pair"
         return rowIndex = 1 ? 0xFF38BDF8 : 0xFFC084FC
     colors := [0xFF38BDF8, 0xFF34D399, 0xFFC084FC, 0xFFFBBF24, 0xFFFB7185]
-    return colors[Mod(Max(1, layer.order) - 1, colors.Length) + 1]
-}
-
-QuotaDeckLayerAccent(layer) {
-    static colors := [0xFF38BDF8, 0xFFC084FC, 0xFF34D399, 0xFFFBBF24]
-    if layer.kind = "single" || layer.rows[1].pct < 15
-        return QuotaDeckLayerColor(layer, 1)
     return colors[Mod(Max(1, layer.order) - 1, colors.Length) + 1]
 }
 
@@ -488,17 +487,18 @@ PaintQuotaDeckReadout(g, item, frontAlpha) {
     TextLine(label, x, y, w, h, size, color, bold := 0) => GlassText(g, label, cx + (x - w / 2) * r,
         cy + (y - h / 2) * r, w * r, h * r, size * r, bold, ScaleArgbAlpha(color, frontAlpha), 1)
     GlassEllipse(g, cx, cy, r * 0.70, r * 0.70, ScaleArgbAlpha(item.hasIcon ? 0x380F131C : 0xB80F131C, frontAlpha))
-    TextLine(TelemetryUiText(layer.label, "Source"), 0, -0.40, 1.18, 0.22, 0.144, 0xFFE2E8F0, 1)
+    TextLine(TelemetryUiText(layer.label, "Source"), 0, -0.41, 1.18, 0.22, 0.156, 0xFFF1F5F9, 1)
     if layer.kind = "single" {
         row := layer.rows[1]
         TextLine(Round(row.pct) "%", 0, -0.075, 1.26, 0.43, 0.32, 0xFFFFFFFF, 1)
-        TextLine(TelemetryUiText(row.value), 0, 0.22, 1.16, 0.21, 0.145, QuotaDeckLayerColor(layer, 1), 1)
-        TextLine(TelemetryUiText(row.reset, "No reset cycle"), 0, 0.41, 1.04, 0.18, 0.112, 0xFFCDD6E0)
+        value := TelemetryUiText(row.value)
+        if value != Round(row.pct) "%"
+            TextLine(value, 0, 0.22, 1.16, 0.21, 0.137, QuotaDeckLayerColor(layer, 1), 1)
+        TextLine(TelemetryUiText(row.reset, "No reset cycle"), 0, 0.41, 1.04, 0.18, 0.116, 0xFFD6DEE8)
         return
     }
     for i, row in layer.rows {
         x := i = 1 ? -0.305 : 0.305, pct := Round(row.pct) "%"
-        window := row.HasOwnProp("window") ? row.window : ""
         tag := QuotaRowTag(row)
         TextLine(tag, x, -0.166, 0.57, 0.18, 0.124, QuotaDeckLayerColor(layer, i), 1)
         TextLine(pct, x, 0.065, 0.61, 0.28, StrLen(pct) > 3 ? 0.187 : 0.222, 0xFFFFFFFF, 1)
@@ -511,9 +511,9 @@ PaintQuotaDeckReadout(g, item, frontAlpha) {
             if measured > 0.56 * r
                 detailSize := Max(0.088, detailSize * (0.56 * r / measured))
             TextLine(detail, x, 0.27, 0.56, 0.15, detailSize, 0xFFD3DBE5)
-            TextLine(reset, x, 0.40, 0.55, 0.16, 0.112, 0xFFD3DBE5)
+            TextLine(reset, x, 0.41, 0.56, 0.16, 0.108, 0xFFD6DEE8)
         } else
-            TextLine(reset, x, 0.30, 0.62, 0.16, 0.104, 0xFFD3DBE5)
+            TextLine(reset, x, 0.31, 0.62, 0.16, 0.109, 0xFFD6DEE8)
     }
 }
 
@@ -530,25 +530,17 @@ QuotaDeckPillLabel(layer) {
     return label
 }
 
-PaintQuotaDeckPill(frame, g, item, activeIdx) {
-    S(px) => Round(px * frame.scale)
-    if !item.pill
+PaintQuotaDeckTabs(frame, g, layout) {
+    if !layout.track
         return
-    p := item.pill, deck := frame.deck, opacity := item.appear
-    if opacity <= 0.001
-        return
-    hot := item.index = (deck.HasOwnProp("hover") && deck.hover ? deck.hover : activeIdx)
-    color := QuotaDeckLayerAccent(item.layer), rgb := color & 0xFFFFFF
-    GlassShape(g, p.x, p.y, p.w, p.h, p.h / 2, ScaleArgbAlpha(hot ? (0x34000000 | rgb) : 0x0EFFFFFF, opacity),
-        ScaleArgbAlpha(hot ? (0xA8000000 | rgb) : 0x16FFFFFF, opacity), frame.scale,
-        ScaleArgbAlpha(hot ? (0x14000000 | rgb) : 0, opacity))
-    dot := Min(S(2.2), p.w * 0.13), midY := p.y + p.h / 2
-    dotX := p.x + Min(S(11), p.w / 2)
-    GlassEllipse(g, dotX, midY, dot * 1.6, dot * 1.6, ScaleArgbAlpha(0x28000000 | rgb, opacity))
-    GlassEllipse(g, dotX, midY, dot, dot, ScaleArgbAlpha(color, opacity))
-    if p.w > S(30)
-        GlassText(g, QuotaDeckPillLabel(item.layer), p.x + S(15), p.y, p.w - S(21), p.h,
-            S(10), 1, ScaleArgbAlpha(hot ? 0xFFFFFFFF : 0xFFD3DBE5, opacity), 1)
+    deck := frame.deck, track := layout.track
+    PaintPopoverSegmentTrack(g, track, frame.scale, layout.items[1].appear)
+    for item in layout.items {
+        if item.appear <= 0.001
+            continue
+        hot := deck.HasOwnProp("tab") && deck.tab = item.index
+        PaintPopoverSegment(g, item.pill, frame.scale, QuotaDeckPillLabel(item.layer), item.e, hot, 0, item.appear)
+    }
 }
 
 StepRouteSpring(value, velocity, desired, dtMs, stiffness := 210.0, damping := 26.0) {
@@ -572,141 +564,65 @@ RouteTrackRect(frame, layout := 0) {
     S(px) => Round(px * frame.scale)
     box := layout.calloutBox
     top := box.compact ? 0 : box.labelH + box.valueH + box.resetH
-    return {x: box.x, y: box.y + top + S(5), w: box.w, h: box.toggleH - S(5)}
+    return {x: box.x, y: box.y + top + S(8), w: box.w, h: S(24)}
 }
 
 RouteButtonRects(frame, layout := 0) {
     track := RouteTrackRect(frame, layout)
-    if !IsObject(track)
-        return []
-    S(px) => Round(px * frame.scale)
-    pad := S(ROUTE_TRACK_PAD_PX), gap := S(ROUTE_TRACK_GAP_PX)
-    w := (track.w - 2 * pad - gap) / 2, y := track.y + pad, h := track.h - 2 * pad
-    return [{x: track.x + pad, y: y, w: w, h: h}, {x: track.x + pad + w + gap, y: y, w: w, h: h}]
+    return track ? PopoverSegmentRects(track, frame.scale, 2) : []
 }
 
 RouteButtonHitTest(frame, x, y, layout := 0) {
     if !frame.HasOwnProp("routeUi") || !frame.routeUi
         return 0
     for i, r in RouteButtonRects(frame, layout) {
-        if x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+        if DockContains(r, x, y)
             return i
     }
     return 0
 }
 
-; Stacked feathered plates: even coverage over the whole area, fading to nothing on every edge.
-; The 8-bit alpha budget is shared out by largest remainder so the plate follows `alpha` one step
-; at a time. Rounding each layer on its own snaps the whole plate between a few fixed levels.
-PaintSoftPlate(g, x, y, w, h, radius, color, alpha, featherX, featherY, steps := 10) {
-    if alpha <= 0.004 || w <= 2 || h <= 2 || steps < 2
-        return
-    total := Round(((color >> 24) & 0xFF) * alpha)
-    if total <= 0
-        return
-    wsum := steps * (steps + 1) / 2
-    alphas := [], fracs := [], sum := 0
-    Loop steps {
-        q := total * A_Index / wsum
-        f := Floor(q)
-        alphas.Push(f), fracs.Push(q - f)
-        sum += f
+PopoverSegmentRects(track, scale, count) {
+    pad := Round(2 * scale), gap := Round(2 * scale)
+    slot := (track.w - 2 * pad + gap) / count
+    rects := []
+    Loop count {
+        left := track.x + pad + Round((A_Index - 1) * slot)
+        right := track.x + pad + Round(A_Index * slot) - gap
+        rects.Push({x: left, y: track.y + pad, w: right - left, h: track.h - 2 * pad})
     }
-    while sum < total {
-        best := 1, bestFrac := -1.0
-        Loop steps {
-            if fracs[A_Index] > bestFrac {
-                bestFrac := fracs[A_Index], best := A_Index
-            }
-        }
-        alphas[best] += 1, fracs[best] := -1.0, sum += 1
-    }
-    Loop steps {
-        a := alphas[A_Index]
-        if a <= 0
-            continue
-        i := A_Index - 1
-        ix := featherX * i / (steps - 1), iy := featherY * i / (steps - 1)
-        lw := w - 2 * ix, lh := h - 2 * iy
-        if lw <= 1 || lh <= 1
-            break
-        GlassShape(g, x + ix, y + iy, lw, lh, Max(1.0, radius - Min(ix, iy)),
-            (a << 24) | (color & 0xFFFFFF))
-    }
+    return rects
 }
 
-PaintFaceInnerShadow(g, x, y, w, h, radius, alpha) {
-    if alpha <= 0.01 || w <= 2 || h <= 2
-        return
-    path := CreateRoundedRectPath(x, y, w, h, radius)
-    brush := 0
-    try {
-        box := Buffer(16), stops := Buffer(12), offsets := Buffer(12)
-        NumPut("Float", x, "Float", y, "Float", w, "Float", h, box)
-        Gp("CreateLineBrushFromRect", "Ptr", box, "UInt", 0x00000000, "UInt", 0x00000000,
-            "Int", 1, "Int", 3, "Ptr*", &brush)
-        NumPut("UInt", ScaleArgbAlpha(0xFF000000, alpha), stops, 0)
-        NumPut("UInt", 0x00000000, stops, 4)
-        NumPut("UInt", 0x00000000, stops, 8)
-        NumPut("Float", 0.0, offsets, 0), NumPut("Float", 0.4, offsets, 4), NumPut("Float", 1.0, offsets, 8)
-        Gp("SetLinePresetBlend", "Ptr", brush, "Ptr", stops, "Ptr", offsets, "Int", 3)
-        Gp("FillPath", "Ptr", g, "Ptr", brush, "Ptr", path)
-    } finally {
-        if brush
-            Gp("DeleteBrush", "Ptr", brush)
-        Gp("DeletePath", "Ptr", path)
-    }
+PaintPopoverSegmentTrack(g, rect, scale, opacity := 1.0) {
+    GlassShape(g, rect.x, rect.y, rect.w, rect.h, Round(8 * scale), ScaleArgbAlpha(0x300B0F18, opacity))
+    GlassShape(g, rect.x, rect.y, rect.w, rect.h, Round(8 * scale), ScaleArgbAlpha(0x0FFFFFFF, opacity))
 }
 
-PaintRouteButton(frame, g, rect, label, accent, selected, down, hot, depth) {
-    S(px) => Round(px * frame.scale)
-    r := S(10), lip := S(2.6) * (1 - down)
-    faceH := rect.h - lip
-    if selected
-        PaintSoftPlate(g, rect.x - S(8), rect.y - S(8), rect.w + S(16), rect.h + S(16), r + S(8),
-            accent, 0.3 * down, S(14), S(14), 10)
-    if lip >= 0.5 {
-        GlassShape(g, rect.x, rect.y + faceH - S(1.5), rect.w, lip + S(1.5), r, 0xF20A0D13)
-        GlassShape(g, rect.x + S(2), rect.y + rect.h, rect.w - S(4), S(2.5), S(1.2),
-            ScaleArgbAlpha(0xFF000000, 0.26 * (1 - down)))
-    }
-    if selected
-        top := LerpArgb(0xE8161D29, accent, 0.55), bot := LerpArgb(0xE81D2635, accent, 0.28)
-    else if down > 0.5
-        top := 0xE8242D3D, bot := 0xE81B2230
-    else
-        top := LerpArgb(0xE82C3646, 0xF05A7190, hot), bot := LerpArgb(0xE81E2634, 0xEB2B405C, hot)
-    PaintRaisedPill(g, rect.x, rect.y, rect.w, faceH, r, top, bot, 0x00FFFFFF, frame.scale, depth, down > 0.5)
-    PaintFaceInnerShadow(g, rect.x, rect.y, rect.w, faceH, r, 0.34 * down)
-    textColor := selected ? 0xFFFFFFFF : down > 0.5 ? 0xFFE2E8F0 : LerpArgb(0xFFCDD6E0, 0xFFFFFFFF, hot)
-    GlassText(g, label, rect.x, rect.y, rect.w, rect.h, S(9), 1, textColor, 1)
+PaintPopoverSegment(g, rect, scale, label, selected, hot := 0.0, pressed := 0.0, opacity := 1.0) {
+    selected := Min(1.0, Max(0.0, selected))
+    hot := Min(1.0, Max(0.0, hot))
+    pressed := Min(1.0, Max(0.0, pressed))
+    faceAlpha := Round((38 * selected + 13 * hot) * (1 - 0.36 * pressed) * opacity)
+    if faceAlpha
+        GlassShape(g, rect.x, rect.y, rect.w, rect.h, Round(8 * scale) - Round(2 * scale), (faceAlpha << 24) | 0xFFFFFF)
+    color := LerpArgb(0xFFC9D3E0, 0xFFFFFFFF, Max(selected, hot * 0.7))
+    GlassText(g, label, rect.x, rect.y, rect.w, rect.h, Round(10 * scale), 1, ScaleArgbAlpha(color, opacity), 1)
 }
 
 PaintRouteButtons(frame, g, layout := 0) {
     if !frame.HasOwnProp("routeUi") || !frame.routeUi
         return
-    S(px) => Round(px * frame.scale)
-    depth := SurfaceDepthMode(frame)
     selected := NormalizeCodexRoute(frame.HasOwnProp("route") ? frame.route : "openai") = "tangmao" ? 2 : 1
     labels := [CodexRouteLabel("openai"), CodexRouteLabel("tangmao")]
-    accents := [0xFF38BDF8, 0xFF34D399]
     btn := frame.HasOwnProp("routeBtn") ? frame.routeBtn : 0
     track := RouteTrackRect(frame, layout)
     if !IsObject(track)
         return
-    state := 0
-    Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
-    try {
-        PaintRecessedGroove(g, track.x, track.y, track.w, track.h, S(9), 0x40000000, frame.scale, depth)
-        for i, rect in RouteButtonRects(frame, layout) {
-            down := i = selected ? 1.0 : 0.0, hot := 0.0
-            if btn {
-                down := Max(btn.sel[i], btn.press[i])
-                hot := btn.hot[i]
-            }
-            PaintRouteButton(frame, g, rect, labels[i], accents[i], i = selected, down, hot, depth)
-        }
-    } finally Gp("RestoreGraphics", "Ptr", g, "UInt", state)
+    PaintPopoverSegmentTrack(g, track, frame.scale)
+    for i, rect in RouteButtonRects(frame, layout)
+        PaintPopoverSegment(g, rect, frame.scale, labels[i], btn ? btn.sel[i] : i = selected,
+            btn ? btn.hot[i] : 0, btn ? btn.press[i] : 0)
 }
 
 
