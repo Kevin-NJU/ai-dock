@@ -2736,6 +2736,21 @@ RunDeckInvalidationChecks(checks) {
         DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
         FreeBackdrop(store)
     }
+    ; A card that changed its size while it was open drops the sample taken for its old size,
+    ; which stopped short of the new card, and takes one for the size it has now.
+    scene := LayeredSurface(), sizedStore := NewBackdrop()
+    try {
+        scene.RenderToSelf(80, 60, (g) => GlassShape(g, 0, 0, 80, 60, 0, 0xFF335577))
+        BackdropRefresh(sizedStore, {x: 0, y: 0, w: 40, h: 30}, 5000, scene.dc)
+        Check(checks, sizedStore.captured && sizedStore.w = 40 && sizedStore.h = 30
+            && !BackdropRefresh(sizedStore, {x: 0, y: 0, w: 40, h: 30}, 5016, scene.dc) && sizedStore.w = 40,
+            "A sample of the size the card still has is reused")
+        Check(checks, BackdropRefresh(sizedStore, {x: 0, y: 0, w: 60, h: 40}, 5016, scene.dc) && sizedStore.captured
+            && sizedStore.w = 60 && sizedStore.h = 40, "A card that changed its size while open takes a new sample")
+    } finally {
+        FreeBackdrop(sizedStore)
+        scene.Dispose()
+    }
 }
 
 RunDeckLiquidChecks(checks) {

@@ -359,7 +359,10 @@ RenderDeckPreviews(outDir) {
                 hd := frame.Clone()
                 hd.scale := 2
                 hd.deck := frame.deck.Clone()
-                hd.rect := hd.full := {x: 0, y: 0, w: rect.w*2, h: rect.h*2}
+                ; The card at 200% keeps the room its own glass needs at that scale.
+                hdSize := SizePopoverCard(deckW, deckH + 2 * QuotaDeckPadPx(), 2, 100)
+                hd.inset := hdSize.inset
+                hd.rect := hd.full := {x: 0, y: 0, w: Round(hdSize.w * 2), h: Round(hdSize.h * 2)}
                 bmp := RenderToCachedBitmap(hd.rect.w, hd.rect.h, PaintQuotaPopover.Bind(hd))
                 try Gp("SaveImageToFile", "Ptr", bmp, "WStr", outDir "\codex-rest-200.png", "Ptr", png, "Ptr", 0)
                 finally DisposeCachedBitmap(&bmp)

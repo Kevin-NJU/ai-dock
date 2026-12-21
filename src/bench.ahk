@@ -144,7 +144,7 @@ BenchUnfoldShots(outDir) {
         deckW := QuotaDeckWidth(layers.Length), deckH := QuotaDeckHeight(layers.Length)
         sized := SizePopoverCard(deckW, deckH + 2 * QuotaDeckPadPx(), scale,
             s.HasOwnProp("edgeFade") ? s.edgeFade : 100)
-        rect := {x: 0, y: 0, w: Round(sized.w), h: Round(sized.h)}
+        rect := {x: 0, y: 0, w: Round(sized.w * scale), h: Round(sized.h * scale)}
         backdrop := NewBackdrop(), scene := LayeredSurface(), cache := LayeredSurface(), surface := LayeredSurface()
         hidden := Gui("-Caption +ToolWindow +E0x80000 +E0x08000000")
         ; The frame starts above the card, towards the dock, so the shot keeps room for it.

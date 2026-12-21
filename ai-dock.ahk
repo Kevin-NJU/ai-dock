@@ -619,6 +619,8 @@ PopoverWindowRect(edge, fullRect, scale) {
 PopoverContentInset() => 1.5
 ; Room a card keeps between its outline and its content, from the snapshot it was sized with.
 PopoverInset(disp) => IsObject(disp) && disp.HasOwnProp("inset") ? disp.inset : 0
+; The edge fade a card was sized with, so its glass fades over the room it actually has.
+PopoverFade(disp) => IsObject(disp) && disp.HasOwnProp("edgeFade") ? disp.edgeFade : 100
 
 ; The size of a card around its content: the card it had before the room plus the room its glass
 ; needs to fade out in on every side.
@@ -4592,7 +4594,14 @@ GlassClearRect(r, x, y, w, h) {
 }
 
 BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
-    if !IsObject(store) || store.captured || (!sourceDC && !BackdropLive())
+    if !IsObject(store)
+        return false
+    ; A sample taken for another size stops short of the card that shows it, so a card that
+    ; changed its size while it was open drops the old sample instead of painting bare strips.
+    askW := Round(rect.w), askH := Round(rect.h)
+    if store.captured && store.HasOwnProp("askW") && (store.askW != askW || store.askH != askH)
+        BackdropInvalidate(store)
+    if store.captured || (!sourceDC && !BackdropLive())
         return false
     ; A failed capture (occluded rect, lost DC) must stay retryable, but the blur is too expensive
     ; to retry on every frame slot, so a failure backs off for a second instead of latching forever.
@@ -4623,6 +4632,7 @@ BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
             return false
         }
         store.key := Round(rect.x) "|" Round(rect.y) "|" Round(rect.w) "|" Round(rect.h)
+        store.askW := askW, store.askH := askH
         ; Where the sample sits relative to the rect the caller asked for, when a window of this
         ; process cut a strip off it.
         store.shiftX := Round(rect.x - requested.x), store.shiftY := Round(rect.y - requested.y)
@@ -7143,6 +7153,7 @@ class AIDock {
 
     BuildPopoverSnapshot(hover) {
         avoid := this.SettingsAvoidRect()
+        fade := this.EdgeFadeSetting()
         if hover = -3 {
             mem := this.memoryCache
             popHeight := (MemoryHasDispatch(mem) ? 196 : 174) + (mem.HasOwnProp("coach") && mem.coach.ok ? 116 : 0)
@@ -7151,7 +7162,7 @@ class AIDock {
             rect := ComputePopoverRect(this.edge, anchor.r, anchor.card, this.wa, this.scale, 0, sized.w, sized.h, avoid)
             return {hover: hover, edge: this.edge, fullRect: rect, scale: this.scale, quota: 0, name: "Memory Hub",
                 activeStatus: MemoryStatusState(mem).key, contentKey: "memory|" this.memCacheMtime, memoryDetail: mem,
-                lineCount: 0, popW: sized.w, popH: sized.h, inset: sized.inset}
+                lineCount: 0, popW: sized.w, popH: sized.h, inset: sized.inset, edgeFade: fade}
         }
         if hover = -2 {
             active := this.activeTelemetryApp
@@ -7163,7 +7174,7 @@ class AIDock {
             rect := ComputePopoverRect(this.edge, anchor.r, anchor.card, this.wa, this.scale, lines, sized.w, sized.h, avoid)
             return {hover: hover, edge: this.edge, fullRect: rect, scale: this.scale, quota: q,
                 name: frame.name, activeStatus: "active", contentKey: frame.key, contextDetail: frame.context,
-                lineCount: lines, popW: sized.w, popH: sized.h, inset: sized.inset}
+                lineCount: lines, popW: sized.w, popH: sized.h, inset: sized.inset, edgeFade: fade}
         }
         app := this.apps[hover]
         q := this.quotas.Get(app.name, 0)
@@ -7194,7 +7205,7 @@ class AIDock {
             quota: hasQuota ? q : 0, layers: layers, name: app.name, activeStatus: activeStatus, contentKey: contentKey,
             deckStructKey: deckStructKey, icon: this.allIcons.Get(app.name, 0), badge: app.badge,
             routeUi: routeUi, tangmao: tangmao,
-            lineCount: lineCount, popW: sized.w, popH: sized.h, inset: sized.inset}
+            lineCount: lineCount, popW: sized.w, popH: sized.h, inset: sized.inset, edgeFade: fade}
     }
 
     UpdateQuotaPopover(hover, now, mx := unset, my := unset, settingsAnim := false) {
@@ -7289,7 +7300,7 @@ class AIDock {
         ProfEnd("popDeckSig", p0)
         route := SettingsCodexRoute(this.settings)
         cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h "|" depth
-            . "|" route "|" this.settings.edgeFade "|" this.settings.glassTint
+            . "|" route "|" PopoverFade(disp) "|" this.settings.glassTint
         popBackdrop := this.BackdropStore("pop")
         if BackdropRefresh(popBackdrop, disp.fullRect, now) {
             this.popCacheKey := ""
@@ -7306,7 +7317,7 @@ class AIDock {
             frame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, backdrop: popBackdrop,
                 warnTokensK: this.settings.warnTokensK,
                 critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
-                surfaceDepth: depth, route: route, edgeFade: this.settings.edgeFade, inset: PopoverInset(disp),
+                surfaceDepth: depth, route: route, edgeFade: PopoverFade(disp), inset: PopoverInset(disp),
                 quota: disp.quota, name: disp.name, activeStatus: disp.activeStatus, deck: disp.deck,
                 tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
                 icon: disp.HasOwnProp("icon") ? disp.icon : 0, badge: disp.HasOwnProp("badge") ? disp.badge : ""}
