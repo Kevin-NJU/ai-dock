@@ -1176,6 +1176,21 @@ TestQuotaDeckCache(checks, q, layers, layout) {
             && compact.w = Round(statusSize.w) && compact.h = Round(statusSize.h)
             && status.w = Round(statusSize.w) && status.h = Round(statusSize.h)
             && compact.w > 164 && compact.h > 40, "Deck and status snapshots size independently")
+        ; A card that changes its size while it is shown would capture its own window with the new
+        ; sample, so it hides for the capture, drops the sample of the old size and is shown again
+        ; by the same paint.
+        stale := probe.BackdropStore("pop")
+        stale.captured := true, stale.askW := Round(status.w), stale.askH := Round(status.h)
+        spyGui := {Hwnd: hidden.Hwnd, hides: 0, shows: 0}
+        spyGui.DefineProp("Hide", {Call: (self, p*) => (self.hides += 1)})
+        spyGui.DefineProp("Show", {Call: (self, p*) => (self.shows += 1)})
+        probe.popGui := spyGui, probe.popVisible := true
+        probe.DefineProp("EnsureTopmost", {Call: (self, p*) => 0})
+        probe.quotas["Antigravity"] := q, probe.quotaMtime := "back-to-deck"
+        probe.UpdateQuotaPopover(1, 3450, 0, 0)
+        Check(checks, spyGui.hides = 1 && spyGui.shows = 1 && probe.popVisible && !stale.captured
+            && probe.popDisplay.fullRect.w = Round(deckSize.w) && probe.popDisplay.inset = deckSize.inset,
+            "A card that resized while shown hides for its new sample and is shown again")
         probe.settingsWin := {visible: true, closing: false, curRect: {x: 100, y: 100, w: 620, h: 476}}
         probe.UpdateQuotaPopover(1, 3500, 200, 200)
         Check(checks, probe.popHover = 0 && probe.popMotion && probe.popMotion.to = 0,

@@ -142,8 +142,8 @@ BenchUnfoldShots(outDir) {
         q := {ok: true, stale: false, header: app.name " · Google AI", updatedAt: "03:07", lines: app.lines}
         layers := OrderQuotaLayers(app.name, QuotaLayerDefinitions(app.name, q), {orders: Map(), maxSeq: 0}, A_Now)
         deckW := QuotaDeckWidth(layers.Length), deckH := QuotaDeckHeight(layers.Length)
-        sized := SizePopoverCard(deckW, deckH + 2 * QuotaDeckPadPx(), scale,
-            s.HasOwnProp("edgeFade") ? s.edgeFade : 100)
+        fade := s.HasOwnProp("edgeFade") ? s.edgeFade : 100
+        sized := SizePopoverCard(deckW, deckH + 2 * QuotaDeckPadPx(), scale, fade)
         rect := {x: 0, y: 0, w: Round(sized.w * scale), h: Round(sized.h * scale)}
         backdrop := NewBackdrop(), scene := LayeredSurface(), cache := LayeredSurface(), surface := LayeredSurface()
         hidden := Gui("-Caption +ToolWindow +E0x80000 +E0x08000000")
@@ -155,7 +155,7 @@ BenchUnfoldShots(outDir) {
                 throw Error("Missing fixture backdrop")
             frame := {rect: rect, full: rect, scale: scale, backdrop: backdrop, quota: q, icon: icons[1],
                 badge: app.badge, name: app.name, activeStatus: "active", surfaceDepth: depth,
-                route: "openai", routeUi: false, inset: sized.inset}
+                route: "openai", routeUi: false, inset: sized.inset, edgeFade: fade}
             cache.RenderToSelf(rect.w, rect.h, PaintQuotaPopoverStatic.Bind(frame))
             for step in [[0.2, 0], [0.5, 0], [0.8, 0], [0.95, 70]] {
                 t := step[1]
@@ -164,7 +164,7 @@ BenchUnfoldShots(outDir) {
                     pointerX: -1, pointerY: -1, hover: 0, petal: 0, contentA: UnfoldContentAlpha(t)}
                 deckFrame := {rect: rect, full: rect, scale: scale, deck: deck, quota: q, icon: icons[1],
                     badge: app.badge, surfaceDepth: depth, route: "openai", routeUi: false,
-                    nowMs: 500, tangmao: 0, routeMix: 0.0, routeBtn: 0, inset: sized.inset}
+                    nowMs: 500, tangmao: 0, routeMix: 0.0, routeBtn: 0, inset: sized.inset, edgeFade: fade}
                 ; As in the live dock: one window rectangle for the whole motion, the frame inside it.
                 canvas := PopoverWindowRect("top", rect, scale)
                 anim := {x: cur.x - canvas.x, y: cur.y - canvas.y, w: cur.w, h: cur.h}

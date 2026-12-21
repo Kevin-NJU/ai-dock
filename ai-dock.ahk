@@ -7141,16 +7141,7 @@ class AIDock {
     }
 
     ; A card grows by the room its glass needs to fade out in, so its content sits on the full
-    ; frost.
-    SizePopover(popW, popH, scale) {
-        return SizePopoverCard(popW, popH, scale, this.EdgeFadeSetting())
-    }
-
-    EdgeFadeSetting() {
-        return this.HasOwnProp("settings") && IsObject(this.settings) && this.settings.HasOwnProp("edgeFade")
-            ? this.settings.edgeFade : 100
-    }
-
+    ; frost. The fade is the one the snapshot was taken with, read once.
     BuildPopoverSnapshot(hover) {
         avoid := this.SettingsAvoidRect()
         fade := this.EdgeFadeSetting()
@@ -7158,7 +7149,7 @@ class AIDock {
             mem := this.memoryCache
             popHeight := (MemoryHasDispatch(mem) ? 196 : 174) + (mem.HasOwnProp("coach") && mem.coach.ok ? 116 : 0)
             anchor := this.PopoverAnchor(hover)
-            sized := this.SizePopover(316, popHeight, this.scale)
+            sized := SizePopoverCard(316, popHeight, this.scale, fade)
             rect := ComputePopoverRect(this.edge, anchor.r, anchor.card, this.wa, this.scale, 0, sized.w, sized.h, avoid)
             return {hover: hover, edge: this.edge, fullRect: rect, scale: this.scale, quota: 0, name: "Memory Hub",
                 activeStatus: MemoryStatusState(mem).key, contentKey: "memory|" this.memCacheMtime, memoryDetail: mem,
@@ -7170,7 +7161,7 @@ class AIDock {
             q := frame.quota
             lines := q && q.ok ? Min(2, q.lines.Length) : 0
             anchor := this.PopoverAnchor(hover)
-            sized := this.SizePopover(316, 148 + lines * 50, this.scale)
+            sized := SizePopoverCard(316, 148 + lines * 50, this.scale, fade)
             rect := ComputePopoverRect(this.edge, anchor.r, anchor.card, this.wa, this.scale, lines, sized.w, sized.h, avoid)
             return {hover: hover, edge: this.edge, fullRect: rect, scale: this.scale, quota: q,
                 name: frame.name, activeStatus: "active", contentKey: frame.key, contextDetail: frame.context,
@@ -7188,7 +7179,7 @@ class AIDock {
         tangmao := routeUi && this.HasOwnProp("tangmao") ? this.tangmao : 0
         popW := hasQuota ? (layers.Length ? QuotaDeckWidth(layers.Length, routeUi) : 316) : 164
         popH := hasQuota ? QuotaDeckHeight(layers.Length) + 2 * QuotaDeckPadPx() : 40
-        sized := this.SizePopover(popW, popH, this.scale)
+        sized := SizePopoverCard(popW, popH, this.scale, fade)
         active := this.targetApp ? this.targetApp : this.activeApp
         activeStatus := hover = active ? "active" : this.windows[hover] ? "running" : "idle"
         anchor := this.PopoverAnchor(hover)
@@ -7206,6 +7197,11 @@ class AIDock {
             deckStructKey: deckStructKey, icon: this.allIcons.Get(app.name, 0), badge: app.badge,
             routeUi: routeUi, tangmao: tangmao,
             lineCount: lineCount, popW: sized.w, popH: sized.h, inset: sized.inset, edgeFade: fade}
+    }
+
+    EdgeFadeSetting() {
+        return this.HasOwnProp("settings") && IsObject(this.settings) && this.settings.HasOwnProp("edgeFade")
+            ? this.settings.edgeFade : 100
     }
 
     UpdateQuotaPopover(hover, now, mx := unset, my := unset, settingsAnim := false) {
@@ -7302,6 +7298,15 @@ class AIDock {
         cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h "|" depth
             . "|" route "|" PopoverFade(disp) "|" this.settings.glassTint
         popBackdrop := this.BackdropStore("pop")
+        ; A card that changed its size while it was open needs a sample of the new size, and its
+        ; own window would cut that capture short or block it, so the window stays hidden until the
+        ; sample is taken; this paint shows it again.
+        if this.popVisible && popBackdrop.HasOwnProp("askW")
+            && (popBackdrop.askW != Round(disp.fullRect.w) || popBackdrop.askH != Round(disp.fullRect.h)) {
+            this.popGui.Hide()
+            this.popVisible := false
+            this.popKey := "", this.popShapeKey := ""
+        }
         if BackdropRefresh(popBackdrop, disp.fullRect, now) {
             this.popCacheKey := ""
             if this.popMotion && this.popMotion.from = 0 && this.popMotion.to = 1
