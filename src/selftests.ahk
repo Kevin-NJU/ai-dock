@@ -2598,7 +2598,8 @@ TestBackdrop(checks, process) {
             "Backdrop capture never passes CAPTUREBLT")
         guiCount := 0, layered := true, banned := false
         needle := "SetWindowDisplay" "Affinity"
-        for file in ["ai-dock.ahk", "src\settings-ui.ahk", "src\quota-deck.ahk", "src\quota-extras.ahk"] {
+        for file in ["ai-dock.ahk", "src\settings-ui.ahk", "src\quota-deck.ahk", "src\quota-extras.ahk",
+            "src\window-matching.ahk", "src\backdrop-glass.ahk"] {
             text := FileRead(A_ScriptDir "\" file, "UTF-8")
             if RegExMatch(text, 'i)DllCall\("[^"]*' needle)
                 banned := true
