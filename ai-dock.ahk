@@ -7299,99 +7299,111 @@ class AIDock {
             . "|" route "|" PopoverFade(disp) "|" this.settings.glassTint
         popBackdrop := this.BackdropStore("pop")
         ; A card that changed its size while it was open needs a sample of the new size, and its
-        ; own window would cut that capture short or block it, so the window stays hidden until the
-        ; sample is taken; this paint shows it again.
-        if this.popVisible && popBackdrop.HasOwnProp("askW")
+        ; own window would cut that capture short or block it, so the window hides for that one
+        ; capture and is shown again below, whether or not the rest of this paint completes.
+        resized := false
+        if this.popVisible && popBackdrop.captured && popBackdrop.HasOwnProp("askW")
             && (popBackdrop.askW != Round(disp.fullRect.w) || popBackdrop.askH != Round(disp.fullRect.h)) {
             this.popGui.Hide()
             this.popVisible := false
             this.popKey := "", this.popShapeKey := ""
+            BackdropInvalidate(popBackdrop)
+            resized := true
         }
-        if BackdropRefresh(popBackdrop, disp.fullRect, now) {
-            this.popCacheKey := ""
-            if this.popMotion && this.popMotion.from = 0 && this.popMotion.to = 1
-                this.popMotion.start := NowMs()
-        }
-        if cacheKey != this.popCacheKey || !this.popCacheBmp {
-            if !this.HasOwnProp("popCache") || !this.popCache
-                this.popCache := LayeredSurface()
-            ; PresentBitmap scales the entire source DIB, including unused capacity.
-            if this.popCache.w > disp.fullRect.w || this.popCache.h > disp.fullRect.h
-                this.ReleasePopCache()
-            this.popKey := "", this.popShapeKey := "", this.lastPopDeckSig := ""
-            frame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, backdrop: popBackdrop,
-                warnTokensK: this.settings.warnTokensK,
-                critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
-                surfaceDepth: depth, route: route, edgeFade: PopoverFade(disp), inset: PopoverInset(disp),
-                quota: disp.quota, name: disp.name, activeStatus: disp.activeStatus, deck: disp.deck,
-                tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
-                icon: disp.HasOwnProp("icon") ? disp.icon : 0, badge: disp.HasOwnProp("badge") ? disp.badge : ""}
-            if disp.HasOwnProp("contextDetail")
-                frame.contextDetail := disp.contextDetail
-            if disp.HasOwnProp("memoryDetail")
-                frame.memoryDetail := disp.memoryDetail
-            p0 := FrameLogOn() ? QpcMs() : 0
-            this.popCache.RenderToSelf(disp.fullRect.w, disp.fullRect.h, PaintQuotaPopoverStatic.Bind(frame))
-            ProfEnd("popStatic", p0)
-            this.popCacheBmp := this.popCache.image
-            this.popCacheKey := cacheKey
-        }
-        shapeKey := cacheKey "|" animRect.w "|" animRect.h "|" alphaByte
-        key := shapeKey "|" animRect.x "|" animRect.y
-        ; The liquid glint runs on a 6.2 s clock even after every spring settled, so a settled deck
-        ; still repaints on a coarse bucket instead of freezing until the next pointer event.
-        glintBucket := Round(now / 100)
-        if !this.HasOwnProp("popGlintBucket")
-            this.popGlintBucket := -1
-        routeGap := PopoverRouteGap(this.HasOwnProp("routeAnim") && this.routeAnim,
-            this.HasOwnProp("deckActive") && this.deckActive,
-            this.HasOwnProp("routeMixTo") && this.RouteMixValue(now) != this.routeMixTo)
-        if routeLive && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
-            && deckSig = this.lastPopDeckSig && this.HasOwnProp("lastRoutePaintAt")
-            && now - this.lastRoutePaintAt < routeGap
-            return this.MovePopover(animRect, alphaByte, key)
-        if !routeLive && disp.deck && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
-            && !this.deckActive && deckSig = this.lastPopDeckSig && glintBucket = this.popGlintBucket
-            return this.MovePopover(animRect, alphaByte, key)
-        if disp.deck || routeLive || this.popMotion || this.popT != 1 {
-            deckOverlay := 0
-            if disp.deck || routeLive {
-                deck := disp.deck
-                if deck && this.popT < 0.995 {
-                    deck := deck.Clone()
-                    deck.contentA := UnfoldContentAlpha(this.popT)
-                    deck.reveal *= deck.contentA
-                }
-                deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
-                    inset: PopoverInset(disp),
-                    icon: disp.icon, badge: disp.badge, 
-                    surfaceDepth: depth, route: route, routeUi: routeLive, nowMs: now,
-                    tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
-                    routeMix: this.RouteMix(now), routeBtn: this.routeBtn}
-                deckOverlay := PaintGlassPopoverOverlay.Bind(deckFrame)
+        try {
+            if BackdropRefresh(popBackdrop, disp.fullRect, now) {
+                this.popCacheKey := ""
+                ; Only the first sample of a card starts its unfold; one taken for a new size
+                ; leaves the motion where it is.
+                if !resized && this.popMotion && this.popMotion.from = 0 && this.popMotion.to = 1
+                    this.popMotion.start := NowMs()
             }
-            radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
-            p0 := FrameLogOn() ? QpcMs() : 0
-            this.popSurface.PresentUnfolding(this.popCache, anim, full, disp.scale, this.popT,
-                radius, PopoverContentInset(), this.popGui.Hwnd, alphaByte / 255.0, deckOverlay, canvas)
-            ProfEnd("popPresent", p0)
-            if disp.deck
-                this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig, this.popGlintBucket := glintBucket
-            if routeLive
-                this.lastRoutePaintAt := now
-        } else if shapeKey = this.popShapeKey && this.popSurface.lastBmp
-            return this.MovePopover(animRect, alphaByte, key)
-        else {
-            p0 := FrameLogOn() ? QpcMs() : 0
-            this.popSurface.PresentBitmap(this.popCacheBmp, anim, this.popGui.Hwnd, alphaByte / 255.0, !!this.popMotion, canvas)
-            ProfEnd("popPresent", p0)
+            if cacheKey != this.popCacheKey || !this.popCacheBmp {
+                if !this.HasOwnProp("popCache") || !this.popCache
+                    this.popCache := LayeredSurface()
+                ; PresentBitmap scales the entire source DIB, including unused capacity.
+                if this.popCache.w > disp.fullRect.w || this.popCache.h > disp.fullRect.h
+                    this.ReleasePopCache()
+                this.popKey := "", this.popShapeKey := "", this.lastPopDeckSig := ""
+                frame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, backdrop: popBackdrop,
+                    warnTokensK: this.settings.warnTokensK,
+                    critTokensK: this.settings.critTokensK, warnPct: this.settings.warnPct, critPct: this.settings.critPct,
+                    surfaceDepth: depth, route: route, edgeFade: PopoverFade(disp), inset: PopoverInset(disp),
+                    quota: disp.quota, name: disp.name, activeStatus: disp.activeStatus, deck: disp.deck,
+                    tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
+                    icon: disp.HasOwnProp("icon") ? disp.icon : 0, badge: disp.HasOwnProp("badge") ? disp.badge : ""}
+                if disp.HasOwnProp("contextDetail")
+                    frame.contextDetail := disp.contextDetail
+                if disp.HasOwnProp("memoryDetail")
+                    frame.memoryDetail := disp.memoryDetail
+                p0 := FrameLogOn() ? QpcMs() : 0
+                this.popCache.RenderToSelf(disp.fullRect.w, disp.fullRect.h, PaintQuotaPopoverStatic.Bind(frame))
+                ProfEnd("popStatic", p0)
+                this.popCacheBmp := this.popCache.image
+                this.popCacheKey := cacheKey
+            }
+            shapeKey := cacheKey "|" animRect.w "|" animRect.h "|" alphaByte
+            key := shapeKey "|" animRect.x "|" animRect.y
+            ; The liquid glint runs on a 6.2 s clock even after every spring settled, so a settled deck
+            ; still repaints on a coarse bucket instead of freezing until the next pointer event.
+            glintBucket := Round(now / 100)
+            if !this.HasOwnProp("popGlintBucket")
+                this.popGlintBucket := -1
+            routeGap := PopoverRouteGap(this.HasOwnProp("routeAnim") && this.routeAnim,
+                this.HasOwnProp("deckActive") && this.deckActive,
+                this.HasOwnProp("routeMixTo") && this.RouteMixValue(now) != this.routeMixTo)
+            if routeLive && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
+                && deckSig = this.lastPopDeckSig && this.HasOwnProp("lastRoutePaintAt")
+                && now - this.lastRoutePaintAt < routeGap
+                return this.MovePopover(animRect, alphaByte, key)
+            if !routeLive && disp.deck && !this.popMotion && shapeKey = this.popShapeKey && !this.popSurface.lastBmp
+                && !this.deckActive && deckSig = this.lastPopDeckSig && glintBucket = this.popGlintBucket
+                return this.MovePopover(animRect, alphaByte, key)
+            if disp.deck || routeLive || this.popMotion || this.popT != 1 {
+                deckOverlay := 0
+                if disp.deck || routeLive {
+                    deck := disp.deck
+                    if deck && this.popT < 0.995 {
+                        deck := deck.Clone()
+                        deck.contentA := UnfoldContentAlpha(this.popT)
+                        deck.reveal *= deck.contentA
+                    }
+                    deckFrame := {rect: disp.fullRect, full: disp.fullRect, scale: disp.scale, deck: deck, quota: disp.quota,
+                        inset: PopoverInset(disp),
+                        icon: disp.icon, badge: disp.badge, 
+                        surfaceDepth: depth, route: route, routeUi: routeLive, nowMs: now,
+                        tangmao: disp.HasOwnProp("tangmao") ? disp.tangmao : 0,
+                        routeMix: this.RouteMix(now), routeBtn: this.routeBtn}
+                    deckOverlay := PaintGlassPopoverOverlay.Bind(deckFrame)
+                }
+                radius := disp.quota || disp.HasOwnProp("contextDetail") || disp.HasOwnProp("memoryDetail") ? 13 : 11
+                p0 := FrameLogOn() ? QpcMs() : 0
+                this.popSurface.PresentUnfolding(this.popCache, anim, full, disp.scale, this.popT,
+                    radius, PopoverContentInset(), this.popGui.Hwnd, alphaByte / 255.0, deckOverlay, canvas)
+                ProfEnd("popPresent", p0)
+                if disp.deck
+                    this.lastDeckPaintAt := now, this.lastPopDeckSig := deckSig, this.popGlintBucket := glintBucket
+                if routeLive
+                    this.lastRoutePaintAt := now
+            } else if shapeKey = this.popShapeKey && this.popSurface.lastBmp
+                return this.MovePopover(animRect, alphaByte, key)
+            else {
+                p0 := FrameLogOn() ? QpcMs() : 0
+                this.popSurface.PresentBitmap(this.popCacheBmp, anim, this.popGui.Hwnd, alphaByte / 255.0, !!this.popMotion, canvas)
+                ProfEnd("popPresent", p0)
+            }
+            if !this.popVisible {
+                this.popGui.Show("NA x" canvas.x " y" canvas.y " w" canvas.w " h" canvas.h)
+                this.popVisible := true
+                this.EnsureTopmost(true, now)
+            }
+            this.popKey := key, this.popShapeKey := shapeKey
+        } finally {
+            if resized && !this.popVisible {
+                this.popGui.Show("NA x" canvas.x " y" canvas.y " w" canvas.w " h" canvas.h)
+                this.popVisible := true
+            }
         }
-        if !this.popVisible {
-            this.popGui.Show("NA x" canvas.x " y" canvas.y " w" canvas.w " h" canvas.h)
-            this.popVisible := true
-            this.EnsureTopmost(true, now)
-        }
-        this.popKey := key, this.popShapeKey := shapeKey
     }
 
     ; The magnification moves the popover anchor every frame. When nothing else about the popover
