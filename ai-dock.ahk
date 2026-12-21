@@ -423,7 +423,7 @@ CoachStatusState(coach) {
         case "ok":
             return {key: "ok", label: "In sync", color: 0xFF34D399}
         default:
-            return {key: "offline", label: "Offline", color: 0xFFC3CDDA}
+            return {key: "offline", label: "Offline", color: 0xFFCDD6E0}
     }
 }
 
@@ -435,7 +435,7 @@ MemoryStatusState(mem) {
     else if mem.pending > 0
         key := "pending", label := mem.pending " handoffs waiting", color := 0xFFFBBF24
     else if !mem.ok
-        key := "offline", label := "Offline", color := 0xFFC3CDDA
+        key := "offline", label := "Offline", color := 0xFFCDD6E0
     else
         key := "idle", label := "Online", color := 0xFF38BDF8
     return {key: key, label: label, color: color, badgeText: mem.HasOwnProp(key) ? String(mem.%key%) : "",
@@ -2976,7 +2976,7 @@ PaintQuotaSideExtras(frame, g, layout) {
         PaintQuotaBattery(g, extras.x, extras.y, extras.w, h, extras.level)
         ; A bare cell says nothing about what it drains, so the pack name sits under it.
         GlassText(g, extras.label, extras.x, extras.y + h + S(1), extras.w, S(13), S(10), 0,
-            ScaleArgbAlpha(0xFFCBD5E1, 1.0), 1)
+            ScaleArgbAlpha(0xFFD3DBE5, 1.0), 1)
         return
     }
     if frame.HasOwnProp("tangmao") && IsObject(frame.tangmao)
@@ -4795,11 +4795,12 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     fill := Min(1.0, Max(0.0, opts.HasOwnProp("alpha") ? opts.alpha : 1.0))
     core *= fill
     tint := Min(1.0, Max(0.0, opts.HasOwnProp("tint") ? opts.tint : 0.62))
-    ; Over light content the tint thickens a little so white text keeps its contrast; over dark
-    ; content the material stays as translucent as the Frost setting asks. The cap keeps the
-    ; blurred backdrop visible through the glass on a white page.
+    ; Over light content the tint thickens so white text keeps its contrast; over dark content the
+    ; material stays as translucent as the Frost setting asks. The floor keeps even the lightest
+    ; secondary label above about 4.5:1 on a white page; the cap keeps the blurred backdrop
+    ; visible through the glass.
     luma := store.HasOwnProp("luma") ? store.luma : 0.2
-    tint := Min(0.72, tint + Max(0, luma - 0.4) * 0.25)
+    tint := Min(0.78, Max(tint, 0.62) + Max(0, luma - 0.4) * 0.33)
     t0 := FrameLogOn() ? QpcMs() : 0
     ; A one pixel band softens only the anti-aliased edge; the material is the same everywhere
     ; else inside the outline. The rim is laid on by the compositor, one device pixel wide along
@@ -4996,7 +4997,7 @@ MemoryAgentStatusColor(status) {
         return 0xFFFBBF24
     if key = "failed" || key = "error"
         return 0xFFF87171
-    return 0xFFC3CDDA
+    return 0xFFCDD6E0
 }
 
 ; One count with a bar that shows its share of the largest count.
@@ -5004,7 +5005,7 @@ PaintMemoryStatTile(g, x, y, w, value, label, color, frac, scale) {
     S(px) => Max(1, Round(px * scale))
     valueSize := Min(S(18), S(18) * (w - S(4)) / Max(1, GlassTextWidth(g, value, S(18), 1)))
     GlassText(g, value, x, y, w, S(24), valueSize, 1, 0xFFF4F8FD, 1)
-    GlassText(g, label, x, y + S(25), w, S(13), S(8.5), 0, 0xFFC3CDDA, 1)
+    GlassText(g, label, x, y + S(25), w, S(13), S(8.5), 0, 0xFFCDD6E0, 1)
     GlassShape(g, x, y + S(43), w, S(3), S(1.5), 0x2EFFFFFF)
     fill := Round(w * Min(1.0, Max(0.0, frac)))
     if fill > S(2)
@@ -5014,7 +5015,7 @@ PaintMemoryStatTile(g, x, y, w, value, label, color, frac, scale) {
 PaintMemoryPopover(frame, g) {
     S(px) => Round(px * frame.scale)
     mem := frame.memoryDetail, state := MemoryStatusState(mem), depth := SurfaceDepthMode(frame)
-    muted := 0xFFC3CDDA, light := 0xFFCBD5E1
+    muted := 0xFFCDD6E0, light := 0xFFD3DBE5
     ; The state of the hub: one line and a dot at the top right.
     GlassText(g, state.label, S(14), S(6), S(280), S(18), S(10.5), 1, state.color, 2)
     PaintSculptedDot(g, S(303), S(15), S(3), state.color, frame.scale, depth)
@@ -5176,21 +5177,21 @@ PaintContextIsland(frame, g) {
     PaintIslandShell(frame, g, SurfaceGlowPalette("context", tier))
     if r.vertical {
         PaintSculptedDot(g, S(15), S(18), S(3), color, frame.scale, depth)
-        GlassText(g, "CTX", S(22), S(10), S(31), S(16), S(9.5), 1, 0xFFC3CDDA)
-        GlassText(g, frame.badge, S(54), S(10), S(26), S(16), S(9.5), 1, 0xFFCBD5E1, 2)
+        GlassText(g, "CTX", S(22), S(10), S(31), S(16), S(9.5), 1, 0xFFCDD6E0)
+        GlassText(g, frame.badge, S(54), S(10), S(26), S(16), S(9.5), 1, 0xFFD3DBE5, 2)
         GlassText(g, pct, S(8), S(26), S(76), S(24), S(18.5), 1, tier >= 1 ? color : 0xFFFFFFFF, 1)
-        GlassText(g, model, S(7), S(50), S(78), S(15), S(9.5), 0, 0xFFCBD5E1, 1)
+        GlassText(g, model, S(7), S(50), S(78), S(15), S(9.5), 0, 0xFFD3DBE5, 1)
         PaintEtchedDivider(g, S(14), S(81), S(64), frame.scale, depth)
         meterW := S(68), ctxY := S(68), ctxH := S(5), quotaY := S(105), rowY := S(87)
     } else {
         PaintSculptedDot(g, S(15), S(16), S(3), color, frame.scale, depth)
-        GlassText(g, "CTX " Chr(183) " " frame.badge, S(22), S(8), S(53), S(16), S(9.5), 1, 0xFFC3CDDA)
-        GlassText(g, model, S(75), S(8), S(53), S(16), S(9.5), 0, 0xFFCBD5E1, 2)
+        GlassText(g, "CTX " Chr(183) " " frame.badge, S(22), S(8), S(53), S(16), S(9.5), 1, 0xFFCDD6E0)
+        GlassText(g, model, S(75), S(8), S(53), S(16), S(9.5), 0, 0xFFD3DBE5, 2)
         GlassText(g, pct, S(12), S(27), S(55), S(21), S(17), 1, tier >= 1 ? color : 0xFFFFFFFF)
         GlassText(g, ctx.ok ? ContextTierLabel(tier) : "--", S(67), S(27), S(61), S(21), S(9.5), 1, color, 2)
         meterW := S(116), ctxY := S(50), ctxH := S(4.5), quotaY := S(75), rowY := S(60)
     }
-    GlassText(g, "Quota", S(12), rowY, meterW / 2, S(15), S(9.5), 0, 0xFFC3CDDA)
+    GlassText(g, "Quota", S(12), rowY, meterW / 2, S(15), S(9.5), 0, 0xFFCDD6E0)
     GlassText(g, quota, S(12) + meterW / 2, rowY, meterW / 2, S(15), S(9.5), 1, 0xFFFFFFFF, 2)
     QuotaMeter(g, S(12), ctxY, meterW, ctxH, ctx.ok ? ctx.pct : 0, 0x28FFFFFF, color, depth)
     quotaPct := q && q.ok ? q.pct : 0
@@ -5209,12 +5210,12 @@ PaintContextPopover(frame, g) {
     GlassText(g, tier, S(193), S(7), S(109), S(24), S(11), 1, color, 2)
     model := ctx.ok ? (TelemetryUiText(ctx.model, "Active Session")) : "No session"
     value := ctx.ok ? (ctx.hasTokens ? TelemetryUiText(ctx.short) " / " TelemetryUiText(ctx.windowShort) " " Chr(183) " " : "") ctx.pct "%" : "--"
-    GlassText(g, model, S(14), S(41), S(144), S(20), S(11.5), 0, 0xFFCBD5E1)
+    GlassText(g, model, S(14), S(41), S(144), S(20), S(11.5), 0, 0xFFD3DBE5)
     GlassText(g, value, S(158), S(41), S(144), S(20), S(12), 1, 0xFFFFFFFF, 2)
     QuotaMeter(g, S(14), S(67), S(288), S(5), ctx.ok ? ctx.pct : 0, 0x28FFFFFF, color, depth)
     alert := ctx.ok && ctx.tier >= 1
     GlassText(g, ctx.ok ? TelemetryUiText(ctx.detail) : "Context telemetry unavailable", S(14), S(80), S(alert ? 192 : 288),
-        S(27), S(10.5), 0, 0xFFCBD5E1)
+        S(27), S(10.5), 0, 0xFFD3DBE5)
     if alert
         GlassText(g, "Run /compact", S(206), S(80), S(96), S(27), S(10.5), 1, color, 2)
     hasTime := false
@@ -5233,7 +5234,7 @@ PaintContextPopover(frame, g) {
                 meta := (TelemetryUiText(row.reset) != "" ? TelemetryUiText(row.reset) " " Chr(183) " " : "") "Time " Round(row.timePct) "%"
                 GlassText(g, pace.text, S(236), y + S(27), S(66), S(16), S(10.5), 1, pace.color, 2)
             }
-            GlassText(g, meta, S(14), y + S(27), S(220), S(16), S(10.5), 0, 0xFFCBD5E1)
+            GlassText(g, meta, S(14), y + S(27), S(220), S(16), S(10.5), 0, 0xFFD3DBE5)
         }
     }
     y := full.h - S(24)

@@ -522,7 +522,7 @@ TestMemoryGlass(checks, count, wa, process) {
     attentionMem.coach.status := "attention", attentionMem.coach.staging := 1
     attentionMem.coach.note := "1 draft pending review"
     for item in [["studying", "studying", "Studying", 0xFF38BDF8], ["attention", "attention", "Attention", 0xFFFBBF24],
-        ["ok", "ok", "In sync", 0xFF34D399], ["unknown", "offline", "Offline", 0xFFC3CDDA]] {
+        ["ok", "ok", "In sync", 0xFF34D399], ["unknown", "offline", "Offline", 0xFFCDD6E0]] {
         mapped := CoachStatusState({status: item[1]})
         Check(checks, mapped.key = item[2] && mapped.label == item[3] && mapped.color = item[4],
             "Coach status mapping " item[1])

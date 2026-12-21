@@ -493,7 +493,7 @@ PaintQuotaDeckReadout(g, item, frontAlpha) {
         row := layer.rows[1]
         TextLine(Round(row.pct) "%", 0, -0.075, 1.26, 0.43, 0.32, 0xFFFFFFFF, 1)
         TextLine(TelemetryUiText(row.value), 0, 0.22, 1.16, 0.21, 0.145, QuotaDeckLayerColor(layer, 1), 1)
-        TextLine(TelemetryUiText(row.reset, "No reset cycle"), 0, 0.41, 1.04, 0.18, 0.112, 0xFFC1CBDA)
+        TextLine(TelemetryUiText(row.reset, "No reset cycle"), 0, 0.41, 1.04, 0.18, 0.112, 0xFFCDD6E0)
         return
     }
     for i, row in layer.rows {
@@ -510,7 +510,7 @@ PaintQuotaDeckReadout(g, item, frontAlpha) {
             measured := GlassTextWidth(g, detail, detailSize * r, 0)
             if measured > 0.56 * r
                 detailSize := Max(0.088, detailSize * (0.56 * r / measured))
-            TextLine(detail, x, 0.27, 0.56, 0.15, detailSize, 0xFFCBD5E1)
+            TextLine(detail, x, 0.27, 0.56, 0.15, detailSize, 0xFFD3DBE5)
             TextLine(reset, x, 0.40, 0.55, 0.16, 0.112, 0xFFD3DBE5)
         } else
             TextLine(reset, x, 0.30, 0.62, 0.16, 0.104, 0xFFD3DBE5)
@@ -548,7 +548,7 @@ PaintQuotaDeckPill(frame, g, item, activeIdx) {
     GlassEllipse(g, dotX, midY, dot, dot, ScaleArgbAlpha(color, opacity))
     if p.w > S(30)
         GlassText(g, QuotaDeckPillLabel(item.layer), p.x + S(15), p.y, p.w - S(21), p.h,
-            S(10), 1, ScaleArgbAlpha(hot ? 0xFFFFFFFF : 0xFFC5D0E0, opacity), 1)
+            S(10), 1, ScaleArgbAlpha(hot ? 0xFFFFFFFF : 0xFFD3DBE5, opacity), 1)
 }
 
 StepRouteSpring(value, velocity, desired, dtMs, stiffness := 210.0, damping := 26.0) {
@@ -678,7 +678,7 @@ PaintRouteButton(frame, g, rect, label, accent, selected, down, hot, depth) {
         top := LerpArgb(0xE82C3646, 0xF05A7190, hot), bot := LerpArgb(0xE81E2634, 0xEB2B405C, hot)
     PaintRaisedPill(g, rect.x, rect.y, rect.w, faceH, r, top, bot, 0x00FFFFFF, frame.scale, depth, down > 0.5)
     PaintFaceInnerShadow(g, rect.x, rect.y, rect.w, faceH, r, 0.34 * down)
-    textColor := selected ? 0xFFFFFFFF : down > 0.5 ? 0xFFE2E8F0 : LerpArgb(0xFFC3CDDA, 0xFFFFFFFF, hot)
+    textColor := selected ? 0xFFFFFFFF : down > 0.5 ? 0xFFE2E8F0 : LerpArgb(0xFFCDD6E0, 0xFFFFFFFF, hot)
     GlassText(g, label, rect.x, rect.y, rect.w, rect.h, S(9), 1, textColor, 1)
 }
 
