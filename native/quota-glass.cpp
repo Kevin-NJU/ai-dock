@@ -209,9 +209,9 @@ extern "C" __declspec(dllexport) int DiffuseGlass(const uint8_t* src,int w,int h
             auto p=src+y*((w*3+3)&~3);
             for(int x=0;x<w;++x,p+=3) a[y*w+x]={float(p[0]),float(p[1]),float(p[2])};
         }
-        // A wide blur turns text behind the glass into colour, so the tint can stay translucent.
-        int radius=std::clamp(int(std::min(w,h)*.12f+.5f),4,24);
-        for(int pass=0;pass<5;++pass){
+        // Smooth text at quarter resolution without flattening larger colour blocks.
+        int radius=std::clamp(int(std::min(w,h)*.09f+.5f),4,18);
+        for(int pass=0;pass<4;++pass){
             diffuse(a.data(),tmp.data(),w,h,1,w,radius);
             diffuse(tmp.data(),a.data(),h,w,w,1,radius);
         }

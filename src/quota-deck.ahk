@@ -571,7 +571,7 @@ RouteTrackRect(frame, layout := 0) {
         return 0
     S(px) => Round(px * frame.scale)
     box := layout.calloutBox
-    top := box.compact ? S(18) : box.labelH + box.valueH + box.resetH
+    top := box.compact ? 0 : box.labelH + box.valueH + box.resetH
     return {x: box.x, y: box.y + top + S(5), w: box.w, h: box.toggleH - S(5)}
 }
 

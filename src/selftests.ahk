@@ -674,12 +674,13 @@ TestRoutePanel(checks) {
     Check(checks, RouteButtonHitTest(uiFrame, uiButtons[1].x + 5, uiButtons[1].y + 5,
         uiProbe.RouteUiLayout(uiProbe.RouteUiFrame(uiDisp))) = 1, "Route switch hit-tests once the callout is readable")
 
-    ; Every standard card keeps a callout for each petal of its front layer, at rest and extracted.
+    ; A stacked card has no three-line slot. The centre already reads "5H 88%".
+    pair5h := q.lines[1].Clone(), pair5h.pct := 88, pair5h.value := "88%"
     cardOk := true, cardMiss := ""
     for cardCount in [1, 2, 3] {
         cardLayers := []
         Loop cardCount
-            cardLayers.Push({kind: "pair", label: "Layer" A_Index, order: A_Index, rows: q.lines})
+            cardLayers.Push({kind: "pair", label: "Layer" A_Index, order: A_Index, rows: [pair5h, q.lines[2]]})
         for cardRoute in (cardCount = 1 ? [false, true] : [false]) {
             for cardScale in [1, 1.5] {
                 cardRect := {x: 0, y: 0, w: Round(QuotaDeckWidth(cardCount, cardRoute) * cardScale),
@@ -696,7 +697,10 @@ TestRoutePanel(checks) {
                     for cardPetal in [1, 2] {
                         cardBox := QuotaCalloutBox(0, cardFrame, cardLayout, cardLayout.items[1], cardPetal)
                         cardTag := cardCount "L" (cardRoute ? "R" : "") "@" cardScale "x" (cardExtract ? "+" : "-") "p" cardPetal " "
-                        if !IsObject(cardBox)
+                        if cardCount > 1 {
+                            if IsObject(cardBox)
+                                cardOk := false, cardMiss .= cardTag "(duplicate) "
+                        } else if !IsObject(cardBox) || cardBox.compact
                             cardOk := false, cardMiss .= cardTag
                         else if cardRoute && !cardBox.toggleH
                             cardOk := false, cardMiss .= cardTag "(no switch) "
@@ -705,7 +709,7 @@ TestRoutePanel(checks) {
             }
         }
     }
-    Check(checks, cardOk, "Every standard card keeps a callout for each front petal " cardMiss)
+    Check(checks, cardOk, "Full details fit a single card and stacked rings omit duplicate 5H 88% callouts " cardMiss)
 
     DiffCount(a, b, x0, y0, x1, y1, stepX, stepY) {
         count := 0
@@ -2499,38 +2503,54 @@ TestBackdrop(checks, process) {
         if src
             DllCall("gdi32\DeleteDC", "Ptr", src)
     }
-    ; The live path, measured through the same function the app calls.
-    live := NewBackdrop()
+    ; Probe screen access separately so a broken BackdropRefresh cannot select the fixture.
+    live := NewBackdrop(), fixture := 0, sourceDC := 0
     try {
         wa := QueryDisplayMetrics(0, 0).wa
         rect := {x: wa.l + 40, y: wa.t + 40,
             w: Min(880, Max(64, wa.r - wa.l - 80)), h: Min(680, Max(64, wa.b - wa.t - 80))}
+        probe := NewBackdropDib(1, 1), screen := DllCall("user32\GetDC", "Ptr", 0, "Ptr")
+        try readable := screen && DllCall("gdi32\BitBlt", "Ptr", probe.dc, "Int", 0, "Int", 0,
+            "Int", 1, "Int", 1, "Ptr", screen, "Int", rect.x, "Int", rect.y, "UInt", 0x00CC0020)
+        finally {
+            if screen
+                DllCall("user32\ReleaseDC", "Ptr", 0, "Ptr", screen)
+            FreeBackdropDib(probe)
+        }
+        if !readable {
+            fixture := LayeredSurface(), rect.x := rect.y := 0
+            fixture.RenderToSelf(rect.w, rect.h, GlassTextFixture.Bind(true, rect.w, rect.h))
+            sourceDC := fixture.dc
+        }
+        sourceName := readable ? "Live" : "Offscreen"
         BackdropLive(true)
         ok := false, now := NowMs()
         ; One warm-up capture pays for the three surfaces, then the measured refreshes follow.
-        ok := BackdropRefresh(live, rect, now) || ok
-        Check(checks, !BackdropRefresh(live, rect, now + 60000), "Visible panels never resample themselves")
+        ok := BackdropRefresh(live, rect, now, sourceDC) || ok
+        Check(checks, !BackdropRefresh(live, rect, now + 60000, sourceDC), "Visible panels never resample themselves")
         sample := {x:0, y:0, w:400, h:100}
         Check(checks, !GlassClearRect(sample, 0, 0, 400, 100)
             && GlassClearRect(sample, 100, 0, 200, 12).y = 12, "Exclude own windows and collapsed tab")
         costs := [], downs := [], ups := []
         Loop 9 {
             BackdropInvalidate(live)
-            ok := BackdropRefresh(live, rect, now + A_Index * 5000) || ok
+            ok := BackdropRefresh(live, rect, now + A_Index * 5000, sourceDC) || ok
             costs.Push(live.cost), downs.Push(live.downMs), ups.Push(live.upMs)
         }
         BackdropLive(false)
         costStat := BackdropStats(costs), downStat := BackdropStats(downs), upStat := BackdropStats(ups)
-        Check(checks, ok && live.captured && live.image, "Live backdrop refresh produces a bitmap")
+        Check(checks, ok && live.captured && live.image, sourceName " backdrop refresh produces a bitmap")
         FileAppend("BACKDROP_BENCH region=" rect.w "x" rect.h
             " capture+downscale min=" Round(downStat.min, 1) " med=" Round(downStat.med, 1) " max=" Round(downStat.max, 1)
             " ms | upscale min=" Round(upStat.min, 1) " med=" Round(upStat.med, 1) " max=" Round(upStat.max, 1)
             " ms | refresh min=" Round(costStat.min, 1) " med=" Round(costStat.med, 1) " max=" Round(costStat.max, 1)
             " ms`n", "*")
-        Check(checks, live.cost > 0, "Live backdrop refresh reports its cost")
+        Check(checks, live.cost > 0, sourceName " backdrop refresh reports its cost")
     } finally {
         BackdropLive(false)
         FreeBackdrop(live)
+        if fixture
+            fixture.Dispose()
     }
     gdiAfter := DllCall("GetGuiResources", "Ptr", process, "UInt", 0, "UInt")
     Check(checks, gdiAfter <= gdiBefore, "backdrop surfaces release all GDI handles before=" gdiBefore " after=" gdiAfter)
@@ -2759,13 +2779,33 @@ RunDeckInvalidationChecks(checks) {
     ; which stopped short of the new card, and takes one for the size it has now.
     scene := LayeredSurface(), sizedStore := NewBackdrop()
     try {
-        scene.RenderToSelf(80, 60, (g) => GlassShape(g, 0, 0, 80, 60, 0, 0xFF335577))
+        scene.RenderToSelf(80, 60, (g) => (GlassShape(g, 0, 0, 80, 60, 0, 0xFF000000),
+            GlassShape(g, 24, 20, 32, 16, 0, 0xFFFFFFFF)))
+        dock := {base: AIDock.Prototype, fullRect: {x: 24, y: 20, w: 32, h: 16},
+            magCanvas: {capX: 16, capY: 12, w: 64, h: 48}}
+        Check(checks, BackdropCapture(sizedStore, dock.DockBackdropRect(), scene.dc)
+            && sizedStore.luma > 0.99, "Dock luma ignores black canvas margins at a nonzero origin")
+        BackdropInvalidate(sizedStore)
         BackdropRefresh(sizedStore, {x: 0, y: 0, w: 40, h: 30}, 5000, scene.dc)
         Check(checks, sizedStore.captured && sizedStore.w = 40 && sizedStore.h = 30
             && !BackdropRefresh(sizedStore, {x: 0, y: 0, w: 40, h: 30}, 5016, scene.dc) && sizedStore.w = 40,
             "A sample of the size the card still has is reused")
         Check(checks, BackdropRefresh(sizedStore, {x: 0, y: 0, w: 60, h: 40}, 5016, scene.dc) && sizedStore.captured
             && sizedStore.w = 60 && sizedStore.h = 40, "A card that changed its size while open takes a new sample")
+        moved := {x: 0, y: 0, w: 60, h: 40}, serial := sizedStore.serial, stable := true
+        Loop 16 {
+            moved.x := A_Index
+            if BackdropRectChanged(sizedStore, moved, 5100 + A_Index * 16)
+                stable := false
+        }
+        Check(checks, stable && !BackdropRectChanged(sizedStore, moved, 5475)
+            && BackdropRectChanged(sizedStore, moved, 5476), "Moving anchors wait for a settled position before sampling")
+        Check(checks, BackdropRefresh(sizedStore, moved, 5476, scene.dc)
+            && !BackdropRefresh(sizedStore, moved, 5492, scene.dc) && sizedStore.serial = serial + 1,
+            "An equal-size horizontal move refreshes once")
+        moved.y := 20
+        Check(checks, BackdropRefresh(sizedStore, moved, 5600, scene.dc) && sizedStore.serial = serial + 2
+            && sizedStore.askY = 20, "An equal-size vertical move refreshes the backdrop")
     } finally {
         FreeBackdrop(sizedStore)
         scene.Dispose()
@@ -3297,7 +3337,7 @@ TestSettingsAndUi(checks, apps, wa, process) {
         }
     } finally FreeBackdrop(probeStore)
     ; With a real sample the material is the same everywhere inside the outline: only the
-    ; anti-aliased edge is softer, and a hairline of light runs along it.
+    ; anti-aliased edge is softer. There is no default rim.
     scene := LayeredSurface(), glassStore := NewBackdrop()
     try {
         scene.RenderToSelf(620, 476, (g) => (GlassShape(g, 0, 0, 310, 476, 0, 0xFFFF00FF),
@@ -3312,19 +3352,23 @@ TestSettingsAndUi(checks, apps, wa, process) {
                 Check(checks, a1 > 0 && a1 < a2 && a2 = 255 && a30 = aCore
                     && aCore = 255 && TestPixelAlpha(gradient, 0, 0) = 0,
                     "Settings glass is one even material inside a crisp outline " a1 " " a2 " " a30 " " aCore)
-                ; The rim is one pixel of light along the inside of the outline: the edge is
-                ; brighter with it than without it, the material further in is untouched, and
-                ; nothing appears outside the outline.
-                plain := sf0.Clone(), plain.backdrop := glassStore, plain.hintKey := "", plain.hoverKey := ""
-                plain.rim := 0
-                unrimmed := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(plain))
+                plain := sg.Clone(), plain.rim := 0
+                lit := sg.Clone(), lit.rim := 0x30
+                unrimmed := rimmed := 0
                 try {
-                    edgeWith := (TestPixelArgb(gradient, 300, 1) >> 16) & 255
-                    edgeWithout := (TestPixelArgb(unrimmed, 300, 1) >> 16) & 255
-                    Check(checks, edgeWith > edgeWithout + 6 && TestPixelArgb(gradient, 300, 30) = TestPixelArgb(unrimmed, 300, 30)
-                        && TestPixelAlpha(gradient, 300, 0) = 0 && TestPixelAlpha(gradient, 0, 0) = 0,
-                        "A one pixel line of light runs along the inside of the outline " edgeWith " vs " edgeWithout)
-                } finally DisposeCachedBitmap(&unrimmed)
+                    unrimmed := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(plain))
+                    rimmed := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(lit))
+                    for point in [[300, 1], [300, 474], [1, 250], [618, 250]]
+                        Check(checks, TestPixelArgb(gradient, point*) = TestPixelArgb(unrimmed, point*),
+                            "No default glass rim at " point[1] "," point[2])
+                    edgeWith := (TestPixelArgb(rimmed, 300, 1) >> 16) & 255
+                    edgeWithout := (TestPixelArgb(gradient, 300, 1) >> 16) & 255
+                    Check(checks, edgeWith > edgeWithout + 6 && TestPixelArgb(gradient, 300, 30) = TestPixelArgb(rimmed, 300, 30)
+                        && TestPixelAlpha(rimmed, 300, 0) = 0, "Explicit rim brightens only the outline")
+                } finally {
+                    DisposeCachedBitmap(&unrimmed)
+                    DisposeCachedBitmap(&rimmed)
+                }
                 ; The compositor fills four pixels at a time and finishes a row one pixel at a
                 ; time; both must draw the same rim on the same pixel.
                 Check(checks, GlassRimPathPixel(281) = GlassRimPathPixel(284)
@@ -3367,24 +3411,34 @@ TestSettingsAndUi(checks, apps, wa, process) {
             pageScene.Dispose()
         }
     }
-    ; Over a dark or mid page the Frost setting alone decides how much shows through, so the
-    ; lowest and the highest setting must still give different glass.
-    greyScene := LayeredSurface(), greyStore := NewBackdrop(), frostReds := Map()
-    try {
-        greyScene.RenderToSelf(620, 476, (g) => GlassShape(g, 0, 0, 620, 476, 0, 0xFF808080))
-        BackdropCapture(greyStore, {x: 0, y: 0, w: 620, h: 476}, greyScene.dc)
-        for frost in [60, 140] {
-            frostFrame := sf0.Clone(), frostFrame.backdrop := greyStore, frostFrame.glassTint := frost
-            frostFrame.hintKey := "", frostFrame.hoverKey := ""
-            frostBmp := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(frostFrame))
-            try frostReds[frost] := (TestPixelArgb(frostBmp, 300, 250) >> 16) & 255
-            finally DisposeCachedBitmap(&frostBmp)
+    ; A mid-grey page needs no boost. White keeps a visible gradient across the entire slider.
+    for background in [{name: "mid-grey", color: 0xFF808080}, {name: "white", color: 0xFFFFFFFF}] {
+        frostScene := LayeredSurface(), frostStore := NewBackdrop(), frostReds := Map()
+        try {
+            frostScene.RenderToSelf(620, 476, PageFill.Bind(background.color))
+            BackdropCapture(frostStore, {x: 0, y: 0, w: 620, h: 476}, frostScene.dc)
+            for frost in [60, 100, 140] {
+                frostFrame := sf0.Clone(), frostFrame.backdrop := frostStore, frostFrame.glassTint := frost
+                frostFrame.hoverKey := frostFrame.hintKey := "glassTint"
+                frostFrame.settings := CloneSettings(s), frostFrame.settings.glassTint := frost
+                frostBmp := RenderToCachedBitmap(620, 476, PaintSettingsGlass.Bind(frostFrame))
+                try {
+                    frostReds[frost] := (TestPixelArgb(frostBmp, 300, 214) >> 16) & 255
+                    hint := SettingsHintRect(frostFrame.layout, "glassTint")
+                    preview := (TestPixelArgb(frostBmp, hint.x + 110, hint.y + 62) >> 16) & 255
+                    if GlassGradientFunction()
+                        Check(checks, Abs(preview - frostReds[frost]) <= 3 && TestPixelAlpha(frostBmp, 300, 214) = 255,
+                            "Frost " frost " preview matches the closed panel on " background.name " " preview "/" frostReds[frost])
+                } finally DisposeCachedBitmap(&frostBmp)
+            }
+            gap := background.name = "white" ? 17 : 12
+            Check(checks, frostReds[60] > frostReds[100] + gap && frostReds[100] > frostReds[140] + gap
+                && (background.name != "white" || (frostReds[60] >= 105 && frostReds[60] <= 118)),
+                "Frost 60/100/140 on a " background.name " page " frostReds[60] "/" frostReds[100] "/" frostReds[140])
+        } finally {
+            FreeBackdrop(frostStore)
+            frostScene.Dispose()
         }
-        Check(checks, frostReds[60] > frostReds[140] + 12,
-            "Over a dark page the Frost setting alone decides the tint " frostReds[60] " vs " frostReds[140])
-    } finally {
-        FreeBackdrop(greyStore)
-        greyScene.Dispose()
     }
     fxA := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1000)
     fxMid := FxStepMotion({from: 0, to: 3, start: 1000, dur: 200, bounce: 60}, 1090)

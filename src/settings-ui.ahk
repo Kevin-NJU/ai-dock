@@ -459,9 +459,11 @@ PaintSettingsGlass(frame, g) {
     hintKey := frame.HasOwnProp("hintKey") ? frame.hintKey : ""
     glassTint := frame.HasOwnProp("glassTint") ? frame.glassTint : 100
     panelPath := CreateRoundedRectPath(1, 1, 618, 474, 24)
+    composed := 0
     try {
-        if !PaintGradientGlass(g, frame, panelPath, 1, 1, 618, 474,
-            {tint: GlassCoreTint(glassTint), top: depth ? 0x272F3D : 0x1A1F2A, bot: depth ? 0x080B11 : 0x11151E, origin: {x: 0, y: 0}}) {
+        composed := PaintGradientGlass(g, frame, panelPath, 1, 1, 618, 474,
+            {tint: GlassCoreTint(glassTint), top: depth ? 0x272F3D : 0x1A1F2A, bot: depth ? 0x080B11 : 0x11151E, origin: {x: 0, y: 0}})
+        if !composed {
             ; Without a sample of what is behind it the panel falls back to the neutral plate.
             op := Min(1.0, Max(0.55, (frame.HasOwnProp("glassOpacity") ? frame.glassOpacity : 88) / 100.0)) * glassTint / 100.0
             PaintPanelBackdrop(g, frame, panelPath, 1, 1, 618, 474, 1.0, {x: 0, y: 0})
@@ -476,7 +478,7 @@ PaintSettingsGlass(frame, g) {
         PaintSettingsRows(g, layout, depth, white, muted)
     PaintSettingsControls(g, frame, layout, depth, white, muted)
     if hintKey != ""
-        PaintSettingsHint(g, frame, layout, hintKey, white, muted)
+        PaintSettingsHint(g, frame, layout, hintKey, white, muted, composed ? frame.backdrop.gradImage : 0)
 }
 
 PaintSettingsHeader(g, frame, page, white, muted, depth) {
@@ -722,7 +724,7 @@ PaintSettingsCard(g, x, y, w, h) {
     GlassShape(g, x + 18, y + 0.8, w - 36, 1, 0.5, 0x2EFFFFFF)
 }
 
-PaintSettingsHint(g, frame, layout, hintKey, white, muted) {
+PaintSettingsHint(g, frame, layout, hintKey, white, muted, glassImage := 0) {
     card := SettingsHintRect(layout, hintKey)
     if !IsObject(card)
         return
@@ -733,7 +735,7 @@ PaintSettingsHint(g, frame, layout, hintKey, white, muted) {
             GlassText(g, line, card.x + 14, card.y + 9 + (i - 1) * 16, card.w - 28, 18, 11.5, 0, white)
         return
     }
-    PaintSettingsFigure(g, hintKey, card.x + 12, card.y + 10, 196, 104, frame)
+    PaintSettingsFigure(g, hintKey, card.x + 12, card.y + 10, 196, 104, frame, glassImage)
     for i, line in lines
         GlassText(g, line, card.x + 222, card.y + 12 + (i - 1) * 19, 272, 20, 12.5, 0, white)
 }
@@ -763,7 +765,7 @@ SettingsFigureFrost(g, x, y, w, h, r, coreAlpha, band, layers := 8) {
     }
 }
 
-PaintSettingsFigure(g, key, x, y, w, h, frame) {
+PaintSettingsFigure(g, key, x, y, w, h, frame, panelImage := 0) {
     s := frame.HasOwnProp("settings") && IsObject(frame.settings) ? frame.settings : DefaultSettings()
     white := 0xFFF2F6FB, muted := 0xFFB4BECC
     cx := x + w / 2, cy := y + h / 2
@@ -802,7 +804,24 @@ PaintSettingsFigure(g, key, x, y, w, h, frame) {
             }
             GlassText(g, "x" Format("{:.2f}", zoom), x + w - 60, y + h - 20, 50, 16, 10, 1, white, 2)
         case "glassTint":
-            SettingsFigureFrost(g, x + 34, y + 20, w - 68, h - 40, 14, GlassCoreTint(s.glassTint), 1)
+            ; Reuse the panel's already composed pixels, before controls or text were drawn.
+            ; A tiny nearest-neighbour copy needs no second capture, blur or tint calculation.
+            if panelImage {
+                path := CreateRoundedRectPath(x + 34, y + 20, w - 68, h - 40, 14)
+                state := 0
+                try {
+                    Gp("SaveGraphics", "Ptr", g, "UInt*", &state)
+                    Gp("SetClipPath", "Ptr", g, "Ptr", path, "Int", 1)
+                    GlassImage(g, panelImage, x + 34, y + 20, w - 68, h - 40, 1, true)
+                } finally {
+                    Gp("RestoreGraphics", "Ptr", g, "UInt", state)
+                    Gp("DeletePath", "Ptr", path)
+                }
+            } else {
+                store := frame.HasOwnProp("backdrop") ? frame.backdrop : 0
+                tint := GlassCoreTint(frame.HasOwnProp("glassTint") ? frame.glassTint : s.glassTint)
+                SettingsFigureFrost(g, x + 34, y + 20, w - 68, h - 40, 14, GlassAdaptiveTint(tint, store), 1)
+            }
         case "surfaceDepth":
             for mode in [0, 1] {
                 px := x + 18 + mode * 92, py := cy - 24
@@ -1372,7 +1391,8 @@ class SettingsWindow {
         this.SyncDockEdge()
         ; A capture that failed on opening (the panel was occluded) retries while it stays open
         ; instead of showing the placeholder for the whole opening. BackdropRefresh backs off 1 s.
-        if this.HasOwnProp("backdrop") && !this.backdrop.captured && this.RefreshBackdrop()
+        if this.HasOwnProp("backdrop") && this.visible && !this.closing && this.captureKey != "drag"
+            && !this.animMotion && this.RefreshBackdrop()
             this.Paint()
         return false
     }

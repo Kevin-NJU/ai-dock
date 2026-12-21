@@ -3100,17 +3100,18 @@ QuotaCalloutBox(g, frame, layout, item, petal) {
                 labelSize: labelSize, valueSize: valueSize, resetSize: resetSize, compact: false}
         }
     }
-    ; A fully extracted ring fills the stage, so the three lines fall back to one compact line under
-    ; or above it rather than disappearing.
-    compactText := labelText "  " valueText
-    compactW := Max(Ceil(GlassTextWidth(g, compactText, S(11), 1)) + S(8), routeUi ? S(112) : 0)
-    compactH := S(18) + toggleH + updatedH
-    for candidate in [[anchorX + arcOuter + gap, midY - compactH / 2],
-        [anchorX - arcOuter - gap - compactW, midY - compactH / 2],
+    ; The centre already shows the tag, percentage, usage and reset. Only a route
+    ; switch and its update time add information in a compact slot.
+    if !routeUi
+        return 0
+    compactW := S(112)
+    compactH := toggleH + updatedH
+    for candidate in [[anchorX + arcOuter + gap, anchorY - compactH / 2],
+        [anchorX - arcOuter - gap - compactW, anchorY - compactH / 2],
         [anchorX - compactW / 2, anchorY + arcOuter + gap],
         [anchorX - compactW / 2, anchorY - arcOuter - gap - compactH]] {
         if Fits(candidate[1], candidate[2], compactW, compactH) {
-            return {x: candidate[1], y: candidate[2], w: compactW, h: compactH, compactText: compactText,
+            return {x: candidate[1], y: candidate[2], w: compactW, h: compactH,
                 toggleH: toggleH, compact: true}
         }
     }
@@ -3132,9 +3133,7 @@ PaintQuotaPetalCallout(frame, g, layout, item, petal, alpha) {
     if deck.HasOwnProp("calloutKey") && deck.lifts.Has(deck.calloutKey) && RouteSwitchReady(deck.lifts[deck.calloutKey])
         layout.calloutBox := box
     x := box.x, y := box.y
-    if box.compact {
-        GlassText(g, box.compactText, x, y, box.w, S(18), S(11), 1, ScaleArgbAlpha(0xFFE2E8F0, alpha), 1)
-    } else {
+    if !box.compact {
         GlassText(g, box.labelText, x, y, box.w, box.labelH, box.labelSize, 1, ScaleArgbAlpha(0xFFE2E8F0, alpha))
         GlassText(g, box.valueText, x, y + box.labelH, box.w, box.valueH, box.valueSize, 1, ScaleArgbAlpha(0xFFFFFFFF, alpha))
         GlassText(g, box.resetText, x, y + box.labelH + box.valueH, box.w, box.resetH, box.resetSize, 0,
@@ -4245,10 +4244,16 @@ GlassTintGain() {
     return GlassTintPct / 100.0
 }
 
-; How much of the material is tint over the blurred backdrop. The lowest tint setting keeps a
-; light frost, the highest one a heavy one. The floor is high enough that text behind the glass
-; never stays readable.
+; Keep the full Frost range on dark and mid-grey backgrounds. As the page gets
+; brighter, interpolate the endpoints separately (46-78% to 61-81% on white).
 GlassCoreTint(pct) => 0.46 + 0.32 * Min(1.0, Max(0.0, (pct - 60) / 80.0))
+
+GlassAdaptiveTint(tint, store) {
+    luma := IsObject(store) && store.captured && store.HasOwnProp("luma") ? store.luma : 0.2
+    light := Min(1.0, Max(0.0, (luma - 0.52) / 0.48))
+    return Min(1.0, Max(0.0, tint + light * Max(0, 0.15 - 0.375 * (tint - 0.46))))
+}
+
 ; Previews and headless runs have no desktop behind the panel, so a neutral placeholder stands in
 ; for the blurred backdrop and the panel still renders.
 BackdropPlaceholderTop() => 0xFF4A5568
@@ -4353,7 +4358,7 @@ FreeBackdrop(store) {
         return
     ; Every handle is released even if one release fails, and each field is cleared before its
     ; handle is released so a second call never touches a handle that is already gone.
-    store.captured := false, store.w := store.h := 0, store.key := "", store.at := 0
+    store.captured := false, store.moveAt := 0, store.w := store.h := 0, store.key := "", store.at := 0
     store.shiftX := store.shiftY := 0
     failure := 0
     Release(name, action) {
@@ -4401,7 +4406,7 @@ FreeBackdrop(store) {
 ; Drops the capture but keeps the surfaces, so the next show captures a fresh backdrop.
 BackdropInvalidate(store) {
     if IsObject(store)
-        store.captured := false, store.at := 0
+        store.captured := false, store.at := 0, store.moveAt := 0
 }
 
 ; One plain copy per pass, and never CAPTUREBLT.
@@ -4468,14 +4473,17 @@ BackdropCapture(store, rect, sourceDC := 0) {
             store.captured := false
             return false
         }
-        ; Mean brightness of the sample, read on a sparse grid: the tint thickens over light
-        ; content so white text keeps its contrast.
+        ; Keep the whole canvas for magnification, but measure only the resting capsule.
+        ; Both rectangles are in screen coordinates, even after occlusion trimming.
+        area := rect.HasOwnProp("lumaRect") ? rect.lumaRect : rect
+        x0 := Max(0, Round(area.x) - Round(rect.x)), y0 := Max(0, Round(area.y) - Round(rect.y))
+        x1 := Min(w, Round(area.x + area.w) - Round(rect.x)), y1 := Min(h, Round(area.y + area.h) - Round(rect.y))
         sum := 0.0, count := 0
-        stepX := Max(1, w // 48), stepY := Max(1, h // 48)
-        sy := 0
-        while sy < h {
-            row := sy * store.sharp.stride, sx := 0
-            while sx < w {
+        stepX := Max(1, (x1 - x0) // 48), stepY := Max(1, (y1 - y0) // 48)
+        sy := y0 + stepY // 2
+        while sy < y1 {
+            row := sy * store.sharp.stride, sx := x0 + stepX // 2
+            while sx < x1 {
                 sum += 0.2126 * NumGet(store.sharp.bits, row + sx * 3 + 2, "UChar")
                     + 0.7152 * NumGet(store.sharp.bits, row + sx * 3 + 1, "UChar")
                     + 0.0722 * NumGet(store.sharp.bits, row + sx * 3, "UChar")
@@ -4525,7 +4533,7 @@ BackdropCapture(store, rect, sourceDC := 0) {
     return true
 }
 
-; Native two-axis diffusion. Retain a wider GDI+ fallback for portable installs.
+; Native two-axis diffusion, with a GDI+ fallback for portable installs.
 BlurGlassSample(src, dst) {
     static module := DllCall("LoadLibraryW", "Str", DeckGlassModulePath(), "Ptr")
     static filter := module ? DllCall("GetProcAddress", "Ptr", module, "AStr", "DiffuseGlass", "Ptr") : 0
@@ -4540,7 +4548,7 @@ BlurGlassSample(src, dst) {
         Gp("CreateBitmapFromHBITMAP", "Ptr", src.dib, "Ptr", 0, "Ptr*", &img)
         Gp("CreateEffect", "Ptr", guid, "Ptr*", &fx)
         params := Buffer(8, 0)
-        NumPut("Float", Min(48.0, Max(9.0, Min(src.w, src.h) * 0.42)), params)
+        NumPut("Float", Min(36.0, Max(8.0, Min(src.w, src.h) * 0.27)), params)
         Gp("SetEffectParameters", "Ptr", fx, "Ptr", params, "UInt", 8)
         Gp("BitmapApplyEffect", "Ptr", img, "Ptr", fx, "Ptr", 0, "Int", 0, "Ptr", 0, "Ptr", 0)
         Gp("CreateBitmapFromScan0", "Int", dst.w, "Int", dst.h, "Int", dst.stride, "Int", 0x21808, "Ptr", dst.bits, "Ptr*", &target)
@@ -4586,13 +4594,31 @@ GlassClearRect(r, x, y, w, h) {
     return 0
 }
 
+; Compare the requested bounds, not the sample left after occlusion trimming.
+; A moving anchor keeps its bitmap until the destination has settled for 120 ms.
+BackdropRectChanged(store, rect, now, deferMove := true) {
+    if !store.captured || !store.HasOwnProp("askW")
+        return false
+    if store.askW != Round(rect.w) || store.askH != Round(rect.h)
+        return true
+    x := Round(rect.x), y := Round(rect.y)
+    if store.askX = x && store.askY = y {
+        store.moveAt := 0
+        return false
+    }
+    if !deferMove
+        return true
+    if !store.moveAt || store.moveX != x || store.moveY != y {
+        store.moveX := x, store.moveY := y, store.moveAt := Max(1, now)
+        return false
+    }
+    return now - store.moveAt >= 120
+}
+
 BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
     if !IsObject(store)
         return false
-    ; A sample taken for another size stops short of the card that shows it, so a card that
-    ; changed its size while it was open drops the old sample instead of painting bare strips.
-    askW := Round(rect.w), askH := Round(rect.h)
-    if store.captured && store.HasOwnProp("askW") && (store.askW != askW || store.askH != askH)
+    if BackdropRectChanged(store, rect, now, !sourceDC)
         BackdropInvalidate(store)
     if store.captured || (!sourceDC && !BackdropLive())
         return false
@@ -4602,7 +4628,7 @@ BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
         return false
     ; The stamp goes on the way out: BackdropCapture frees the store when the size changed, which
     ; zeroes store.at, so stamping before the attempt would lose the backoff on the first failure.
-    requested := {x: rect.x, y: rect.y}
+    requested := rect
     try {
         if !sourceDC {
             for hwnd in WinGetList("ahk_pid " DllCall("GetCurrentProcessId")) {
@@ -4618,6 +4644,8 @@ BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
             }
         }
         try {
+            if requested.HasOwnProp("lumaRect") && rect != requested
+                rect.lumaRect := requested.lumaRect
             if !BackdropCapture(store, rect, sourceDC)
                 return false
         } catch as err {
@@ -4625,7 +4653,8 @@ BackdropRefresh(store, rect, now, sourceDC := 0, excludeHwnd := 0) {
             return false
         }
         store.key := Round(rect.x) "|" Round(rect.y) "|" Round(rect.w) "|" Round(rect.h)
-        store.askW := askW, store.askH := askH
+        store.askX := Round(requested.x), store.askY := Round(requested.y), store.moveAt := 0
+        store.askW := Round(requested.w), store.askH := Round(requested.h)
         ; Where the sample sits relative to the rect the caller asked for, when a window of this
         ; process cut a strip off it.
         store.shiftX := Round(rect.x - requested.x), store.shiftY := Round(rect.y - requested.y)
@@ -4794,20 +4823,10 @@ PaintGradientGlass(g, frame, path, x, y, w, h, opts) {
     core := Min(1.0, Max(0.0, opts.HasOwnProp("core") ? opts.core : 1.0))
     fill := Min(1.0, Max(0.0, opts.HasOwnProp("alpha") ? opts.alpha : 1.0))
     core *= fill
-    tint := Min(1.0, Max(0.0, opts.HasOwnProp("tint") ? opts.tint : 0.62))
-    ; Over light content the tint thickens with its brightness so white text keeps its contrast;
-    ; over dark content the material stays exactly as translucent as the Frost setting asks. The
-    ; boost is strong enough that even the lowest Frost setting keeps the palest secondary label
-    ; above about 4.5:1 on a white page; the cap keeps the blurred backdrop visible through it.
-    luma := store.HasOwnProp("luma") ? store.luma : 0.2
-    tint := Min(0.8, tint + Max(0, luma - 0.4) * 0.55)
+    tint := GlassAdaptiveTint(opts.HasOwnProp("tint") ? opts.tint : 0.62, store)
     t0 := FrameLogOn() ? QpcMs() : 0
-    ; A one pixel band softens only the anti-aliased edge; the material is the same everywhere
-    ; else inside the outline. The rim is laid on by the compositor, one device pixel wide along
-    ; the inside of the outline whatever the scale, so it always stays within the fill. A cropped
-    ; sample has no glass along its cropped edge, so it gets no rim either.
-    rim := (clipL || clipT || clipR || clipB) ? 0
-        : (opts.HasOwnProp("rim") ? opts.rim : (frame.HasOwnProp("rim") ? frame.rim : 0x30))
+    ; Clipping affects only the mask. A rim is opt-in and never toggles on the other edges.
+    rim := opts.HasOwnProp("rim") ? opts.rim : (frame.HasOwnProp("rim") ? frame.rim : 0)
     ok := DllCall(fn, "Ptr", store.sharp.bits + sy * store.sharp.stride + sx * 3, "Int", store.sharp.stride,
         "Ptr", store.big.bits + sy * store.big.stride + sx * 3, "Int", store.big.stride,
         "Ptr", mask.bits + (sy * store.w + sx) * 4, "Int", store.w,
@@ -7262,12 +7281,9 @@ class AIDock {
         cacheKey := disp.hover "|" disp.contentKey "|" disp.scale "|" disp.fullRect.w "|" disp.fullRect.h "|" depth
             . "|" route "|" this.settings.glassTint
         popBackdrop := this.BackdropStore("pop")
-        ; A card that changed its size while it was open needs a sample of the new size, and its
-        ; own window would cut that capture short or block it, so the window hides for that one
-        ; capture and is shown again below, whether or not the rest of this paint completes.
+        ; Capture only after the anchor settles, using the same self-occlusion guard as a resize.
         resized := false
-        if this.popVisible && popBackdrop.captured && popBackdrop.HasOwnProp("askW")
-            && (popBackdrop.askW != Round(disp.fullRect.w) || popBackdrop.askH != Round(disp.fullRect.h)) {
+        if this.popVisible && BackdropRectChanged(popBackdrop, disp.fullRect, now) {
             this.popGui.Hide()
             this.popVisible := false
             this.popKey := "", this.popShapeKey := ""
@@ -7275,13 +7291,9 @@ class AIDock {
             resized := true
         }
         try {
-            ; A sample is only taken while the card is hidden or while the store is still valid: a
-            ; capture with the card visible would see the card itself and crop or reject it. The
-            ; dock's own window is left out of the capture: its canvas reaches below the capsule,
-            ; and counting that transparent margin as an occluder cut the top off the card's glass.
+            ; A visible card would sample itself. Ignore the dock's transparent canvas margin.
             dockHwnd := this.HasOwnProp("gui") && IsObject(this.gui) ? this.gui.Hwnd : 0
-            if (!this.popVisible || popBackdrop.captured)
-                && BackdropRefresh(popBackdrop, disp.fullRect, now, 0, dockHwnd) {
+            if !this.popVisible && BackdropRefresh(popBackdrop, disp.fullRect, now, 0, dockHwnd) {
                 this.popCacheKey := ""
                 ; Only the first sample of a card starts its unfold; one taken for a new size
                 ; leaves the motion where it is.
@@ -7898,7 +7910,7 @@ class AIDock {
     ; image resampled: its pixels stay where they were sampled.
     DockBackdropRect() {
         full := this.fullRect, canvas := this.magCanvas
-        return {x: full.x - canvas.capX, y: full.y - canvas.capY, w: canvas.w, h: canvas.h}
+        return {x: full.x - canvas.capX, y: full.y - canvas.capY, w: canvas.w, h: canvas.h, lumaRect: full}
     }
 
     DockBackdropOrigin() => {x: -this.magCanvas.capX, y: -this.magCanvas.capY}

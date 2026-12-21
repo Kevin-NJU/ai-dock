@@ -106,7 +106,8 @@ RenderDockPreviews(outDir) {
             scene.RenderToSelf(canvas.w, canvas.h, PreviewScene.Bind(frame.lightScene))
             ; The live dock samples the whole canvas behind the capsule, so the preview does too.
             frame.backdropOrigin := {x: -canvas.capX, y: -canvas.capY}
-            BackdropCapture(frame.backdrop, {x:0, y:0, w:canvas.w, h:canvas.h}, scene.dc)
+            BackdropCapture(frame.backdrop, {x:0, y:0, w:canvas.w, h:canvas.h,
+                lumaRect: {x:canvas.capX, y:canvas.capY, w:full.w, h:full.h}}, scene.dc)
             bmp := RenderToCachedBitmap(canvas.w, canvas.h, PaintPreview.Bind(frame))
         } finally {
             FreeBackdrop(frame.backdrop)
